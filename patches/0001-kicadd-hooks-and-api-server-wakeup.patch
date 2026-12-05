@@ -497,7 +497,7 @@ index c12d77ef..f0fdfdac 100644
  
  /// Issue template to use for reporting bugs (this should not be translated)
 diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
-index 5b6dbf2a..2eb2155c 100644
+index 5b6dbf2a..aae1da22 100644
 --- a/eeschema/CMakeLists.txt
 +++ b/eeschema/CMakeLists.txt
 @@ -15,6 +15,7 @@ if( CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
@@ -565,6 +565,24 @@ index 5b6dbf2a..2eb2155c 100644
      # Allow for MSVC to debug ngspice from the build directory
      add_custom_command( TARGET eeschema_kiface POST_BUILD
          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGSPICE_DLL}" "$<TARGET_FILE_DIR:eeschema_kiface>"
+@@ -831,7 +852,8 @@ if( APPLE )
+         set( OSX_BUNDLE_BUILD_KIFACE_DIR \"${OSX_BUNDLE_BUILD_KIFACE_DIR}\" )
+     " )
+ 
+-    # bundle libngspice and codemodels
++    # bundle libngspice and codemodels (KiCadD: none with KICADD_NO_SPICE)
++    if( NOT KICADD_NO_SPICE )
+     get_filename_component( ABS_LIBNGSPICE ${NGSPICE_LIBRARY} ABSOLUTE )
+     get_filename_component( LIBNGSPICE_PATH ${ABS_LIBNGSPICE} DIRECTORY )
+ 
+@@ -846,6 +868,7 @@ if( APPLE )
+         install_runtime_deps( \"\" \"${ABS_LIBNGSPICE}\"
+             \"${OSX_BUNDLE_INSTALL_LIB_DIR}\" )
+     " )
++    endif()
+ 
+     install( CODE [[
+         include( ${KICAD_CMAKE_MODULE_PATH}/InstallSteps/InstallMacOS.cmake )
 diff --git a/eeschema/eeschema.cpp b/eeschema/eeschema.cpp
 index eae8cfde..9b74f316 100644
 --- a/eeschema/eeschema.cpp
