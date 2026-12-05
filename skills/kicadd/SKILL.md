@@ -78,7 +78,9 @@ jobs.
    The ESD check goes by connector names: wire-to-board connectors (JST SH / PH / GH, Molex
    PicoBlade, pin headers) are taken as on-board and not checked. When one takes an outside
    cable (a port at the board edge), check its TVS yourself.
-   ICs are found by their pins' electrical types. LCSC symbols come with most pins
+   ICs are found by their pins' electrical types; a U / IC part with no power_in pin counts too,
+   its passive or unspecified pins named like a supply (V…, +…, not …OUT) on a supply net taken
+   as power pins (the finding says so). LCSC symbols come with most pins
    "unspecified"; fetching types them from their names, conservatively (`lcsc_fetch` says so):
    GND / VSS / VCC / VDD / VIN power_in, a regulator's or switch's output and an IC's own
    regulator outputs (VD33_O, 3V3_OUT) power_out, connectors and everything else passive.

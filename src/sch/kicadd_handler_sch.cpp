@@ -58,6 +58,7 @@
 #include <json_common.h>
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <map>
 #include <set>
@@ -3858,7 +3859,55 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
     auto isPowerType = []( const std::string& t ) { return t == "power input" || t == "power_in"; };
     auto isOutType = []( const std::string& t ) { return t == "power output" || t == "power_out"; };
 
-    // supply nets: a power symbol names them, or power pins are on them
+    // S3-8: symbols that type no pin as power input (REF3025's untyped pins, OPA333's passive
+    // V+ / V-): an IC's passive or untyped pins on a supply count when their name says supply
+    auto supplyPinName = []( const std::string& aName )
+    {
+        std::string n = upper( aName );
+        n.erase( std::remove( n.begin(), n.end(), '~' ), n.end() );
+
+        if( n.empty() || n.find( "OUT" ) != std::string::npos )
+            return false;
+
+        return n[0] == 'V' || n[0] == '+' || n[0] == '-' || n == "IN" || n == "PWR" || n == "SUPPLY";
+    };
+
+    // an IC (U / IC) whose symbol types no pin as power input
+    auto untypedIc = [&]( const std::string& aRef )
+    {
+        auto it = parts.find( aRef );
+        const std::string pre = refPrefix( aRef );
+        return it != parts.end() && !it->second.powerIn && ( pre == "U" || pre == "IC" );
+    };
+
+    // "+3V3", "-5V", "VCC", "VDD_IO", "3V3", "5V": a rail by its name
+    auto railName = []( const std::string& aNet )
+    {
+        std::string n = upper( bareNet( aNet ) );
+
+        if( n.empty() )
+            return false;
+
+        if( ( n[0] == '+' || n[0] == '-' ) && n.size() > 1 && std::isdigit( (unsigned char) n[1] ) )
+            return true;
+
+        for( const char* key : { "VCC", "VDD", "VIN", "VBAT", "VBUS", "VSYS", "AVDD", "DVDD", "VEE", "VSS" } )
+        {
+            if( n.rfind( key, 0 ) == 0 )
+                return true;
+        }
+
+        // 3V3, 5V, 12V, 1V8
+        size_t i = 0;
+
+        while( i < n.size() && std::isdigit( (unsigned char) n[i] ) )
+            i++;
+
+        return i > 0 && i < n.size() && n[i] == 'V' && ( i + 1 == n.size() || std::isdigit( (unsigned char) n[i + 1] ) );
+    };
+
+    // supply nets: a power symbol names them, or power pins are on them, or (S3-8) a rail's name
+    // with an untyped IC's supply pin on it
     std::set<std::string> supplies;
 
     for( const auto& [net, pins] : nets )
@@ -3869,7 +3918,11 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
         bool power = powerSymbolNets.count( net ) > 0;
 
         for( const PIN_INFO& p : pins )
+        {
             power |= isPowerType( p.type ) || isOutType( p.type );
+            power |= railName( net ) && untypedIc( p.ref ) && ( p.type == "passive" || p.type == "unspecified" )
+                     && supplyPinName( p.name );
+        }
 
         if( power )
             supplies.insert( net );
@@ -3963,10 +4016,12 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
 
     for( const auto& [ref, part] : parts )
     {
-        if( !part.powerIn || isCap( part ) || part.pins < 3 || isConnector( part ) )
+        const std::string pre = refPrefix( ref );
+        const bool        byName = !part.powerIn && ( pre == "U" || pre == "IC" );
+
+        if( ( !part.powerIn && !byName ) || isCap( part ) || part.pins < 3 || isConnector( part ) )
             continue;
 
-        ics++;
         std::map<std::string, std::vector<std::string>> pinsByNet;
 
         for( const auto& [net, pins] : nets )
@@ -3978,13 +4033,23 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
             {
                 std::vector<std::string>& list = pinsByNet[net];
 
-                if( p.ref == ref && isPowerType( p.type ) && std::find( list.begin(), list.end(), p.number ) == list.end() )
+                const bool power = isPowerType( p.type )
+                                   || ( byName && ( p.type == "passive" || p.type == "unspecified" )
+                                        && supplyPinName( p.name ) );
+
+                if( p.ref == ref && power && std::find( list.begin(), list.end(), p.number ) == list.end() )
                     list.push_back( p.number );
             }
 
             if( pinsByNet[net].empty() )
                 pinsByNet.erase( net );
         }
+
+        if( byName && pinsByNet.empty() )
+            continue;
+
+        ics++;
+        const std::string typed = byName ? " (its symbol types no pin as power input: taken by pin name and net)" : "";
 
         for( const auto& [net, numbers] : pinsByNet )
         {
@@ -4032,7 +4097,7 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
             {
                 finding( "decoupling", "warning",
                          ref + " (" + part.value + ") power pin(s) " + pinText + " on " + net
-                                 + ": no capacitor from " + net + " to ground",
+                                 + ": no capacitor from " + net + " to ground" + typed,
                          { ref } );
             }
             else if( caps.size() < numbers.size() )
@@ -4045,7 +4110,7 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
                 finding( "decoupling", "info",
                          ref + " has " + std::to_string( numbers.size() ) + " power pins on " + net + " (" + pinText
                                  + ") and " + std::to_string( caps.size() ) + " capacitor(s) there (" + capText
-                                 + "): usually one per pin",
+                                 + "): usually one per pin" + typed,
                          { ref } );
             }
         }

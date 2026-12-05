@@ -8697,6 +8697,7 @@ HANDLER_RESULT<RulesResponse> KICADD_HANDLER_PCB::handleSetRules( const HANDLER_
         EDA_COMBINED_MATCHER     matcher( wxString::FromUTF8( a.pattern() ), CTX_NETCLASS );
         EDA_COMBINED_MATCHER     leaf( wxString::FromUTF8( a.pattern() ), CTX_NETCLASS );
         int                      hits = 0;
+        int                      named = 0;
         std::vector<std::string> missed;
 
         for( const NETINFO_ITEM* net : b->GetNetInfo() )
@@ -8708,6 +8709,8 @@ HANDLER_RESULT<RulesResponse> KICADD_HANDLER_PCB::handleSetRules( const HANDLER_
 
             if( name.StartsWith( wxS( "unconnected-(" ) ) )
                 continue;
+
+            named++;
 
             if( matcher.StartsWith( name ) )
             {
@@ -8737,9 +8740,16 @@ HANDLER_RESULT<RulesResponse> KICADD_HANDLER_PCB::handleSetRules( const HANDLER_
             const std::string p = a.pattern();
             line += " (\"*" + ( p.rfind( '/', 0 ) == 0 ? p.substr( 1 ) : p ) + "\" matches with any path)";
         }
+        else if( hits == 0 && named == 0 )
+        {
+            // S3-7: set before the first sync_pcb, the rule looked lost
+            line += " (the board has no nets yet: the assignment is kept in the project and applies to the nets "
+                    "sync_pcb brings in)";
+        }
         else if( hits == 0 )
         {
-            line += " (no net on the board matches; patterns are whole names, * and ? wildcards, /regex/)";
+            line += " (no net on the board matches now; the assignment is kept and applies to matching nets "
+                    "added later, e.g. by sync_pcb; patterns are whole names, * and ? wildcards, /regex/)";
         }
 
         out.add_assign_matches( line );

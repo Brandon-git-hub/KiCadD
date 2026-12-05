@@ -17,6 +17,9 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **macOS 版：** 第一次提供 macOS（Apple silicon、macOS 15 以上）的 `kicadd-macos-arm64.dmg`。把 KiCadD.app 拖進「應用程式」即可使用；dmg 裡另附範例專案（`demos/`）和 skill（`skills/kicadd`），app 內附 ngspice，模擬和反射分析不必另外安裝。未簽章，第一次開啟前請照 GUIDE 解除隔離。
 - **`lcsc_search` 不必開板子：** 只開電路圖或什麼都沒開時也能搜尋零件（之前會回「no handler」）。server 模式和桌面版都一樣。
 - **export 後可以直接 `close_kicad`：** export 前會重新填銅。如果板子原本已經存檔，只是填銅變了，export 後仍算未修改：`close_kicad` 不再拒絕，桌面版標題也不會多出 `*`。回應會寫「zones refilled for the export, not saved」。有其他未存的修改時照舊拒絕。
+- **`set_rules` 在 sync 前指定 net class：** 板子上還沒有網路時，回應會說明指定已保存在專案裡，`sync_pcb` 帶進網路後就生效（之前只回「0 net(s)」，看起來像沒設成）。
+- **`audit` 的 decoupling 檢查：** 元件符號沒把電源腳標成 power input 時（例如 REF3025 的腳沒有型別、OPA333 的 V+ / V- 是 passive），U / IC 開頭的零件接在電源網路上、名稱像電源的腳（V…、+…，不含 OUT）也算電源腳，並註明是依腳名和網路判斷的；名稱像電源的網路（+3V3、VCC、5V…）即使沒有電源符號也算電源網路。之前這類 IC 不會被算進去。
+- **測試：** 仍是 47 個端到端測試，新增的檢查加在 `search_e2e`、`launch_e2e`、`desktop_sch_e2e`、`sch_edit_e2e`、`lib_e2e` 裡。
 
 ## beta.15
 目標：Agent 從零設計一塊板時，不必再「關 KiCad → 直接改檔 → 重開」。上一版在一塊類比量測板上這樣做了約 8 次（有一次漏改 transform，造成 135 個未連線）。這一版的盲測（類比前端、USB-C、螺絲端子、香蕉座、SMA、2×5 排針的兩層板）從頭到出廠檔：ERC 0、DRC 0 錯誤、未佈線 0，**直接改檔 0 次**。工具 58 → 60 個。

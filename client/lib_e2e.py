@@ -6,7 +6,7 @@ Blank project (m5_e2e's). A box symbol from a pin list goes to kicadd.kicad_sym 
 sch_add_part places it with its pins on the asked sides; footprints for each kind go to
 kicadd.pretty with the right pad count (SOIC-8 against KiCad's own land pattern), a schematic
 part using kicadd:R_0603 reaches the board through sync_pcb, and DRC finds the footprint the
-same as its library.
+same as its library. audit decoupling counts an IC whose symbol types its supply pins passive.
 """
 import argparse, os, re, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -100,6 +100,29 @@ def main():
         check("PAD U1.5" in q and "PAD R1.2" in q, "their pads on /PG")
         err, t = mcp.tool("run_drc", {"include_warnings": True})
         check("lib_footprint" not in t, "DRC: the footprints match their library (" + " ".join(t.split())[:100] + ")")
+
+        print("[audit decoupling: an IC whose supply pins are passive]")
+        # S3-8: OPA333-like symbol, V+ / V- passive, V+ on a +3V3 label (no power symbol)
+        opa = [{"number": "1", "name": "OUT", "type": "output", "side": "right"}, {"number": "2", "name": "V-", "type": "passive", "side": "bottom"},
+               {"number": "3", "name": "+IN", "type": "input"}, {"number": "4", "name": "-IN", "type": "input"},
+               {"number": "5", "name": "V+", "type": "passive", "side": "top"}]
+        err, t = mcp.tool("lib_create_symbol", {"name": "MYOPA", "reference": "U", "value": "MYOPA", "pins": opa})
+        check(not err, "op-amp symbol with passive V+ / V-")
+        err, t = mcp.tool("sch_add_part", {"lib_id": "kicadd:MYOPA", "x": 101.6, "y": 101.6})
+        opa_ref = re.match(r"added (\S+)", t).group(1) if not err else "U?"
+        mcp.tool("sch_connect", {"nets": {"+3V3": [f"{opa_ref}.5"], "GND": [f"{opa_ref}.2"]}, "power": ["GND"]})
+        err, t = mcp.tool("audit", {"sections": ["decoupling"]})
+        line = next((l.strip() for l in t.splitlines() if opa_ref + " (" in l), "")
+        print("      ", t.splitlines()[0][:120])
+        check(not err and "no capacitor from" in line and "+3V3" in line and "taken by pin name and net" in line,
+              "the op-amp's V+ on +3V3 wants a capacitor, and why it counts: " + (line or t[:200])[:160])
+        check(re.search(r"(\d+) IC\(s\)", t) and int(re.search(r"(\d+) IC\(s\)", t).group(1)) >= 2, "it is counted as an IC")
+        err, t = mcp.tool("sch_add_part", {"lib_id": "Device:C", "value": "100n", "x": 127, "y": 101.6})
+        cref = re.match(r"added (\S+)", t).group(1) if not err else "C?"
+        mcp.tool("sch_connect", {"nets": {"+3V3": [f"{cref}.1"], "GND": [f"{cref}.2"]}, "power": ["GND"]})
+        err, t = mcp.tool("audit", {"sections": ["decoupling"]})
+        check(not err and not any(opa_ref + " (" in l and "no capacitor" in l for l in t.splitlines()),
+              f"with {cref} from +3V3 to ground: no warning for {opa_ref}")
     finally:
         mcp.close()
         server.stop()

@@ -9,6 +9,7 @@ Blank project (m5_e2e's: Device symbols, a 60 x 40 mm board, no power library):
   * sch_wire: an L to a pin joins that pin's net; a T onto its middle adds a junction
   * run_erc lists violations; lib_register adds a .kicad_sym and a .pretty to the project tables
   * save, restart: the same netlist from the file; sync_pcb brings no #PWR footprints
+  * set_rules assign before the first sync: kept, said so, and GND is in the class after sync_pcb
 """
 
 import argparse
@@ -389,12 +390,19 @@ def main():
         mcp = Mcp(mcp_cmd, env)
         nets = netlist(mcp)
         check(nets == after_wires, "the same nets from the file (power symbols and wires saved)")
+        # S3-7: a net class assigned before the first sync is kept and applies to the synced nets
+        err, t = mcp.tool("set_rules", {"classes": {"Power": {"track_width": 0.5}}, "assign": {"GND": "Power"}})
+        check(not err and "GND -> Power: 0 net(s) (the board has no nets yet: the assignment is kept" in t,
+              "set_rules assign before sync: kept, and said: " + next((l for l in t.splitlines() if l.startswith("assign")), t[:80]))
         err, t = mcp.tool("sync_pcb")
         print("      ", t.splitlines()[0][:110])
         err, s = mcp.tool("board_summary")
         n = int(re.search(r"footprints=(\d+)", s).group(1))
         check(not err and n == 5, f"sync_pcb: 5 parts, no #PWR footprints (footprints={n})")
         check("undo takes all of it back" in t, "the sync is one undoable edit")
+        err, t = mcp.tool("set_rules")
+        check(not err and re.search(r"Power: track 0\.5\S* \[1 net", t), "after sync_pcb GND is in Power: "
+              + next((l.strip() for l in t.splitlines() if "Power" in l), t[:80]))
 
         print("[sync_pcb: undo, a reference twice]")
         err, t = mcp.tool("sync_pcb")
