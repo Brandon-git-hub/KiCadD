@@ -1171,10 +1171,10 @@ index 928f9a0f..fab84eea 100644
   * Return a service address for IfaceOrAddress().
   *
 diff --git a/kicad/CMakeLists.txt b/kicad/CMakeLists.txt
-index 00f53d6a..77ceb5f2 100644
+index 00f53d6a..81b0e695 100644
 --- a/kicad/CMakeLists.txt
 +++ b/kicad/CMakeLists.txt
-@@ -315,3 +315,24 @@ if( APPLE )
+@@ -315,3 +315,45 @@ if( APPLE )
          " COMPONENT Runtime
          )
  endif()
@@ -1197,6 +1197,27 @@ index 00f53d6a..77ceb5f2 100644
 +            include( ${KICAD_CMAKE_MODULE_PATH}/InstallSteps/InstallMacOS.cmake )
 +            install_runtime_deps( "${OSX_BUNDLE_INSTALL_BIN_DIR}/kicadd-mcp" "" "" )
 +        ]] )
++
++        # ngspice for kicadd-mcp's simulate / reflection, run as a program: a relocatable tree
++        # (bin, lib/ngspice code models, share/ngspice/scripts/spinit) built by the caller
++        # (macos.yml) into KICADD_NGSPICE_DIR. Its Mach-O files are signed here, before the
++        # bundle is (KiCad's signing step does not look in SharedSupport/ngspice).
++        if( KICADD_NGSPICE_DIR )
++            install( DIRECTORY "${KICADD_NGSPICE_DIR}/"
++                     DESTINATION "${OSX_BUNDLE_INSTALL_DIR}/${OSX_BUNDLE_SUP_DIR}/ngspice"
++                     USE_SOURCE_PERMISSIONS COMPONENT binary
++                     PATTERN "include" EXCLUDE PATTERN "man" EXCLUDE PATTERN "*.la" EXCLUDE )
++            install( CODE "
++                set( _ng \"${OSX_BUNDLE_INSTALL_DIR}/${OSX_BUNDLE_SUP_DIR}/ngspice\" )
++                file( GLOB_RECURSE _ng_code \"\${_ng}/bin/*\" \"\${_ng}/lib/*.cm\" \"\${_ng}/lib/*.dylib\" )
++                foreach( _f \${_ng_code} )
++                    execute_process( COMMAND codesign --force --sign - \"\${_f}\" RESULT_VARIABLE _rc )
++                    if( NOT _rc EQUAL 0 )
++                        message( FATAL_ERROR \"codesign failed on \${_f}\" )
++                    endif()
++                endforeach()
++            " )
++        endif()
 +    endif()
 +endif()
 diff --git a/kicad/cli/command_api_server.cpp b/kicad/cli/command_api_server.cpp

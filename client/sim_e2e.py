@@ -1,7 +1,7 @@
 """Regional simulation with ngspice (headless): simulate. Measures only; the numbers are checked
 against hand arithmetic.
 
-usage: python3 -I sim_e2e.py --build BUILD --kicad KICAD_SRC --work DIR --index PARTS_DB[.gz] --ngspice NGSPICE
+usage: python3 -I sim_e2e.py --build BUILD --kicad KICAD_SRC --work DIR --index PARTS_DB[.gz] [--ngspice NGSPICE]
 
 The parts index must have the params tables (2026-11-21 on).
 
@@ -52,7 +52,7 @@ def main():
     ap.add_argument("--kicad", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--index", required=True)
-    ap.add_argument("--ngspice", required=True)
+    ap.add_argument("--ngspice", help="ngspice program (default: the one kicadd-mcp finds)")
     a = ap.parse_args()
     work = os.path.abspath(a.work)
     shutil.rmtree(work, ignore_errors=True)
@@ -65,7 +65,9 @@ def main():
     sock = os.path.join(work, "s.sock")
     # a build tree or an installed folder (Windows CI: dist/bin), as the other tests
     _, kicadd_mcp, env = binaries(os.path.abspath(a.build))
-    env = dict(env, KICADD_LCSC_OFFLINE="1", KICADD_PARTS_DB=os.path.abspath(a.index), KICADD_NGSPICE=os.path.abspath(a.ngspice))
+    env = dict(env, KICADD_LCSC_OFFLINE="1", KICADD_PARTS_DB=os.path.abspath(a.index))
+    if a.ngspice:   # else kicadd-mcp finds its own (the macOS bundle's)
+        env["KICADD_NGSPICE"] = os.path.abspath(a.ngspice)
     server = Server(a.build, sock, os.path.join(proj, "blank.kicad_pcb"), env, os.path.join(work, "server.log"))
     check(server.start(), "api-server up")
     mcp = Mcp([kicadd_mcp, "--socket", sock, "--stdio"], env)

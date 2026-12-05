@@ -2,8 +2,11 @@
 # Ninja + Homebrew dependencies, the same lean switches as Windows (no OpenCASCADE / ngspice library
 # / Python). Apple silicon only; unsigned (ad-hoc signature, made by KiCad's own install step).
 #
-#   build    configure, build, install the relocatable KiCad.app (kicadd-mcp in Contents/MacOS),
-#            smoke + headless end-to-end tests on the installed bundle, upload a zip
+#   build    configure, build, install the relocatable KiCad.app (kicadd-mcp in Contents/MacOS, a
+#            relocatable ngspice in Contents/SharedSupport/ngspice), smoke + headless end-to-end
+#            tests on the installed bundle, a .dmg (KiCadD.app, Applications link, demos, the skill)
+#            checked mounted, upload it
+#   release  tags v* only: adds the .dmg to the release the Windows workflow creates
 #
 # Check builds use ccache (one actions/cache entry); tags build clean.
 # The Homebrew bottles a macos-15 runner installs need macOS 15 (Sequoia) or newer, and so does the app.
@@ -64,7 +67,7 @@ jobs:
         run: |
           brew install --quiet ninja ccache pkg-config \
             wxwidgets boost glm cairo pixman curl zstd libgit2 sqlite freetype harfbuzz fontconfig \
-            protobuf ngspice glslang spirv-tools spirv-cross unixodbc
+            protobuf glslang spirv-tools spirv-cross unixodbc bison flex
           brew list --versions wxwidgets boost protobuf sqlite
       - name: nng 1.x
         # KiCad's IPC uses the nng 1.x API (nng/protocol/reqrep0/...); Homebrew ships 2.x
@@ -79,6 +82,35 @@ jobs:
           cmake --build "$RUNNER_TEMP/nng-build"
           cmake --install "$RUNNER_TEMP/nng-build"
           otool -D "$GITHUB_WORKSPACE"/nng-prefix/lib/libnng.*.dylib
+      - name: ngspice 47 (relocatable, system libraries only)
+        # run by kicadd-mcp as a program from KiCadD.app/Contents/SharedSupport/ngspice. spinit names
+        # the code models by the build prefix; rewritten to $SPICE_LIB_DIR/../../lib/ngspice, which
+        # ngspice takes from the environment kicadd-mcp sets (runProgram) wherever the app is
+        run: |
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/ngspice.tar.gz" \
+            "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ngspice.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/ngspice-47"
+          ./configure --prefix="$GITHUB_WORKSPACE/ngspice-prefix" --with-x=no --with-readline=no \
+            --with-editline=no --with-fftw3=no --enable-xspice --enable-cider --disable-openmp \
+            --disable-debug CFLAGS="-O2" > "$RUNNER_TEMP/ngspice-configure.log" || {
+            tail -40 config.log; exit 1; }
+          make -j "$(sysctl -n hw.ncpu)" > "$RUNNER_TEMP/ngspice-make.log" 2>&1 || {
+            tail -60 "$RUNNER_TEMP/ngspice-make.log"; exit 1; }
+          make install > /dev/null
+          ng="$GITHUB_WORKSPACE/ngspice-prefix"
+          sed -i '' -e "s|codemodel $ng/lib/ngspice/|codemodel \$SPICE_LIB_DIR/../../lib/ngspice/|" \
+                    -e "s| $ng/lib/ngspice/| \$SPICE_LIB_DIR/../../lib/ngspice/|" "$ng/share/ngspice/scripts/spinit"
+          grep -n 'codemodel' "$ng/share/ngspice/scripts/spinit"
+          if grep -n "$ng" "$ng/share/ngspice/scripts/spinit"; then echo "::error::spinit still names the build prefix"; exit 1; fi
+          ls "$ng/bin" "$ng/lib/ngspice"
+          # only system libraries
+          bad=0
+          for f in "$ng"/bin/* "$ng"/lib/ngspice/*.cm; do
+            otool -L "$f" | tail -n +2 | grep -vE '^[[:space:]]*(/usr/lib/|/System/)' && { echo "^^ $f"; bad=1; }
+          done
+          exit $bad
       - name: Restore the ccache folder
         if: env.RELEASE != 'true'
         uses: actions/cache/restore@v4
@@ -106,7 +138,8 @@ jobs:
             -DKICADD_NO_OCC=ON -DKICADD_NO_SPICE=ON -DKICADD_NO_PYTHON=ON \
             -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_BUILD_I18N=OFF \
             -DKICAD_UPDATE_CHECK=OFF -DKICAD_USE_SENTRY=OFF \
-            -DKICAD_BUNDLE_ID=io.github.kicadd.kicad
+            -DKICAD_BUNDLE_ID=io.github.kicadd.kicad \
+            -DKICADD_NGSPICE_DIR="$GITHUB_WORKSPACE/ngspice-prefix"
           # its own bundle id: macOS must not take KiCadD for an installed KiCad (or the reverse)
       - name: Build
         run: |
@@ -137,6 +170,7 @@ jobs:
           app=dist/KiCad.app
           ls "$app/Contents/MacOS" "$app/Contents/Applications"
           test -x "$app/Contents/MacOS/kicadd-mcp"
+          test -x "$app/Contents/SharedSupport/ngspice/bin/ngspice"
           # nothing may still point into Homebrew or the build tree
           bad=0
           while IFS= read -r f; do
@@ -150,6 +184,25 @@ jobs:
       - name: Smoke test
         run: |
           python3 -I kicadd/client/smoke.py --bin dist/KiCad.app/Contents/MacOS --demos kicad/demos --work "$RUNNER_TEMP/smoke"
+      - name: The bundled ngspice loads its code models from inside the app
+        run: |
+          ng=dist/KiCad.app/Contents/SharedSupport/ngspice
+          cat > "$RUNNER_TEMP/xspice.cir" <<'CIR'
+          xspice code model check
+          v1 1 0 dc 1
+          a1 1 2 amp
+          .model amp gain(gain=2)
+          r1 2 0 1k
+          .control
+          op
+          print v(2)
+          .endc
+          .end
+          CIR
+          # from another folder, as kicadd-mcp runs it (SPICE_LIB_DIR is what runProgram sets)
+          cd "$RUNNER_TEMP"
+          SPICE_LIB_DIR="$GITHUB_WORKSPACE/$ng/share/ngspice" "$GITHUB_WORKSPACE/$ng/bin/ngspice" -b xspice.cir | tee xspice.out
+          grep -qE 'v\(2\) = 2\.0+e\+00' xspice.out
       - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, launch)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,13 +212,14 @@ jobs:
           mkdir -p "$idx"
           gh release download parts-index -R "$GITHUB_REPOSITORY" -p parts.db.gz -D "$idx" --clobber
           gunzip -kf "$idx/parts.db.gz"
-          spice=$(brew --prefix ngspice)/bin/ngspice
+          # no --ngspice: kicadd-mcp finds the bundle's own (Contents/SharedSupport/ngspice)
+          test -z "$(command -v ngspice)" || { echo "::error::an ngspice on the PATH would hide the bundle's"; exit 1; }
           fail=0
           python3 -I kicadd/client/fab_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/fab" || fail=1
           python3 -I kicadd/client/smd_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/smd" --index "$idx/parts.db" || fail=1
           python3 -I kicadd/client/sch_doc_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/schdoc" || fail=1
-          python3 -I kicadd/client/sim_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/sim" --index "$idx/parts.db" --ngspice "$spice" || fail=1
-          python3 -I kicadd/client/si_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/si" --ngspice "$spice" || fail=1
+          python3 -I kicadd/client/sim_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/sim" --index "$idx/parts.db" || fail=1
+          python3 -I kicadd/client/si_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/si" || fail=1
           python3 -I kicadd/client/project_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/project" || fail=1
           python3 -I kicadd/client/launch_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/launch" || fail=1
           exit $fail
@@ -179,29 +233,43 @@ jobs:
             for f in "$RUNNER_TEMP"/all/*.log; do echo "==== $f"; tail -40 "$f"; done
             exit $code
           }
-      - name: Zip (KiCadD.app + the kicadd skill)
+      - name: Disk image (KiCadD.app, Applications link, demos, the kicadd skill)
         if: always() && steps.configure.outcome == 'success'
         run: |
           [ -d dist/KiCad.app ] || exit 0
           # KiCadD.app, so dragging it to Applications never replaces an installed KiCad.app;
           # the bundle's name is not part of its signature
-          mkdir -p pkg/kicadd-macos-arm64/skills
-          ditto dist/KiCad.app pkg/kicadd-macos-arm64/KiCadD.app
-          cp -R kicadd/skills/kicadd pkg/kicadd-macos-arm64/skills/
-          codesign --verify --deep --strict pkg/kicadd-macos-arm64/KiCadD.app
-          # ditto keeps the symlinks and the signature intact (plain zip would not)
-          ditto -c -k --keepParent pkg/kicadd-macos-arm64 kicadd-macos-arm64.zip
-          ls -lh kicadd-macos-arm64.zip
+          stage=pkg/KiCadD
+          mkdir -p "$stage/skills"
+          ditto dist/KiCad.app "$stage/KiCadD.app"
+          ditto dist/demos "$stage/demos"
+          cp -R kicadd/skills/kicadd "$stage/skills/"
+          ln -s /Applications "$stage/Applications"
+          codesign --verify --deep --strict "$stage/KiCadD.app"
+          hdiutil create -volname KiCadD -srcfolder "$stage" -fs APFS -format UDZO -ov kicadd-macos-arm64.dmg
+          ls -lh kicadd-macos-arm64.dmg
+      - name: The disk image, mounted (signature, smoke test from it)
+        if: hashFiles('kicadd-macos-arm64.dmg') != ''
+        run: |
+          mnt="$RUNNER_TEMP/mnt"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" kicadd-macos-arm64.dmg
+          trap 'hdiutil detach "$mnt" || true' EXIT
+          ls "$mnt" "$mnt/demos" | head -40
+          test -L "$mnt/Applications" && test -f "$mnt/skills/kicadd/SKILL.md" && test -d "$mnt/demos/pic_programmer"
+          codesign --verify --deep --strict "$mnt/KiCadD.app" && echo "signature ok on the image"
+          python3 -I kicadd/client/smoke.py --bin "$mnt/KiCadD.app/Contents/MacOS" --demos "$mnt/demos" --work "$RUNNER_TEMP/smoke-dmg"
       - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('kicadd-macos-arm64.zip') != ''
+        if: always() && hashFiles('kicadd-macos-arm64.dmg') != ''
         with:
           name: kicadd-macos-arm64
-          path: kicadd-macos-arm64.zip
+          path: kicadd-macos-arm64.dmg
           retention-days: 14
+          compression-level: 0
 
   release:
     # tags v* only: the Windows workflow creates the release (notes, Windows zips); this adds the
-    # macOS zip to it once it exists, and its SHA-256 to the notes
+    # macOS disk image to it once it exists, and its SHA-256 to the notes
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -224,10 +292,10 @@ jobs:
             sleep 60
           done
           gh release view "$TAG" >/dev/null || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" kicadd-macos-arm64.zip --clobber
-          sha=$(sha256sum kicadd-macos-arm64.zip | cut -d' ' -f1)
+          gh release upload "$TAG" kicadd-macos-arm64.dmg --clobber
+          sha=$(sha256sum kicadd-macos-arm64.dmg | cut -d' ' -f1)
           gh release view "$TAG" --json body --jq .body > notes.md
-          grep -q 'kicadd-macos-arm64.zip' notes.md || {
-            echo "\`kicadd-macos-arm64.zip\` SHA-256：\`${sha}\`（macOS 建置：CI run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})）" >> notes.md
+          grep -q 'kicadd-macos-arm64.dmg' notes.md || {
+            echo "\`kicadd-macos-arm64.dmg\` SHA-256：\`${sha}\`（macOS 建置：CI run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})）" >> notes.md
             gh release edit "$TAG" --notes-file notes.md
           }

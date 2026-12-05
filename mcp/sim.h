@@ -77,7 +77,7 @@ struct RUN
     double      seconds = 0;
 };
 
-/// ngspice: KICADD_NGSPICE, next to kicadd-mcp (ngspice/bin/), on the PATH, or (macOS) Homebrew's ("" none)
+/// ngspice: KICADD_NGSPICE, next to kicadd-mcp (ngspice/bin/), (macOS) the bundle's SharedSupport/ngspice, the PATH, or Homebrew's ("" none)
 std::string FindNgspice();
 
 /// the reply when FindNgspice finds none: where to put it, or how to install it (macOS: Homebrew)

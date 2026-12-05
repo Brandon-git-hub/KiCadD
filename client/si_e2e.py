@@ -1,7 +1,7 @@
 """PDN impedance (pdn) and reflections (reflection), headless, on the demos as they are. Measures
 only; the numbers checked against hand arithmetic.
 
-usage: python3 -I si_e2e.py --build BUILD --demos DEMOS_DIR --work DIR --ngspice NGSPICE
+usage: python3 -I si_e2e.py --build BUILD --demos DEMOS_DIR --work DIR [--ngspice NGSPICE]
 
   pdn         vme-wren P0V85 / P1V8 (values written as part names, CC0402_100NF_16V_10%_X7R):
               the plane pair and its ε A / d; each kind of capacitor's SRF is 1/(2π√(L C_eff)) of
@@ -38,7 +38,9 @@ def board(a, work, demo, fname):
     shutil.copytree(os.path.join(a.demos, demo), dst)
     sock = dst + ".sock"
     _, kicadd_mcp, env = binaries(a.build)
-    env = dict(env, KICADD_NGSPICE=os.path.abspath(a.ngspice), KICADD_LCSC_OFFLINE="1")
+    env = dict(env, KICADD_LCSC_OFFLINE="1")
+    if a.ngspice:   # else kicadd-mcp finds its own (the macOS bundle's)
+        env["KICADD_NGSPICE"] = os.path.abspath(a.ngspice)
     srv = Server(a.build, sock, os.path.join(dst, fname), env, dst + ".log")
     check(srv.start(), "api-server up with " + fname)
     return srv, Mcp([kicadd_mcp, "--socket", sock, "--stdio"], env)
@@ -58,7 +60,7 @@ def main():
     ap.add_argument("--build", required=True)
     ap.add_argument("--demos", required=True)
     ap.add_argument("--work", required=True)
-    ap.add_argument("--ngspice", required=True)
+    ap.add_argument("--ngspice", help="ngspice program (default: the one kicadd-mcp finds)")
     a = ap.parse_args()
     a.build, a.demos = os.path.abspath(a.build), os.path.abspath(a.demos)
     work = os.path.abspath(a.work)

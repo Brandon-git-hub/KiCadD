@@ -1678,6 +1678,10 @@ std::string findNgspice()
             c.push_back( toPath( dir ) / n );
             c.push_back( toPath( dir ) / "ngspice" / "bin" / n );
             c.push_back( toPath( dir ) / ".." / "ngspice" / "bin" / n );
+#if defined( __APPLE__ )
+            // KiCadD.app/Contents/MacOS/kicadd-mcp -> Contents/SharedSupport/ngspice (bundled)
+            c.push_back( toPath( dir ) / ".." / "SharedSupport" / "ngspice" / "bin" / n );
+#endif
         }
     }
 
@@ -1779,8 +1783,29 @@ int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, 
     posix_spawn_file_actions_addopen( &fa, 1, "/dev/null", O_WRONLY, 0 );
     posix_spawn_file_actions_addopen( &fa, 2, "/dev/null", O_WRONLY, 0 );
 
+    // a relocated ngspice tree (macOS bundle: bin/ngspice, share/ngspice/scripts/spinit,
+    // lib/ngspice/*.cm): SPICE_LIB_DIR tells it where spinit is, and that spinit names its code
+    // models as $SPICE_LIB_DIR/../../lib/ngspice/... (macos.yml rewrites it); one the user set wins
+    std::vector<std::string> extraEnv;
+    std::vector<char*>       envp;
+    {
+        std::error_code ec;
+        fs::path        share = fs::path( aExe ).parent_path() / ".." / "share" / "ngspice";
+
+        if( !std::getenv( "SPICE_LIB_DIR" ) && fs::is_regular_file( share / "scripts" / "spinit", ec ) )
+            extraEnv.push_back( "SPICE_LIB_DIR=" + fs::weakly_canonical( share, ec ).string() );
+    }
+
+    for( char** e = environ; e && *e; ++e )
+        envp.push_back( *e );
+
+    for( std::string& e : extraEnv )
+        envp.push_back( e.data() );
+
+    envp.push_back( nullptr );
+
     pid_t pid = 0;
-    int   rc = posix_spawn( &pid, aExe.c_str(), &fa, nullptr, argv.data(), environ );
+    int   rc = posix_spawn( &pid, aExe.c_str(), &fa, nullptr, argv.data(), envp.data() );
     posix_spawn_file_actions_destroy( &fa );
 
     if( rc != 0 )
@@ -3803,7 +3828,8 @@ std::string sim::FindNgspice()
 std::string sim::NgspiceMissing()
 {
 #if defined( __APPLE__ )
-    return "ngspice not found: brew install ngspice (or set KICADD_NGSPICE to an ngspice program)";
+    return "ngspice not found: KiCadD.app carries one (Contents/SharedSupport/ngspice); without it, "
+           "brew install ngspice or set KICADD_NGSPICE to an ngspice program";
 #else
     return "ngspice not found: put it next to kicadd-mcp (ngspice/bin/), on the PATH, or set KICADD_NGSPICE to it";
 #endif
