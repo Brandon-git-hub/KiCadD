@@ -499,7 +499,7 @@ message LcscSymbol
 
 enum DrcType
 {
-  DT_UNKNOWN           = 0;
+  DT_UNSPECIFIED       = 0;   // not DT_UNKNOWN: a macro in macOS <sys/dirent.h>
   DT_CLEARANCE         = 1;   // copper-to-copper closer than the clearance rule
   DT_SHORT             = 2;   // different-net copper touching
   DT_HOLE_CLEARANCE    = 3;   // copper too close to a hole on a layer where it isn't flashed
