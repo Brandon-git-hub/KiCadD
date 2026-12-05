@@ -6,7 +6,7 @@
 #            smoke + headless end-to-end tests on the installed bundle, upload a zip
 #
 # Check builds use ccache (one actions/cache entry); tags build clean.
-# The Homebrew bottles a macos-14 runner installs need macOS 14 (Sonoma) or newer, and so does the app.
+# The Homebrew bottles a macos-15 runner installs need macOS 15 (Sequoia) or newer, and so does the app.
 name: macos
 
 on:
@@ -43,7 +43,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 350
     permissions:
       contents: read
