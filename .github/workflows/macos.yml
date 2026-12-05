@@ -72,9 +72,13 @@ jobs:
           git clone -q --depth 1 --branch v1.12.5 https://github.com/nanomsg/nng.git "$RUNNER_TEMP/nng"
           cmake -S "$RUNNER_TEMP/nng" -B "$RUNNER_TEMP/nng-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=ON -DNNG_TESTS=OFF -DNNG_TOOLS=OFF -DNNG_ENABLE_NNGCAT=OFF \
-            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/nng-prefix"
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/nng-prefix" \
+            -DCMAKE_MACOSX_RPATH=OFF -DCMAKE_INSTALL_NAME_DIR="$GITHUB_WORKSPACE/nng-prefix/lib"
+          # an absolute install name, like Homebrew's libraries: KiCad's install step copies it into
+          # the bundle and rewrites it (it cannot resolve an @rpath name from outside the bundle)
           cmake --build "$RUNNER_TEMP/nng-build"
           cmake --install "$RUNNER_TEMP/nng-build"
+          otool -D "$GITHUB_WORKSPACE"/nng-prefix/lib/libnng.*.dylib
       - name: Restore the ccache folder
         if: env.RELEASE != 'true'
         uses: actions/cache/restore@v4
