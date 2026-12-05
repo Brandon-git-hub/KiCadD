@@ -295,7 +295,7 @@ jobs:
           gh release upload "$TAG" kicadd-macos-arm64.dmg --clobber
           sha=$(sha256sum kicadd-macos-arm64.dmg | cut -d' ' -f1)
           gh release view "$TAG" --json body --jq .body > notes.md
-          grep -q 'kicadd-macos-arm64.dmg' notes.md || {
+          grep -q 'kicadd-macos-arm64.dmg` SHA-256' notes.md || {
             echo "\`kicadd-macos-arm64.dmg\` SHA-256：\`${sha}\`（macOS 建置：CI run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})）" >> notes.md
             gh release edit "$TAG" --notes-file notes.md
           }
