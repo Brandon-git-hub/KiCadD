@@ -77,8 +77,11 @@ struct RUN
     double      seconds = 0;
 };
 
-/// ngspice: KICADD_NGSPICE, next to kicadd-mcp (ngspice/bin/), or on the PATH ("" none)
+/// ngspice: KICADD_NGSPICE, next to kicadd-mcp (ngspice/bin/), on the PATH, or (macOS) Homebrew's ("" none)
 std::string FindNgspice();
+
+/// the reply when FindNgspice finds none: where to put it, or how to install it (macOS: Homebrew)
+std::string NgspiceMissing();
 
 /// run aCircuit (no .control / .end) with the analysis line aAnalysis ("tran 1p 20n"), reading
 /// back aVectors

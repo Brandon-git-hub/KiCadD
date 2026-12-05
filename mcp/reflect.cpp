@@ -464,7 +464,7 @@ TOOL_RESULT reflection( IPC_CLIENT& aIpc, const json& a )
     const std::string exe = sim::FindNgspice();
 
     if( exe.empty() )
-        return fail( "ngspice not found: put it next to kicadd-mcp (ngspice/bin/), on the PATH, or set KICADD_NGSPICE to it" );
+        return fail( sim::NgspiceMissing() );
 
     // the driver's parameters
     std::vector<std::string> assumed;

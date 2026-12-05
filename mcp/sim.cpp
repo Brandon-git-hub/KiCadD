@@ -53,6 +53,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined( __APPLE__ )
+#include <mach-o/dyld.h>
+#endif
 extern char** environ;
 #endif
 
@@ -1641,6 +1644,12 @@ std::string exeDir()
     wchar_t buf[MAX_PATH * 2];
     DWORD   n = GetModuleFileNameW( nullptr, buf, MAX_PATH * 2 );
     return n ? fromPath( fs::path( std::wstring( buf, n ) ).parent_path() ) : std::string();
+#elif defined( __APPLE__ )
+    char     buf[4096];
+    uint32_t size = sizeof buf;
+    return _NSGetExecutablePath( buf, &size ) == 0
+                   ? fs::weakly_canonical( fs::path( buf ) ).parent_path().string()
+                   : std::string();
 #else
     char    buf[4096];
     ssize_t n = readlink( "/proc/self/exe", buf, sizeof( buf ) - 1 );
@@ -1691,6 +1700,13 @@ std::string findNgspice()
             }
         }
     }
+
+#if defined( __APPLE__ )
+    // started from Claude Desktop or another app, PATH is the bare system one: Homebrew's
+    // ngspice (brew install ngspice) is in neither /usr/bin nor /bin
+    c.push_back( "/opt/homebrew/bin/ngspice" );
+    c.push_back( "/usr/local/bin/ngspice" );
+#endif
 
     std::error_code ec;
 
@@ -2172,7 +2188,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     const std::string exe = findNgspice();
 
     if( exe.empty() )
-        return fail( "ngspice not found: put it next to kicadd-mcp (ngspice/bin/), on the PATH, or set KICADD_NGSPICE to it" );
+        return fail( sim::NgspiceMissing() );
 
     // --- the parts' data
     kb::LcscSearch         lreq;
@@ -3781,6 +3797,16 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 std::string sim::FindNgspice()
 {
     return findNgspice();
+}
+
+
+std::string sim::NgspiceMissing()
+{
+#if defined( __APPLE__ )
+    return "ngspice not found: brew install ngspice (or set KICADD_NGSPICE to an ngspice program)";
+#else
+    return "ngspice not found: put it next to kicadd-mcp (ngspice/bin/), on the PATH, or set KICADD_NGSPICE to it";
+#endif
 }
 
 

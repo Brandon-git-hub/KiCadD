@@ -105,7 +105,9 @@ jobs:
             -DKICADD_DIR="$GITHUB_WORKSPACE/kicadd" \
             -DKICADD_NO_OCC=ON -DKICADD_NO_SPICE=ON -DKICADD_NO_PYTHON=ON \
             -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_BUILD_I18N=OFF \
-            -DKICAD_UPDATE_CHECK=OFF -DKICAD_USE_SENTRY=OFF
+            -DKICAD_UPDATE_CHECK=OFF -DKICAD_USE_SENTRY=OFF \
+            -DKICAD_BUNDLE_ID=io.github.kicadd.kicad
+          # its own bundle id: macOS must not take KiCadD for an installed KiCad (or the reverse)
       - name: Build
         run: |
           rc=0
@@ -167,14 +169,65 @@ jobs:
           python3 -I kicadd/client/project_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/project" || fail=1
           python3 -I kicadd/client/launch_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/launch" || fail=1
           exit $fail
-      - name: Zip the bundle
+      - name: End-to-end (tools, setup, undo history through run_all)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet websockets
+          python3 -I kicadd/client/run_all.py --build dist/KiCad.app/Contents/MacOS --kicad kicad --work "$RUNNER_TEMP/all" \
+            --venv "$RUNNER_TEMP/venv/bin/python" --no-desktop --only tools,setup,history || {
+            code=$?
+            for f in "$RUNNER_TEMP"/all/*.log; do echo "==== $f"; tail -40 "$f"; done
+            exit $code
+          }
+      - name: Zip (KiCadD.app + the kicadd skill)
         if: always() && steps.configure.outcome == 'success'
         run: |
+          [ -d dist/KiCad.app ] || exit 0
+          # KiCadD.app, so dragging it to Applications never replaces an installed KiCad.app;
+          # the bundle's name is not part of its signature
+          mkdir -p pkg/kicadd-macos-arm64/skills
+          ditto dist/KiCad.app pkg/kicadd-macos-arm64/KiCadD.app
+          cp -R kicadd/skills/kicadd pkg/kicadd-macos-arm64/skills/
+          codesign --verify --deep --strict pkg/kicadd-macos-arm64/KiCadD.app
           # ditto keeps the symlinks and the signature intact (plain zip would not)
-          [ -d dist/KiCad.app ] && ditto -c -k --keepParent dist/KiCad.app kicadd-macos-arm64.zip && ls -lh kicadd-macos-arm64.zip || true
+          ditto -c -k --keepParent pkg/kicadd-macos-arm64 kicadd-macos-arm64.zip
+          ls -lh kicadd-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('kicadd-macos-arm64.zip') != ''
         with:
           name: kicadd-macos-arm64
           path: kicadd-macos-arm64.zip
           retention-days: 14
+
+  release:
+    # tags v* only: the Windows workflow creates the release (notes, Windows zips); this adds the
+    # macOS zip to it once it exists, and its SHA-256 to the notes
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kicadd-macos-arm64
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # the Windows tag build takes longer (~80 min): wait for its release, at most ~4.5 h
+          for i in $(seq 1 270); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 60
+          done
+          gh release view "$TAG" >/dev/null || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
+          gh release upload "$TAG" kicadd-macos-arm64.zip --clobber
+          sha=$(sha256sum kicadd-macos-arm64.zip | cut -d' ' -f1)
+          gh release view "$TAG" --json body --jq .body > notes.md
+          grep -q 'kicadd-macos-arm64.zip' notes.md || {
+            echo "\`kicadd-macos-arm64.zip\` SHA-256：\`${sha}\`（macOS 建置：CI run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})）" >> notes.md
+            gh release edit "$TAG" --notes-file notes.md
+          }

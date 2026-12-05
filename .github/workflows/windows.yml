@@ -429,4 +429,4 @@ jobs:
           pre=""
           case "$TAG" in *-*) pre="--prerelease" ;; esac
           gh release create "$TAG" "${assets[@]}" $pre --verify-tag \
-            --title "KiCadD ${TAG}（Windows x64 修剪版）" --notes-file notes.md
+            --title "KiCadD ${TAG}（修剪版：Windows x64、macOS arm64）" --notes-file notes.md
