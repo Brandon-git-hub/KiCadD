@@ -112,7 +112,9 @@ def main():
     if not a.build_tree:
         print("[install layout]")
         root = os.path.dirname(os.path.dirname(cli))
-        for rel in (("share", "kicad", "resources", "images.tar.gz"), ("share", "kicad", "template")):
+        # macOS: KiCad.app/Contents/MacOS/kicad-cli, data in Contents/SharedSupport
+        share = (("SharedSupport",) if sys.platform == "darwin" else ("share", "kicad"))
+        for rel in (share + ("resources", "images.tar.gz"), share + ("template",)):
             check(os.path.exists(os.path.join(root, *rel)), "/".join(rel))
 
     print("[pcbnew: board + DRC]")
