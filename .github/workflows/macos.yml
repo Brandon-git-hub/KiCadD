@@ -64,7 +64,7 @@ jobs:
         run: |
           brew install --quiet ninja ccache pkg-config \
             wxwidgets boost glm cairo pixman curl zstd libgit2 sqlite freetype harfbuzz fontconfig \
-            protobuf nng ngspice glslang spirv-tools spirv-cross
+            protobuf nng ngspice glslang spirv-tools spirv-cross unixodbc
           brew list --versions wxwidgets boost protobuf nng sqlite
       - name: Restore the ccache folder
         if: env.RELEASE != 'true'
