@@ -1,0 +1,167 @@
+# KiCadD macOS arm64 build: upstream KiCad at patches/UPSTREAM_BASE + KiCadD patches, Apple clang +
+# Ninja + Homebrew dependencies, the same lean switches as Windows (no OpenCASCADE / ngspice library
+# / Python). Apple silicon only; unsigned (ad-hoc signature, made by KiCad's own install step).
+#
+#   build    configure, build, install the relocatable KiCad.app (kicadd-mcp in Contents/MacOS),
+#            smoke + headless end-to-end tests on the installed bundle, upload a zip
+#
+# Check builds use ccache (one actions/cache entry); tags build clean.
+# The Homebrew bottles a macos-14 runner installs need macOS 14 (Sonoma) or newer, and so does the app.
+name: macos
+
+on:
+  push:
+    branches: [ main, 'macos/**' ]
+    tags: [ 'v*' ]
+    paths:
+      - 'src/**'
+      - 'mcp/**'
+      - 'proto/**'
+      - 'web/**'
+      - 'cmake/**'
+      - 'patches/**'
+      - 'ci/**'
+      - 'client/smoke.py'
+      - 'client/m5_e2e.py'
+      - 'client/fab_e2e.py'
+      - 'client/smd_e2e.py'
+      - 'client/sch_doc_e2e.py'
+      - 'client/sim_e2e.py'
+      - 'client/si_e2e.py'
+      - 'client/project_e2e.py'
+      - 'client/launch_e2e.py'
+      - 'client/run_all.py'
+      - 'client/tools_e2e.py'
+      - 'client/setup_e2e.py'
+      - 'client/history_e2e.py'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: write            # prune old ccache entries
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 3G
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kicadd
+      - name: Upstream KiCad + KiCadD patches
+        run: kicadd/ci/fetch_upstream.sh kicad
+      - name: Homebrew dependencies
+        run: |
+          brew install --quiet ninja ccache pkg-config \
+            wxwidgets boost glm cairo pixman curl zstd libgit2 sqlite freetype harfbuzz fontconfig \
+            protobuf nng ngspice
+          brew list --versions wxwidgets boost protobuf nng sqlite
+      - name: Restore the ccache folder
+        if: env.RELEASE != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-mac-${{ github.run_id }}
+          restore-keys: ccache-mac-
+      - name: Configure
+        id: configure
+        run: |
+          mode=()
+          if [ "$RELEASE" = true ]; then
+            mode+=(-DKICADD_VERSION="${GITHUB_REF_NAME#v}")
+          else
+            mode+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKICAD_USE_PCH=OFF)
+          fi
+          brew_prefix=$(brew --prefix)
+          cmake -S kicad -B build -G Ninja "${mode[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/dist" \
+            -DCMAKE_PREFIX_PATH="$brew_prefix" \
+            -DSQLite3_ROOT="$(brew --prefix sqlite)" \
+            -DwxWidgets_CONFIG_EXECUTABLE="$brew_prefix/bin/wx-config" \
+            -DKICADD_DIR="$GITHUB_WORKSPACE/kicadd" \
+            -DKICADD_NO_OCC=ON -DKICADD_NO_SPICE=ON -DKICADD_NO_PYTHON=ON \
+            -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_BUILD_I18N=OFF \
+            -DKICAD_UPDATE_CHECK=OFF -DKICAD_USE_SENTRY=OFF
+      - name: Build
+        run: |
+          rc=0
+          # -k 0: keep going, so one run shows every compile error
+          cmake --build build -- -k 0 -j "$(sysctl -n hw.ncpu)" || rc=$?
+          [ "$RELEASE" = true ] || ccache --show-stats
+          exit $rc
+      - name: Save the ccache folder
+        if: always() && env.RELEASE != 'true' && steps.configure.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ccache
+          key: ccache-mac-${{ github.run_id }}
+      - name: Prune older ccache entries
+        if: always() && env.RELEASE != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ccache-mac-${{ github.run_id }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --key ccache-mac- --limit 100 --json key --jq '.[].key' |
+            while read -r k; do
+              [ "$k" = "$KEEP" ] || gh cache delete "$k" -R "$GITHUB_REPOSITORY" || true
+            done
+      - name: Install (relocatable KiCad.app)
+        run: |
+          cmake --install build
+          app=dist/KiCad.app
+          ls "$app/Contents/MacOS" "$app/Contents/Applications"
+          test -x "$app/Contents/MacOS/kicadd-mcp"
+          # nothing may still point into Homebrew or the build tree
+          bad=0
+          while IFS= read -r f; do
+            if otool -L "$f" 2>/dev/null | tail -n +2 | grep -E "/opt/homebrew|$GITHUB_WORKSPACE"; then
+              echo "^^ $f"; bad=1
+            fi
+          done < <(find "$app" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.kiface' \))
+          codesign --verify --deep --strict "$app" && echo "signature ok (ad-hoc)"
+          du -sh "$app"
+          exit $bad
+      - name: Smoke test
+        run: |
+          python3 -I kicadd/client/smoke.py --bin dist/KiCad.app/Contents/MacOS --demos kicad/demos --work "$RUNNER_TEMP/smoke"
+      - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, launch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin=dist/KiCad.app/Contents/MacOS
+          idx="$RUNNER_TEMP/parts"
+          mkdir -p "$idx"
+          gh release download parts-index -R "$GITHUB_REPOSITORY" -p parts.db.gz -D "$idx" --clobber
+          gunzip -kf "$idx/parts.db.gz"
+          spice=$(brew --prefix ngspice)/bin/ngspice
+          fail=0
+          python3 -I kicadd/client/fab_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/fab" || fail=1
+          python3 -I kicadd/client/smd_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/smd" --index "$idx/parts.db" || fail=1
+          python3 -I kicadd/client/sch_doc_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/schdoc" || fail=1
+          python3 -I kicadd/client/sim_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/sim" --index "$idx/parts.db" --ngspice "$spice" || fail=1
+          python3 -I kicadd/client/si_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/si" --ngspice "$spice" || fail=1
+          python3 -I kicadd/client/project_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/project" || fail=1
+          python3 -I kicadd/client/launch_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/launch" || fail=1
+          exit $fail
+      - name: Zip the bundle
+        if: always() && steps.configure.outcome == 'success'
+        run: |
+          # ditto keeps the symlinks and the signature intact (plain zip would not)
+          [ -d dist/KiCad.app ] && ditto -c -k --keepParent dist/KiCad.app kicadd-macos-arm64.zip && ls -lh kicadd-macos-arm64.zip || true
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('kicadd-macos-arm64.zip') != ''
+        with:
+          name: kicadd-macos-arm64
+          path: kicadd-macos-arm64.zip
+          retention-days: 14

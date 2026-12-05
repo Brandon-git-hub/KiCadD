@@ -156,6 +156,10 @@ add_executable( kicadd-mcp
     )
 if( WIN32 )
     target_sources( kicadd-mcp PRIVATE ${KICADD_DIR}/resources/icon/kicadd-mcp.rc )   # the exe's icon
+elseif( APPLE )
+    # installed into KiCad.app/Contents/MacOS (kicad/CMakeLists.txt, KiCadD hunk): libkiapi and
+    # the Homebrew libraries are copied to Contents/Frameworks
+    set_target_properties( kicadd-mcp PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks" )
 endif()
 target_include_directories( kicadd-mcp PRIVATE ${KICADD_DIR}/mcp ${KICADD_DIR}/src ${NNG_INCLUDE_DIR} )   # src: common/ headers
 target_link_libraries( kicadd-mcp PRIVATE

@@ -135,6 +135,11 @@ PROGRAMS findPrograms()
         p.cli = dir / ( std::string( "kicad-cli" ) + EXE );
         p.pcbnew = dir / ( std::string( "pcbnew" ) + EXE );
         p.kicad = dir / ( std::string( "kicad" ) + EXE );
+#if defined( __APPLE__ )
+        // KiCad.app/Contents/MacOS holds kicad, kicad-cli and kicadd-mcp; the PCB Editor is its
+        // own bundle in KiCad.app/Contents/Applications
+        p.pcbnew = dir.parent_path() / "Applications" / "pcbnew.app" / "Contents" / "MacOS" / "pcbnew";
+#endif
     }
 
     return p;

@@ -1153,10 +1153,10 @@ index 928f9a0f..fab84eea 100644
   * Return a service address for IfaceOrAddress().
   *
 diff --git a/kicad/CMakeLists.txt b/kicad/CMakeLists.txt
-index 00f53d6a..7f51bff3 100644
+index 00f53d6a..77ceb5f2 100644
 --- a/kicad/CMakeLists.txt
 +++ b/kicad/CMakeLists.txt
-@@ -315,3 +315,9 @@ if( APPLE )
+@@ -315,3 +315,24 @@ if( APPLE )
          " COMPONENT Runtime
          )
  endif()
@@ -1165,6 +1165,21 @@ index 00f53d6a..7f51bff3 100644
 +if( KICADD_DIR )
 +    set_property( SOURCE kicad_manager_frame.cpp menubar.cpp dialogs/panel_kicad_launcher.cpp
 +                  APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
++
++    # KiCadD on macOS: kicadd-mcp next to kicad / kicad-cli in KiCad.app/Contents/MacOS. Here, after
++    # the bundle is put together above and before the top level relinks (refix) and signs it.
++    if( APPLE AND TARGET kicadd-mcp )
++        install( TARGETS kicadd-mcp DESTINATION ${OSX_BUNDLE_INSTALL_BIN_DIR} COMPONENT binary )
++        install( CODE "
++            set( KICAD_CMAKE_MODULE_PATH \"${KICAD_CMAKE_MODULE_PATH}\" )
++            set( OSX_BUNDLE_INSTALL_BIN_DIR \"${OSX_BUNDLE_INSTALL_BIN_DIR}\" )
++            set( OSX_BUNDLE_INSTALL_LIB_DIR \"${OSX_BUNDLE_INSTALL_LIB_DIR}\" )
++        " )
++        install( CODE [[
++            include( ${KICAD_CMAKE_MODULE_PATH}/InstallSteps/InstallMacOS.cmake )
++            install_runtime_deps( "${OSX_BUNDLE_INSTALL_BIN_DIR}/kicadd-mcp" "" "" )
++        ]] )
++    endif()
 +endif()
 diff --git a/kicad/cli/command_api_server.cpp b/kicad/cli/command_api_server.cpp
 index e65d5b26..e171c79f 100644
