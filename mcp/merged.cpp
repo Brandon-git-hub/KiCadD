@@ -313,7 +313,7 @@ void MergeTools( std::vector<TOOL>& aTools )
             "{} for the defaults, written in this order. fab: the fabrication files for JLCPCB: Gerbers (Protel "
             "extensions, X2, job file) and Excellon drill (mm) zipped for the upload, BOM (Comment, Designator, "
             "Footprint, LCSC Part #) and CPL (Designator, Mid X, Mid Y, Layer, Rotation) as CSV; refills the zones "
-            "first (refill=false skips it), then runs the full DRC and puts its error count first (drc=false skips "
+            "first (refill=false skips it; a board with no unsaved edits is left unmodified), then runs the full DRC and puts its error count first (drc=false skips "
             "it); strict=true writes nothing when DRC has errors, a reference is on two footprints or a part is "
             "outside the outline; dir defaults to <project>/fab. assembly: the assembly drawing (PDF), a page for the "
             "top and, when parts are on the bottom, one seen from below, each with the title block and scaled to the "

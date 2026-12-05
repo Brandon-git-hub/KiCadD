@@ -130,10 +130,10 @@ index 56f064f1..8618dc21 100644
  /// A file extension with a leading '.' is a suffix, and this one is used on
  /// top level program modules which implement the KIFACE.
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
-index de2e4823..5f46cc25 100644
+index de2e4823..3395be35 100644
 --- a/common/CMakeLists.txt
 +++ b/common/CMakeLists.txt
-@@ -1473,3 +1473,18 @@ make_lexer_export(
+@@ -1473,3 +1473,20 @@ make_lexer_export(
  # to build it, first enable #define STAND_ALONE at top of dsnlexer.cpp
  add_executable( dsntest EXCLUDE_FROM_ALL dsnlexer.cpp )
  target_link_libraries( dsntest common ${wxWidgets_LIBRARIES} rt )
@@ -147,9 +147,11 @@ index de2e4823..5f46cc25 100644
 +    # the co-pilot's shared state (phase 4 item 1): in kicommon, so both editors of one KiCad share it
 +    # and the change notifications (phase 4 item 2)
 +    target_sources( kicommon PRIVATE ${KICADD_DIR}/src/common/kicadd_copilot.cpp
-+                                     ${KICADD_DIR}/src/common/kicadd_events.cpp )
++                                     ${KICADD_DIR}/src/common/kicadd_events.cpp
++                                     ${KICADD_DIR}/src/common/kicadd_lcsc_relay.cpp )
 +    set_property( SOURCE api/api_server.cpp ${KICADD_DIR}/src/common/kicadd_copilot.cpp
 +                         ${KICADD_DIR}/src/common/kicadd_events.cpp
++                         ${KICADD_DIR}/src/common/kicadd_lcsc_relay.cpp
 +                  APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
 +endif()
 diff --git a/common/api/api_plugin_manager.cpp b/common/api/api_plugin_manager.cpp
@@ -377,6 +379,33 @@ index df67c231..e9144285 100644
  
      m_galDisplayOptions.ReadConfig( *cmnCfg, *window, this );
  
+diff --git a/common/single_top.cpp b/common/single_top.cpp
+index 03efba15..e3c3e418 100644
+--- a/common/single_top.cpp
++++ b/common/single_top.cpp
+@@ -39,6 +39,9 @@
+ #include <wx/html/htmlwin.h>
+ 
+ #include <api/api_server.h>
++#ifdef KICADD
++#include <common/kicadd_lcsc_relay.h>
++#endif
+ #include <kiway.h>
+ #include <build_version.h>
+ #include <pgm_base.h>
+@@ -408,6 +411,12 @@ bool PGM_SINGLE_TOP::OnPgmInit()
+ 
+     // Create the API server thread once the app event loop exists
+     m_api_server = std::make_unique<KICAD_API_SERVER>();
++#ifdef KICADD
++    // parts search with no board open (KiCadD/src/common/kicadd_lcsc_relay.h)
++    static std::unique_ptr<KICADD_LCSC_RELAY> s_kicaddLcscRelay;
++    s_kicaddLcscRelay = std::make_unique<KICADD_LCSC_RELAY>( &Kiway );
++    m_api_server->RegisterHandler( s_kicaddLcscRelay.get() );
++#endif
+ 
+     // Use KIWAY to create a top window, which registers its existence also.
+     // "TOP_FRAME" is a macro that is passed on compiler command line from CMake,
 diff --git a/common/startwizard/startwizard.cpp b/common/startwizard/startwizard.cpp
 index 30622323..d64a4613 100644
 --- a/common/startwizard/startwizard.cpp
@@ -497,7 +526,7 @@ index c12d77ef..f0fdfdac 100644
  
  /// Issue template to use for reporting bugs (this should not be translated)
 diff --git a/eeschema/CMakeLists.txt b/eeschema/CMakeLists.txt
-index 5b6dbf2a..aae1da22 100644
+index 5b6dbf2a..da4cc65d 100644
 --- a/eeschema/CMakeLists.txt
 +++ b/eeschema/CMakeLists.txt
 @@ -15,6 +15,7 @@ if( CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang" )
@@ -530,7 +559,20 @@ index 5b6dbf2a..aae1da22 100644
  set( EESCHEMA_WIDGETS
      widgets/hierarchy_pane.cpp
      widgets/panel_sch_selection_filter_base.cpp
-@@ -739,6 +748,13 @@ target_link_libraries( eeschema_kiface_objects
+@@ -688,6 +697,12 @@ set_source_files_properties( ${CMAKE_SOURCE_DIR}/common/single_top.cpp PROPERTIE
+     COMPILE_DEFINITIONS "TOP_FRAME=FRAME_SCH;PGM_DATA_FILE_EXT=\"kicad_sch\";BUILD_KIWAY_DLL"
+     )
+ 
++# KiCadD: the API server's parts search handler (KiCadD/src/common/kicadd_lcsc_relay.h)
++if( KICADD_DIR )
++    set_property( SOURCE ${CMAKE_SOURCE_DIR}/common/single_top.cpp APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
++    set_property( SOURCE ${CMAKE_SOURCE_DIR}/common/single_top.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
++endif()
++
+ target_link_libraries( eeschema
+     kicommon
+     pcm
+@@ -739,6 +754,13 @@ target_link_libraries( eeschema_kiface_objects
  # declare the dependency
  add_dependencies( eeschema_kiface_objects common )
  
@@ -544,7 +586,7 @@ index 5b6dbf2a..aae1da22 100644
  message( STATUS "Including 3Dconnexion SpaceMouse navigation support in eeschema" )
  add_subdirectory( navlib )
  
-@@ -750,6 +766,11 @@ add_library( eeschema_kiface MODULE
+@@ -750,6 +772,11 @@ add_library( eeschema_kiface MODULE
      eeschema.cpp
      )
  
@@ -556,7 +598,7 @@ index 5b6dbf2a..aae1da22 100644
  target_link_libraries( eeschema_kiface
      PRIVATE
          common
-@@ -763,7 +784,7 @@ target_link_libraries( eeschema_kiface
+@@ -763,7 +790,7 @@ target_link_libraries( eeschema_kiface
          ${NGSPICE_LIBRARY}
      )
  
@@ -565,7 +607,7 @@ index 5b6dbf2a..aae1da22 100644
      # Allow for MSVC to debug ngspice from the build directory
      add_custom_command( TARGET eeschema_kiface POST_BUILD
          COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGSPICE_DLL}" "$<TARGET_FILE_DIR:eeschema_kiface>"
-@@ -831,7 +852,8 @@ if( APPLE )
+@@ -831,7 +858,8 @@ if( APPLE )
          set( OSX_BUNDLE_BUILD_KIFACE_DIR \"${OSX_BUNDLE_BUILD_KIFACE_DIR}\" )
      " )
  
@@ -575,7 +617,7 @@ index 5b6dbf2a..aae1da22 100644
      get_filename_component( ABS_LIBNGSPICE ${NGSPICE_LIBRARY} ABSOLUTE )
      get_filename_component( LIBNGSPICE_PATH ${ABS_LIBNGSPICE} DIRECTORY )
  
-@@ -846,6 +868,7 @@ if( APPLE )
+@@ -846,6 +874,7 @@ if( APPLE )
          install_runtime_deps( \"\" \"${ABS_LIBNGSPICE}\"
              \"${OSX_BUNDLE_INSTALL_LIB_DIR}\" )
      " )
@@ -1131,10 +1173,10 @@ index 75d53acc..a3c7805a 100644
  
      // Show the drawing sheet (border & title block).
 diff --git a/include/kiface_ids.h b/include/kiface_ids.h
-index 1ffb2ad6..909203b3 100644
+index 1ffb2ad6..cacd860d 100644
 --- a/include/kiface_ids.h
 +++ b/include/kiface_ids.h
-@@ -92,7 +92,17 @@ enum KIFACE_ADDR_ID : int
+@@ -92,7 +92,22 @@ enum KIFACE_ADDR_ID : int
      /// Function pointer type: void (*)( const wxString& aFootprint, PROJECT* aProject,
      ///                                  std::set<wxString>& aPadNumbers )
      /// Fills aPadNumbers with the numbered pads of aFootprint.
@@ -1149,15 +1191,20 @@ index 1ffb2ad6..909203b3 100644
 +    /// KiCadD: wxString (*)( const wxString& aRequestJson, KIWAY* aKiway )
 +    /// pcbnew fetches an LCSC part and saves footprint + symbol to a project folder (for the
 +    /// schematic editor's "Add LCSC Symbol"). See KiCadD/src/lcsc/kicadd_lcsc.h.
-+    KIFACE_KICADD_LCSC_FETCH
++    KIFACE_KICADD_LCSC_FETCH,
++
++    /// KiCadD: bool (*)( const std::string& aRequest, std::string& aResponse, std::string& aError )
++    /// parts search on serialized kicadd.board.LcscSearch / LcscSearchResponse, for the API
++    /// server's own handler (no board needed). See KiCadD/src/lcsc/kicadd_parts.h.
++    KIFACE_KICADD_LCSC_SEARCH
  };
  
  #endif // KIFACE_IDS
 diff --git a/include/kiface_services.h b/include/kiface_services.h
-index 928f9a0f..fab84eea 100644
+index 928f9a0f..a3d64324 100644
 --- a/include/kiface_services.h
 +++ b/include/kiface_services.h
-@@ -98,6 +98,12 @@ using KIFACE_FOOTPRINT_PAD_NUMBERS_SERVICE =
+@@ -98,6 +98,16 @@ using KIFACE_FOOTPRINT_PAD_NUMBERS_SERVICE =
          KIFACE_SERVICE<KIFACE_FOOTPRINT_PAD_NUMBERS,
                         void (*)( const wxString&, PROJECT*, std::set<wxString>& )>;
  
@@ -1167,14 +1214,18 @@ index 928f9a0f..fab84eea 100644
 +using KIFACE_KICADD_LCSC_FETCH_SERVICE =
 +        KIFACE_SERVICE<KIFACE_KICADD_LCSC_FETCH, wxString (*)( const wxString&, KIWAY* )>;
 +
++using KIFACE_KICADD_LCSC_SEARCH_SERVICE =
++        KIFACE_SERVICE<KIFACE_KICADD_LCSC_SEARCH,
++                       bool (*)( const std::string&, std::string&, std::string& )>;
++
  /**
   * Return a service address for IfaceOrAddress().
   *
 diff --git a/kicad/CMakeLists.txt b/kicad/CMakeLists.txt
-index 00f53d6a..81b0e695 100644
+index 00f53d6a..4934f352 100644
 --- a/kicad/CMakeLists.txt
 +++ b/kicad/CMakeLists.txt
-@@ -315,3 +315,45 @@ if( APPLE )
+@@ -315,3 +315,48 @@ if( APPLE )
          " COMPONENT Runtime
          )
  endif()
@@ -1183,6 +1234,9 @@ index 00f53d6a..81b0e695 100644
 +if( KICADD_DIR )
 +    set_property( SOURCE kicad_manager_frame.cpp menubar.cpp dialogs/panel_kicad_launcher.cpp
 +                  APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
++    # the API server's parts search handler (KiCadD/src/common/kicadd_lcsc_relay.h)
++    set_property( SOURCE kicad.cpp cli/command_api_server.cpp APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
++    set_property( SOURCE kicad.cpp cli/command_api_server.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
 +
 +    # KiCadD on macOS: kicadd-mcp next to kicad / kicad-cli in KiCad.app/Contents/MacOS. Here, after
 +    # the bundle is put together above and before the top level relinks (refix) and signs it.
@@ -1221,10 +1275,20 @@ index 00f53d6a..81b0e695 100644
 +    endif()
 +endif()
 diff --git a/kicad/cli/command_api_server.cpp b/kicad/cli/command_api_server.cpp
-index e65d5b26..e171c79f 100644
+index e65d5b26..efae5e9f 100644
 --- a/kicad/cli/command_api_server.cpp
 +++ b/kicad/cli/command_api_server.cpp
-@@ -38,6 +38,10 @@
+@@ -25,6 +25,9 @@
+ 
+ #include <api/api_handler_common.h>
+ #include <api/api_handler_libraries.h>
++#ifdef KICADD
++#include <common/kicadd_lcsc_relay.h>
++#endif
+ #include <libraries/library_table.h>
+ #include <api/api_utils.h>
+ #include <api/api_server.h>
+@@ -38,6 +41,10 @@
  
  #include "command_api_server.h"
  
@@ -1235,7 +1299,19 @@ index e65d5b26..e171c79f 100644
  #define ARG_PATH "path"
  #define ARG_SOCKET "--socket"
  
-@@ -678,6 +682,28 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
+@@ -643,6 +650,11 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
+ 
+     server->RegisterHandler( &commonHandler );
+     server->RegisterHandler( &designBlockLibrariesHandler );
++#ifdef KICADD
++    // parts search with nothing open (KiCadD/src/common/kicadd_lcsc_relay.h)
++    KICADD_LCSC_RELAY kicaddLcscRelay( &aKiway );
++    server->RegisterHandler( &kicaddLcscRelay );
++#endif
+     server->Start();
+ 
+     if( !server->Running() )
+@@ -678,6 +690,28 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
              server->DeregisterHandler( &designBlockLibrariesHandler );
              return EXIT_CODES::ERR_ARGS;
          }
@@ -1264,7 +1340,7 @@ index e65d5b26..e171c79f 100644
      }
  
      server->SetReadyToReply( true );
-@@ -692,12 +718,33 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
+@@ -692,12 +726,33 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
  
      g_apiServerExitRequested.store( false );
  
@@ -1318,6 +1394,33 @@ index d8f6d66c..ae30ba26 100644
  
      Layout();
  }
+diff --git a/kicad/kicad.cpp b/kicad/kicad.cpp
+index 1e256b66..5351e55a 100644
+--- a/kicad/kicad.cpp
++++ b/kicad/kicad.cpp
+@@ -58,6 +58,9 @@
+ #include <cstdlib>
+ 
+ #include "pgm_kicad.h"
++#ifdef KICADD
++#include <common/kicadd_lcsc_relay.h>
++#endif
+ #include "kicad_manager_frame.h"
+ #include "mergetool_frame.h"
+ 
+@@ -285,6 +288,12 @@ bool PGM_KICAD::OnPgmInit()
+         m_api_libraries_handler = std::make_unique<API_HANDLER_LIBRARIES>(
+                 LIBRARY_TABLE_TYPE::DESIGN_BLOCK );
+         m_api_server->RegisterHandler( m_api_libraries_handler.get() );
++#ifdef KICADD
++        // parts search with nothing open (KiCadD/src/common/kicadd_lcsc_relay.h)
++        static std::unique_ptr<KICADD_LCSC_RELAY> s_kicaddLcscRelay;
++        s_kicaddLcscRelay = std::make_unique<KICADD_LCSC_RELAY>( &Kiway );
++        m_api_server->RegisterHandler( s_kicaddLcscRelay.get() );
++#endif
+     }
+ 
+     if( appType == FRAME_MERGETOOL )
 diff --git a/kicad/kicad_manager_frame.cpp b/kicad/kicad_manager_frame.cpp
 index b068e8a0..222cb149 100644
 --- a/kicad/kicad_manager_frame.cpp
@@ -1393,7 +1496,7 @@ index f77dfcad..f46b3483 100644
      toolsMenu->AppendSeparator();
      toolsMenu->Add( _( "Compare Project Branches..." ),
 diff --git a/pcbnew/CMakeLists.txt b/pcbnew/CMakeLists.txt
-index 0780a942..14aee5a0 100644
+index 0780a942..2a0e5b9e 100644
 --- a/pcbnew/CMakeLists.txt
 +++ b/pcbnew/CMakeLists.txt
 @@ -311,6 +311,11 @@ set( PCBNEW_EXPORTERS
@@ -1408,7 +1511,20 @@ index 0780a942..14aee5a0 100644
  set( PCBNEW_MICROWAVE_SRCS
      microwave/microwave_footprint.cpp
      microwave/microwave_inductor.cpp
-@@ -757,6 +762,13 @@ add_library( pcbnew_kiface_objects OBJECT
+@@ -742,6 +747,12 @@ set_source_files_properties( ${CMAKE_SOURCE_DIR}/common/single_top.cpp PROPERTIE
+     COMPILE_DEFINITIONS "TOP_FRAME=FRAME_PCB_EDITOR;PGM_DATA_FILE_EXT=\"kicad_pcb\";BUILD_KIWAY_DLL"
+     )
+ 
++# KiCadD: the API server's parts search handler (KiCadD/src/common/kicadd_lcsc_relay.h)
++if( KICADD_DIR )
++    set_property( SOURCE ${CMAKE_SOURCE_DIR}/common/single_top.cpp APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
++    set_property( SOURCE ${CMAKE_SOURCE_DIR}/common/single_top.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
++endif()
++
+ target_link_libraries( pcbnew
+     kicommon
+     ${wxWidgets_LIBRARIES}
+@@ -757,6 +768,13 @@ add_library( pcbnew_kiface_objects OBJECT
      ${PCBNEW_COMMON_SRCS}
      )
  
@@ -1422,7 +1538,7 @@ index 0780a942..14aee5a0 100644
  if( KICAD_USE_PCH )
      target_precompile_headers( pcbnew_kiface_objects
          PRIVATE
-@@ -799,6 +811,12 @@ add_library( pcbnew_kiface MODULE
+@@ -799,6 +817,12 @@ add_library( pcbnew_kiface MODULE
      pcbnew.cpp
      )
  
@@ -2423,33 +2539,37 @@ index f5fe4baa..11ccafd3 100644
  
  #endif  // __PCB_EDIT_FRAME_H__
 diff --git a/pcbnew/pcbnew.cpp b/pcbnew/pcbnew.cpp
-index 2282c07e..1a62eca5 100644
+index 2282c07e..59d2940d 100644
 --- a/pcbnew/pcbnew.cpp
 +++ b/pcbnew/pcbnew.cpp
-@@ -27,6 +27,10 @@
+@@ -27,6 +27,11 @@
  #include <api/api_handler_footprint.h>
  #include <api/api_handler_fp_libraries.h>
  #include <api/api_handler_pcb.h>
 +#ifdef KICADD
 +#include <pcb/kicadd_handler_pcb.h>
 +#include <lcsc/kicadd_lcsc.h>
++#include <lcsc/kicadd_parts.h>
 +#endif
  #include <api/api_server.h>
  #include <api/api_utils.h>
  #include <api/cross_probe_client.h>
-@@ -650,6 +654,11 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
+@@ -650,6 +655,14 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
          case KIFACE_ATTACH_DIFF_CANVASES:
              return KifaceServiceAddress<KIFACE_ATTACH_DIFF_CANVASES_SERVICE>( &pcbnewAttachDiffCanvasesExport );
  
 +#ifdef KICADD
 +        case KIFACE_KICADD_LCSC_FETCH:
 +            return KifaceServiceAddress<KIFACE_KICADD_LCSC_FETCH_SERVICE>( &::KicaddLcscFetchService );
++
++        case KIFACE_KICADD_LCSC_SEARCH:
++            return KifaceServiceAddress<KIFACE_KICADD_LCSC_SEARCH_SERVICE>( &::KicaddLcscSearchService );
 +#endif
 +
          default:
              return nullptr;
          }
-@@ -706,6 +715,9 @@ private:
+@@ -706,6 +719,9 @@ private:
      KIWAY* m_kiway = nullptr;
      std::shared_ptr<HEADLESS_PCB_CONTEXT>       m_openContext;
      std::unique_ptr<API_HANDLER_PCB>            m_openHandler;
@@ -2459,7 +2579,7 @@ index 2282c07e..1a62eca5 100644
      std::shared_ptr<HEADLESS_FOOTPRINT_CONTEXT> m_openFpContext;
      std::unique_ptr<API_HANDLER_FOOTPRINT>      m_openFpHandler;
      std::unique_ptr<API_HANDLER_FP_LIBRARIES>   m_apiHandlerFpLibs;
-@@ -978,6 +990,16 @@ void IFACE::closeBoard( KICAD_API_SERVER* aServer )
+@@ -978,6 +994,16 @@ void IFACE::closeBoard( KICAD_API_SERVER* aServer )
          m_openHandler.reset();
      }
  
@@ -2476,7 +2596,7 @@ index 2282c07e..1a62eca5 100644
      m_openContext.reset();
  
      // The jobs handler caches the last-loaded board. Clear it so the next job
-@@ -1201,6 +1223,10 @@ bool IFACE::handleOpenPcb( const wxString& aPath, KICAD_API_SERVER* aServer, wxS
+@@ -1201,6 +1227,10 @@ bool IFACE::handleOpenPcb( const wxString& aPath, KICAD_API_SERVER* aServer, wxS
  
      m_openHandler = std::make_unique<API_HANDLER_PCB>( m_openContext, nullptr );
      aServer->RegisterHandler( m_openHandler.get() );
@@ -2487,7 +2607,7 @@ index 2282c07e..1a62eca5 100644
  
      return true;
  }
-@@ -1279,6 +1305,10 @@ bool IFACE::handleCreatePcb( const wxString& aPath, KICAD_API_SERVER* aServer, w
+@@ -1279,6 +1309,10 @@ bool IFACE::handleCreatePcb( const wxString& aPath, KICAD_API_SERVER* aServer, w
  
      m_openHandler = std::make_unique<API_HANDLER_PCB>( m_openContext, nullptr );
      aServer->RegisterHandler( m_openHandler.get() );

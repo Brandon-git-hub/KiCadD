@@ -454,8 +454,17 @@ const BOARD_ITEM* RENDER_FEED::trackedItem( const BOARD_ITEM* aItem )
 }
 
 
+void RENDER_FEED::noteChange( const BOARD_ITEM* aItem )
+{
+    if( aItem && aItem->Type() != PCB_ZONE_T && aItem->Type() != PCB_MARKER_T )
+        ++m_nonFillRevision;
+}
+
+
 void RENDER_FEED::touch( const BOARD_ITEM* aItem )
 {
+    noteChange( aItem );
+
     if( const BOARD_ITEM* item = trackedItem( aItem ) )
     {
         ENTRY& e = m_journal[item->m_Uuid.AsStdString()];
@@ -471,6 +480,8 @@ void RENDER_FEED::touch( const BOARD_ITEM* aItem )
 
 void RENDER_FEED::remove( const BOARD_ITEM* aItem )
 {
+    noteChange( aItem );
+
     const BOARD_ITEM* item = trackedItem( aItem );
 
     if( !item )

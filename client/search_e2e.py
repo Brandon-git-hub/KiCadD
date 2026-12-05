@@ -3,7 +3,8 @@ here, KICADD_PARTS_URL), unpacked into the user cache, searched by value / packa
 dielectric / voltage / keyword, the first hits checked live (EasyEDA, needs the network). With
 an index that has part parameters (ci/part_params.py): each MOSFET / LDO hit lists them, `where`
 filters on them (every hit within), a bad name lists the parameters, a bad condition is
-refused; with an older index `where` is refused with update=true advice.
+refused; with an older index `where` is refused with update=true advice. Then the same search on a server with only a schematic open,
+and on one with nothing open.
 
 usage: python3 -I search_e2e.py --build BUILD --demos DEMOS_DIR --work DIR --index PARTS_DB_GZ [--no-live]
 
@@ -131,6 +132,21 @@ try:
         print("      ", " | ".join(t.splitlines()[1:4])[:200])
         check(not err and re.search(r"now: LCSC stock \d+", t), "the first hit checked live")
     m.close()
+    srv.stop()
+
+    # the search is the server's own (KICADD_LCSC_RELAY): no board needed
+    for what, doc in (("schematic only", os.path.join(work, "p", "pic_programmer.kicad_sch")), ("nothing open", None)):
+        print(f"[{what}]")
+        srv = Server(build, sock, doc or "", env, os.path.join(work, "server.log"))
+        if doc is None:
+            srv.cmd = srv.cmd[:-1]
+        check(srv.start(), f"server with {what}")
+        m = Mcp([os.path.join(build, "kicadd-mcp"), "--socket", sock, "--stdio"], env)
+        err, t = m.tool("lcsc_search", {"value": "10k", "package": "0603", "tolerance": 1, "live": 0})
+        h = hits(t)
+        check(not err and h and h[0] == ("C25804", "BASIC"), f"lcsc_search with {what}: {h[:1] or t[:120]}")
+        m.close()
+        srv.stop()
 finally:
     srv.stop()
     httpd.shutdown()

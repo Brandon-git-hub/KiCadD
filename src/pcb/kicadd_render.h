@@ -30,6 +30,9 @@ public:
 
     uint64_t Revision() const { return m_revision; }
 
+    /// Counts changes to anything but zones and markers (a refill or a DRC changes only those)
+    uint64_t NonFillRevision() const { return m_nonFillRevision; }
+
     void Snapshot( render::RenderSnapshot& aOut, bool aWithArt = true ) const;
     void GetArt( const std::vector<std::string>& aLayers, render::Art& aOut ) const;
     void Changes( uint64_t aSince, render::RenderChanges& aOut ) const;
@@ -53,8 +56,11 @@ private:
     void remove( const BOARD_ITEM* aItem );
     void compactRemovals();
 
+    void noteChange( const BOARD_ITEM* aItem );
+
     BOARD*   m_board;
     uint64_t m_revision = 1;
+    uint64_t m_nonFillRevision = 0;
     uint64_t m_floor = 0;   ///< Changes(since < m_floor) must resync
 
     struct ENTRY

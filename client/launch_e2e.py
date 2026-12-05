@@ -14,8 +14,9 @@ kicadd-mcp runs on a socket nobody serves yet, then:
   foreign    a server started by someone else on the socket: launch refused, close refused
              (left running)
   http       kicadd-mcp --http without --allow-launch: both refused
+  export     export {fab} on a saved board, then close_kicad without discard: the refill is not a change
   desktop    (--desktop, needs Xvfb + xdotool) the PCB editor on the same socket, an edit
-             through it, closed with discard
+             through it, closed with discard; a board alone: export, no '*' in the title, closed
 """
 
 import argparse
@@ -139,6 +140,24 @@ def main():
         check(err, "board_summary fails again")
         check("4k7" not in open(os.path.join(pic, "pic_programmer.kicad_sch"), encoding="utf-8").read(),
               "the dropped schematic change is not on disk")
+
+        print("[export]")
+        err, t = m.tool("launch_kicad", {"path": pic})
+        pid = pid_of(t)
+        started.append(pid)
+        check(not err, "the server up again (all saved)")
+        m.tool("move_footprints", {"refs": ["R1"], "dx": -2})
+        err, t = m.tool("export", {"fab": {"dir": os.path.join(work, "fab0"), "drc": False}})
+        check(not err and "not saved" not in t, "export with an unsaved edit: nothing said about the fills")
+        err, t = m.tool("close_kicad")
+        check(err and "unsaved changes" in t, "... and close_kicad still refuses (the edit is still unsaved)")
+        m.tool("save_board")
+        err, t = m.tool("export", {"fab": {"dir": os.path.join(work, "fab1"), "drc": False}})
+        check(not err and "zones refilled for the export, not saved" in t,
+              "export refills the zones, the board left unmodified: " + next((l for l in t.splitlines() if "refilled for" in l), t[:100]))
+        err, t = m.tool("close_kicad")
+        check(not err and "closed the server" in t and "dropped" not in t, "close_kicad right after export: closed (" + t.strip()[:80] + ")")
+        check(gone(pid), "the process is gone")
 
         print("[empty]")
         err, t = m.tool("launch_kicad", {})
@@ -282,8 +301,15 @@ def desktop(a, m_unused, work, pic, sock_unused, started):
               "a .kicad_pcb with no .kicad_pro: the PCB editor alone")
         err, t = m.tool("sch_summary")
         check(err and "no Schematic Editor" in t, "its sch_* say why: " + t.strip()[:60])
+        err, t = m.tool("export", {"fab": {"dir": os.path.join(work, "fab2")}})
+        check(not err and "zones refilled for the export, not saved" in t,
+              "export in the editor: zones refilled, the board left unmodified: "
+              + next((l for l in t.splitlines() if "refilled" in l), t[:100]))
+        time.sleep(1)
+        starred = [n for n in d.titles() if "board" in n and n.lstrip().startswith("*")]
+        check(not starred, f"the editor's title has no '*' after the export ({', '.join(d.titles())[:120]})")
         err, t = m.tool("close_kicad")
-        check(not err and "closed the desktop" in t and gone(pid), "closed")
+        check(not err and "closed the desktop" in t and gone(pid), "closed after export, no discard needed")
         check(os.path.isfile(stale) and "left as they are (~old.kicad_pcb.lck)" in t,
               "a lock file from before the launch is left alone, and said")
         check(not [f for f in os.listdir(lone) if f.endswith(".lck") and f != "~old.kicad_pcb.lck"], "its own removed")

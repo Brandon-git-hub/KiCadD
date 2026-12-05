@@ -13,7 +13,12 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、多實例重複圖紙、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.15）
+## 這一版（beta.16）
+- **macOS 版：** 第一次提供 macOS（Apple silicon、macOS 15 以上）的 `kicadd-macos-arm64.dmg`。把 KiCadD.app 拖進「應用程式」即可使用；dmg 裡另附範例專案（`demos/`）和 skill（`skills/kicadd`），app 內附 ngspice，模擬和反射分析不必另外安裝。未簽章，第一次開啟前請照 GUIDE 解除隔離。
+- **`lcsc_search` 不必開板子：** 只開電路圖或什麼都沒開時也能搜尋零件（之前會回「no handler」）。server 模式和桌面版都一樣。
+- **export 後可以直接 `close_kicad`：** export 前會重新填銅。如果板子原本已經存檔，只是填銅變了，export 後仍算未修改：`close_kicad` 不再拒絕，桌面版標題也不會多出 `*`。回應會寫「zones refilled for the export, not saved」。有其他未存的修改時照舊拒絕。
+
+## beta.15
 目標：Agent 從零設計一塊板時，不必再「關 KiCad → 直接改檔 → 重開」。上一版在一塊類比量測板上這樣做了約 8 次（有一次漏改 transform，造成 135 個未連線）。這一版的盲測（類比前端、USB-C、螺絲端子、香蕉座、SMA、2×5 排針的兩層板）從頭到出廠檔：ERC 0、DRC 0 錯誤、未佈線 0，**直接改檔 0 次**。工具 58 → 60 個。
 
 - **新工具：**

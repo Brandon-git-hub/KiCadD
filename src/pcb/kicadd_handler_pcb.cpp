@@ -398,7 +398,7 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
     registerHandler<BoardAudit, BoardAuditResponse>( &KICADD_HANDLER_PCB::handleBoardAudit );
     registerHandler<BoardDiff, BoardDiffResponse>( &KICADD_HANDLER_PCB::handleBoardDiff );
     registerHandler<SilkTidy, SilkTidyResponse>( &KICADD_HANDLER_PCB::handleSilkTidy );
-    registerHandler<LcscSearch, LcscSearchResponse>( &KICADD_HANDLER_PCB::handleLcscSearch );
+    // LcscSearch: the server's own handler (KICADD_LCSC_RELAY), so it needs no board
     registerHandler<FpCreate, FpCreateResponse>( &KICADD_HANDLER_PCB::handleFpCreate );
     registerHandler<AddFootprint, MoveResponse>( &KICADD_HANDLER_PCB::handleAddFootprint );
     registerHandler<FetchLcsc, FetchLcscResponse>( &KICADD_HANDLER_PCB::handleFetchLcsc );
@@ -408,6 +408,7 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
     registerHandler<Undo, HistoryResponse>( &KICADD_HANDLER_PCB::handleUndo );
     registerHandler<Redo, HistoryResponse>( &KICADD_HANDLER_PCB::handleRedo );
     registerHandler<GetHistory, HistoryResponse>( &KICADD_HANDLER_PCB::handleGetHistory );
+    registerHandler<RefillGuard, RefillGuardResponse>( &KICADD_HANDLER_PCB::handleRefillGuard );
     registerHandler<GetCopilot, CopilotState>( &KICADD_HANDLER_PCB::handleGetCopilot );
     registerHandler<SetCopilotPaused, CopilotState>( &KICADD_HANDLER_PCB::handleSetCopilotPaused );
     registerHandler<DescribeItems, DescribeItemsResponse>( &KICADD_HANDLER_PCB::handleDescribeItems );
@@ -443,6 +444,7 @@ void KICADD_HANDLER_PCB::DetachBoard()
 {
     stopAutoPlace();
     m_feed.reset();
+    m_refillGuard = {};
     m_undo.clear();
     m_redo.clear();
     m_pendingNets.clear();
@@ -2195,21 +2197,6 @@ KICADD_HANDLER_PCB::handleFpCreate( const HANDLER_CONTEXT<FpCreate>& aCtx )
     out.set_lib_id( "kicadd:" + name );
     out.set_file( file.GetFullPath().ToStdString() );
     out.set_note( note );
-    return out;
-}
-
-
-HANDLER_RESULT<LcscSearchResponse>
-KICADD_HANDLER_PCB::handleLcscSearch( const HANDLER_CONTEXT<LcscSearch>& aCtx )
-{
-    LcscSearchResponse out;
-    std::string        err;
-
-    // runs on the editor's thread: the first call downloads the index (seconds); later ones are
-    // milliseconds plus the live checks
-    if( !kicadd::lcsc::SearchParts( aCtx.Request, out, err ) )
-        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, err ) );
-
     return out;
 }
 
@@ -6173,6 +6160,56 @@ KICADD_HANDLER_PCB::handleGetHistory( const HANDLER_CONTEXT<GetHistory>& aCtx )
     HistoryResponse out;
     out.set_ok( true );
     fillHistory( out );
+    return out;
+}
+
+
+HANDLER_RESULT<RefillGuardResponse>
+KICADD_HANDLER_PCB::handleRefillGuard( const HANDLER_CONTEXT<RefillGuard>& aCtx )
+{
+    BOARD* b = board();
+
+    if( !b || !m_context )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no board loaded" ) );
+
+    RefillGuardResponse out;
+    const bool          modified = m_context->IsContentModified();
+
+    if( aCtx.Request.arm() )
+    {
+        // armed only on a board that matches its file: there is nothing to restore otherwise
+        m_refillGuard = {};
+
+        if( !modified && feed() )
+            m_refillGuard = { true, b, feed()->NonFillRevision() };
+
+        out.set_modified( modified );
+        return out;
+    }
+
+    const auto guard = m_refillGuard;
+    m_refillGuard = {};
+
+    if( !guard.armed )
+        out.set_note( "the board had unsaved changes before" );
+    else if( guard.board != b || !feed() )
+        out.set_note( "another board was opened" );
+    else if( feed()->NonFillRevision() != guard.nonFill )
+        out.set_note( "the board was edited meanwhile" );
+    else if( modified )
+    {
+        // only zone fills (and DRC markers) changed: the board still matches its file
+        m_context->SetContentModified( false );
+        out.set_restored( true );
+
+        TOOL_MANAGER* mgr = m_context->GetToolManager();
+
+        // the editor's title loses its "*", and closing it asks nothing
+        if( auto* frame = mgr ? dynamic_cast<PCB_EDIT_FRAME*>( mgr->GetToolHolder() ) : nullptr )
+            frame->UpdateTitle();
+    }
+
+    out.set_modified( m_context->IsContentModified() );
     return out;
 }
 

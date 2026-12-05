@@ -1087,3 +1087,30 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
 }
 
 } // namespace kicadd::lcsc
+
+
+bool KicaddLcscSearchService( const std::string& aRequest, std::string& aResponse, std::string& aError )
+{
+    kicadd::board::LcscSearch         req;
+    kicadd::board::LcscSearchResponse out;
+
+    if( !req.ParseFromString( aRequest ) )
+    {
+        aError = "bad LcscSearch request";
+        return false;
+    }
+
+    try
+    {
+        if( !kicadd::lcsc::SearchParts( req, out, aError ) )
+            return false;
+    }
+    catch( const std::exception& e )
+    {
+        aError = std::string( "parts search failed: " ) + e.what();
+        return false;
+    }
+
+    aResponse = out.SerializeAsString();
+    return true;
+}

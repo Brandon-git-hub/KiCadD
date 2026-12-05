@@ -35,3 +35,10 @@ bool IndexEntry( const std::string& aLcsc, INDEX_ENTRY& aOut );
 bool ParseValue( const std::string& aText, double& aValue, std::string& aUnit );
 
 } // namespace kicadd::lcsc
+
+/**
+ * pcbnew export KIFACE_KICADD_LCSC_SEARCH: SearchParts on serialized messages, for the API
+ * server's own handler (KICADD_LCSC_RELAY), so a parts search needs no board open.
+ * aRequest is a kicadd.board.LcscSearch, aResponse gets a kicadd.board.LcscSearchResponse.
+ */
+bool KicaddLcscSearchService( const std::string& aRequest, std::string& aResponse, std::string& aError );

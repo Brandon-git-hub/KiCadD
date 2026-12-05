@@ -199,7 +199,8 @@ def tests(a):
         ("layout", "stack", ["venv"], "layout"),
         ("history", "stack", ["venv"], "history"),
         ("desktop", "desktop", ["xvfb"], lambda w: py + [c("desktop_e2e.py")] + b + d + ["--work", w]),
-        ("desktop_sch", "desktop", ["xvfb"], lambda w: py + [c("desktop_sch_e2e.py")] + b + d + ["--work", w]),
+        ("desktop_sch", "desktop", ["xvfb"], lambda w: py + [c("desktop_sch_e2e.py")] + b + d + ["--work", w]
+         + (["--index", a.index] if os.path.isfile(a.index) else [])),
         ("desktop_autoplace", "desktop", ["xvfb"], lambda w: py + [c("desktop_autoplace_e2e.py")] + b + d + ["--work", w]),
         ("copilot", "desktop", ["xvfb"], lambda w: py + [c("copilot_e2e.py")] + b + k + ["--work", w]),
         ("desktop_launch", "desktop", ["xvfb"], lambda w: py + [c("launch_e2e.py")] + b + k + ["--work", w, "--desktop"]),

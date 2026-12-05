@@ -626,6 +626,23 @@ message HistoryResponse
   bool            modified = 6;     // board differs from the file on disk
 }
 
+// An export refills the zones so the copper is plotted as it is. If the board matched its file
+// before, that refill alone should not leave it "modified" (close_kicad would refuse, the editor
+// would ask to save). arm before the refill; release after the export: the board is marked
+// unmodified again when nothing but zone fills (and DRC markers) changed since arm.
+// Returns RefillGuardResponse
+message RefillGuard
+{
+  bool arm = 1;     // true: remember the state; false: release
+}
+
+message RefillGuardResponse
+{
+  bool   modified = 1;   // the board differs from its file (after release: still)
+  bool   restored = 2;   // release: marked unmodified again
+  string note     = 3;   // release, not restored: why
+}
+
 // ---------------------------------------------------------------------------------------------
 // Item description (e.g. to turn DRC marker KIIDs into readable handles)
 

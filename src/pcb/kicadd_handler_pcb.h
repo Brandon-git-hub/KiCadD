@@ -135,9 +135,6 @@ private:
     HANDLER_RESULT<kicadd::board::FpCreateResponse>
     handleFpCreate( const HANDLER_CONTEXT<kicadd::board::FpCreate>& aCtx );
 
-    HANDLER_RESULT<kicadd::board::LcscSearchResponse>
-    handleLcscSearch( const HANDLER_CONTEXT<kicadd::board::LcscSearch>& aCtx );
-
     HANDLER_RESULT<kicadd::board::ExportFabResponse>
     handleExportFab( const HANDLER_CONTEXT<kicadd::board::ExportFab>& aCtx );
 
@@ -270,6 +267,9 @@ private:
 
     HANDLER_RESULT<kicadd::board::HistoryResponse>
     handleGetHistory( const HANDLER_CONTEXT<kicadd::board::GetHistory>& aCtx );
+
+    HANDLER_RESULT<kicadd::board::RefillGuardResponse>
+    handleRefillGuard( const HANDLER_CONTEXT<kicadd::board::RefillGuard>& aCtx );
 
     HANDLER_RESULT<kicadd::board::CopilotState>
     handleGetCopilot( const HANDLER_CONTEXT<kicadd::board::GetCopilot>& aCtx );
@@ -485,6 +485,14 @@ private:
 
     std::shared_ptr<PCB_CONTEXT> m_context;
     std::unique_ptr<kicadd::RENDER_FEED> m_feed;
+
+    /// RefillGuard: armed on an unmodified board, with the feed's non-fill count then
+    struct
+    {
+        bool     armed = false;
+        BOARD*   board = nullptr;
+        uint64_t nonFill = 0;
+    } m_refillGuard;
 
     std::vector<NETINFO_ITEM*> m_pendingNets;   ///< created by the commit being built
 

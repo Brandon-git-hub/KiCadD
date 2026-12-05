@@ -10,7 +10,7 @@ finds it with no --socket. The project manager is one process: both editors' han
 its one API server.
 
   1. project manager, Ctrl+E: the Schematic Editor registers the agent's schematic tools
-  2. agent reads the editor's schematic, adds a part and connects it: the editor's schematic
+  2. agent reads the editor's schematic (with --index: lcsc_search, no board open), adds a part and connects it: the editor's schematic
      changes (title marked modified, status bar names the edit)
   3. user Ctrl+Z takes the connection back, then the part (one undo list); the agent adds a
      sheet with a part on it, two Ctrl+Z take both away
@@ -46,6 +46,7 @@ def main():
     ap.add_argument("--display", default=":56")
     ap.add_argument("--keep", action="store_true", help="leave KiCad running at the end")
     ap.add_argument("--timeout", type=float, default=120)
+    ap.add_argument("--index", help="an unpacked parts index: lcsc_search with only the Schematic Editor open")
     a = ap.parse_args()
 
     for tool in ("Xvfb", "xdotool"):
@@ -68,6 +69,8 @@ def main():
     env = dict(os.environ, KICAD_CONFIG_HOME=cfg, TMPDIR=tmp, KICAD_RUN_FROM_BUILD_DIR="1",
                LIBGL_ALWAYS_SOFTWARE="1")
     env.pop("KICADD_SOCK", None)
+    if a.index:
+        env["KICADD_PARTS_DB"] = os.path.abspath(a.index)
     sock = os.path.join(tmp, "kicad", "api.sock")
     xvfb = subprocess.Popen(["Xvfb", a.display, "-screen", "0", "1600x1000x24"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -124,6 +127,10 @@ def main():
         print("[2] agent edits the editor's schematic")
         err, t = mcp.tool("sch_summary")
         check(not err and " 69 parts" in t, "agent reads the editor's schematic: " + t.splitlines()[0][-60:])
+        if a.index:
+            # no board open yet: the search is the API server's own (KICADD_LCSC_RELAY)
+            err, t = mcp.tool("lcsc_search", {"value": "10k", "package": "0603", "tolerance": 1, "live": 0})
+            check(not err and "C25804" in t, "lcsc_search with only the Schematic Editor open: " + t.strip()[:60])
         err, t = mcp.tool("sch_add_part", {"lib_id": "pic_programmer:R", "value": "4k7", "footprint": FOOTPRINT,
                                            "x": 120, "y": 200})
         m = re.match(r"added (R\d+) ", t)

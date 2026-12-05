@@ -3283,14 +3283,43 @@ TOOL_RESULT boardRender( IPC_CLIENT& aIpc, const json& aArgs )
 TOOL_RESULT exportFab( IPC_CLIENT& aIpc, const json& aArgs )
 {
     std::string head;
+    bool        guarded = false;
+
+    // after the export, written or not: put the board back to unmodified if only the fills changed
+    auto releaseGuard = [&]() -> std::string
+    {
+        if( !guarded )
+            return "";
+
+        guarded = false;
+        kb::RefillGuard         release;
+        kb::RefillGuardResponse g;
+        std::string             gerr;
+
+        if( aIpc.Call( release, g, gerr ) && g.restored() )
+            return "zones refilled for the export, not saved (the board still matches its file)\n";
+
+        return g.note().empty() ? "" : "zones refilled for the export; the board has unsaved changes (" + g.note() + ")\n";
+    };
 
     // the copper pours as they are now (a stale fill would be plotted as it is)
     if( aArgs.value( "refill", true ) )
     {
+        // a board that matched its file still does after the export: the refill alone does not
+        // leave it modified (close_kicad, the editor's save prompt); released below
+        kb::RefillGuard         arm;
+        kb::RefillGuardResponse armed;
+        std::string             gerr;
+        arm.set_arm( true );
+        guarded = aIpc.Call( arm, armed, gerr ) && !armed.modified();
+
         TOOL_RESULT r = refillZones( aIpc );
 
         if( r.isError )
+        {
+            releaseGuard();
             return error( "refill_zones before the export failed: " + r.text );
+        }
 
         head = r.text;
     }
@@ -3305,7 +3334,10 @@ TOOL_RESULT exportFab( IPC_CLIENT& aIpc, const json& aArgs )
         std::string derr;
 
         if( !RunFullDrc( aIpc, report, derr ) )
+        {
+            releaseGuard();
             return error( "DRC before the export failed: " + derr );
+        }
 
         int nErr = 0, nWarn = 0;
         std::string types;
@@ -3339,7 +3371,10 @@ TOOL_RESULT exportFab( IPC_CLIENT& aIpc, const json& aArgs )
         std::string           cerr;
 
         if( !aIpc.Call( check, c, cerr ) )
+        {
+            releaseGuard();
             return error( cerr );
+        }
 
         std::string why;
 
@@ -3350,7 +3385,7 @@ TOOL_RESULT exportFab( IPC_CLIENT& aIpc, const json& aArgs )
             why += "- " + p + "\n";
 
         if( !why.empty() )
-            return error( head + "nothing written (strict):\n" + why
+            return error( head + releaseGuard() + "nothing written (strict):\n" + why
                           + "fix them, or export {fab} without strict to write the files anyway" );
     }
 
@@ -3364,10 +3399,13 @@ TOOL_RESULT exportFab( IPC_CLIENT& aIpc, const json& aArgs )
     kb::ExportFabResponse r;
     std::string           err;
 
-    if( !aIpc.Call( req, r, err ) )
+    const bool        written = aIpc.Call( req, r, err );
+    const std::string fillNote = releaseGuard();
+
+    if( !written )
         return error( err );
 
-    std::string s = head + drcText;
+    std::string s = head + fillNote + drcText;
 
     for( const std::string& p : r.problems() )
         s += "warning: " + p + "\n";
