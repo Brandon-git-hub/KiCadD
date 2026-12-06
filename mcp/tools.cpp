@@ -1325,6 +1325,9 @@ TOOL_RESULT deleteTracks( IPC_CLIENT& aIpc, const json& aArgs )
     for( const std::string& r : getStrings( aArgs, "refs" ) )
         req.add_refs( r );
 
+    for( const std::string& i : getStrings( aArgs, "ids" ) )
+        req.add_ids( i );
+
     if( aArgs.contains( "region" ) )
     {
         const json& box = aArgs["region"];
@@ -1339,8 +1342,8 @@ TOOL_RESULT deleteTracks( IPC_CLIENT& aIpc, const json& aArgs )
         req.mutable_region_max()->set_y( std::llround( box[3].get<double>() * 1e6 ) );
     }
 
-    if( !req.all() && req.nets().empty() && req.refs().empty() && !req.has_region_min() )
-        return error( "say which: all, nets, refs or region" );
+    if( !req.all() && req.nets().empty() && req.refs().empty() && !req.has_region_min() && req.ids().empty() )
+        return error( "say which: all, nets, refs, region or ids" );
 
     kb::MoveResponse r;
     std::string      err;
@@ -1901,7 +1904,46 @@ TOOL_RESULT zonesTool( IPC_CLIENT& aIpc, const json& aArgs )
         req.add_ids( i );
 
     req.set_all( aArgs.value( "all", false ) );
+    req.set_remove( aArgs.value( "remove", false ) );
     double d;
+
+    // outline: [[x, y], ...] or rect [x0, y0, x1, y1] (mm) for the one zone chosen
+    if( aArgs.contains( "rect" ) || aArgs.contains( "outline" ) )
+    {
+        std::vector<std::pair<double, double>> pts;
+
+        if( aArgs.contains( "rect" ) )
+        {
+            const json& b = aArgs["rect"];
+
+            if( aArgs.contains( "outline" ) || !b.is_array() || b.size() != 4
+                || !std::all_of( b.begin(), b.end(), []( const json& v ) { return v.is_number(); } ) )
+                return error( "rect: [x0, y0, x1, y1] in mm (or outline [[x, y], ...], not both)" );
+
+            const double x0 = b[0].get<double>(), y0 = b[1].get<double>(), x1 = b[2].get<double>(), y1 = b[3].get<double>();
+            pts = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+        }
+        else
+        {
+            if( !aArgs["outline"].is_array() )
+                return error( "outline: [[x, y], ...] in mm" );
+
+            for( const json& p : aArgs["outline"] )
+            {
+                if( !p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number() )
+                    return error( "outline: [[x, y], ...] in mm" );
+
+                pts.emplace_back( p[0].get<double>(), p[1].get<double>() );
+            }
+        }
+
+        for( auto [x, y] : pts )
+        {
+            kb::Point* pt = req.add_outline();
+            pt->set_x( toNm( x ) );
+            pt->set_y( toNm( y ) );
+        }
+    }
 
     if( getNumber( aArgs, "clearance", d ) )     req.set_clearance( d );
     if( getNumber( aArgs, "min_width", d ) )     req.set_min_width( d );
@@ -2004,6 +2046,9 @@ TOOL_RESULT zonesTool( IPC_CLIENT& aIpc, const json& aArgs )
             t += "not refilled (refill_zones before run_drc)\n";
         }
     }
+
+    if( req.remove() )
+        return { t };
 
     t += std::to_string( r.zones_size() ) + " copper zone(s):";
 
@@ -2587,13 +2632,24 @@ TOOL_RESULT flushRatsnest( IPC_CLIENT& aIpc )
 }
 
 
-TOOL_RESULT saveBoard( IPC_CLIENT& aIpc )
+TOOL_RESULT saveBoard( IPC_CLIENT& aIpc, bool aOverwrite )
 {
     std::string err;
     std::string file = boardFileName( aIpc, err );
 
     if( file.empty() )
         return error( err.empty() ? "no board loaded" : err );
+
+    // the file edited outside since KiCad read or wrote it: saving would overwrite that
+    kb::HistoryResponse history;
+
+    if( !aOverwrite && aIpc.Call( kb::GetHistory(), history, err ) && history.disk_changed() )
+        return error( "not saved: " + std::filesystem::path( file ).filename().string()
+                      + " changed on disk since KiCad read it (edited outside?); saving would overwrite that. "
+                        "project {reload: true} takes the disk's version (the unsaved edits here are lost), "
+                        "save_board {overwrite: true} keeps this one" );
+
+    err.clear();
 
     kiapi::common::commands::SaveDocument req;
     req.mutable_document()->set_type( kiapi::common::types::DOCTYPE_PCB );
@@ -3615,8 +3671,16 @@ TOOL_RESULT revertInEditor( IPC_CLIENT& aIpc, const std::string& aBoardFile )
 
     if( aIpc.Call( kicadd::schematic::GetSchSummary(), sum, err ) && !sum.file().empty() )
     {
-        kc::RevertDocument sch;
-        sch.mutable_document()->set_type( kt::DOCTYPE_SCHEMATIC );
+        // the Schematic Editor checks the project's name and path: its own document specifier
+        kc::GetOpenDocuments         q;
+        kc::GetOpenDocumentsResponse docs;
+        kc::RevertDocument           sch;
+        q.set_type( kt::DOCTYPE_SCHEMATIC );
+
+        if( aIpc.Call( q, docs, err ) && docs.documents_size() > 0 )
+            *sch.mutable_document() = docs.documents( 0 );
+        else
+            sch.mutable_document()->set_type( kt::DOCTYPE_SCHEMATIC );
 
         if( !aIpc.Call( sch, empty, err ) )
             note = "note: the schematic was not reloaded (" + err + ")\n";
@@ -3846,7 +3910,7 @@ TOOL_RESULT renameProject( IPC_CLIENT& aIpc, const json& aArgs )
         moves.emplace_back( dir / ( old + "-backups" ), dir / ( name + "-backups" ) );
 
     // saved first: what is on disk is what gets the new name
-    if( TOOL_RESULT b = saveBoard( aIpc ); b.isError )
+    if( TOOL_RESULT b = saveBoard( aIpc, false ); b.isError )
         return error( "rename refused, nothing changed: save_board failed: " + b.text );
 
     {
@@ -4085,7 +4149,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "Delete routing (tracks, arcs, vias) as one undoable edit, e.g. before auto_place "
                        "on a routed board. all: every track; nets: by net name; refs: the copper running "
                        "from these parts' pads up to the next pad (rip up their connections); region: "
-                       "[x0, y0, x1, y1] mm, anything crossing it. Given together, nets / refs / region narrow each "
+                       "[x0, y0, x1, y1] mm, anything crossing it; ids: these tracks / vias (the ids query_area / "
+                       "query_net give). Given together, nets / refs / region / ids narrow each "
                        "other (GND in this box). The answer lists what went per net. Locked tracks stay unless include_locked. "
                        "Zones are not touched (refill_zones afterwards). Returns the new unrouted count.", json::object(),
                        [&aIpc]( const json& a ) { return deleteTracks( aIpc, a ); }, "", std::vector<params::PARAM>{
@@ -4094,6 +4159,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "include_locked" ),
                              params::Boolean( "keep_vias" ),
                              params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
+                             params::Strings( "ids", "track / via ids from query_area / query_net" ),
                              params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Array( "region", params::Number( "" ) ) }} );
 
@@ -4113,13 +4179,13 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "where to start (default: the start pad's / the end's / F.Cu); width in mm. Reports "
                        "length vs the straight line, segments, vias and the narrowest gap; when blocked, how "
                        "far it got and what is in the way, and how far it leaves the box between two waypoints "
-                       "(strict=true refuses that). One undoable edit; dry_run reports without "
+                       "(strict=true refuses that: it judges that corridor, not the length ratio). One undoable edit; dry_run reports without "
                        "drawing. Mm, Y down.", json::object(),
                        [&aIpc]( const json& a ) { return routeTrack( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "dry_run" ),
                              params::Any( "from", {}, "\"U1.5\" or [x, y] (a point inside a pad: the track leaves the pad there, not at its centre)" ).Required(),
                              params::String( "layer" ),
-                             params::Boolean( "strict", "refuse a route that strays off the waypoints" ),
+                             params::Boolean( "strict", "refuse a route that leaves the boxes between waypoints" ),
                              params::Any( "to", {}, "\"C3.1\", [x, y], or \"zone\" (the net's pour); omit: ratsnest" ),
                              params::Array( "via", params::Number( "" ) ),
                              params::Array( "waypoints", params::Any( "", {} ) ),
@@ -4250,8 +4316,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "bigger one is put above it, and an overlap at the same priority is warned about. "
                        "Change settings: choose with nets, layers, ids (from the list) or all=true, and give "
                        "clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), "
-                       "thermal_gap, thermal_spoke (mm). Each is one undoable edit, refilled afterwards unless "
-                       "refill=false.", json::object(),
+                       "thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] "
+                       "or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline. Each is one "
+                       "undoable edit, refilled afterwards unless refill=false.", json::object(),
                        [&aIpc]( const json& a ) { return zonesTool( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "all" ),
                              params::Number( "clearance" ).Unit( "mm" ).Range( 0 ),
@@ -4270,8 +4337,11 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Strings( "layers", "Layer names, e.g. [\"F.Cu\", \"In1.Cu\"]" ),
                              params::Number( "min_width" ).Unit( "mm" ).Positive(),
                              params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
+                             params::Array( "outline", params::Any( "", {} ), "the chosen zone's new outline, [[x, y], ...] in mm" ),
                              params::Integer( "priority" ).Range( 0 ),
+                             params::Array( "rect", params::Number( "" ), "the chosen zone's new outline, [x0, y0, x1, y1] in mm" ),
                              params::Boolean( "refill" ),
+                             params::Boolean( "remove", "delete the zones chosen (ids, nets, layers or all)" ),
                              params::Number( "thermal_gap" ).Unit( "mm" ).Range( 0 ),
                              params::Number( "thermal_spoke" ).Unit( "mm" ).Positive() }} );
 
@@ -4429,7 +4499,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
 
     tools.push_back( { "lcsc_search",
                        "Find JLCPCB / LCSC parts by specification, e.g. value \"100nF\", package \"0402\", "
-                       "dielectric \"X5R\", voltage_min 16, basic_only; or keyword \"AMS1117 3.3\". Searches "
+                       "dielectric \"X5R\", voltage_min 16, basic_only; or keyword \"AMS1117 3.3\"; keyword of part numbers \"C14289 C25804\" looks those up (class, stock, price). Searches "
                        "KiCadD's parts index (JLCPCB parts in stock, daily data from jlcparts; about 45 MB, "
                        "downloaded on first use, refreshed weekly), basic parts first, then preferred "
                        "(no extended fee), then by stock; the first (live, default 1; each is an EasyEDA request, rate-limited with lcsc_fetch) is checked "
@@ -4445,7 +4515,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "basic_only" ),
                              params::String( "category", "resistor, capacitor, inductor, or a JLCPCB category word (\"LDO\", \"MOSFET\")" ),
                              params::String( "dielectric" ),
-                             params::String( "keyword" ),
+                             params::String( "keyword", "words of the part, or LCSC numbers (C14289 C25804)" ),
                              params::Integer( "limit" ).Range( 0 ),
                              params::Integer( "live" ),
                              params::Integer( "min_stock" ).Range( 0 ),
@@ -4568,8 +4638,12 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
     tools.push_back( { "save_board",
                        "Write the in-memory board back to its .kicad_pcb file. It is written in this build's "
                        "file format (KiCad nightly, 10.99): a file from KiCad 9 / 10 is upgraded and those "
-                       "versions may not open it any more (as when KiCad itself saves it).", json::object(),
-                       [&aIpc]( const json& ) { return saveBoard( aIpc ); }, "", std::vector<params::PARAM>{}} );
+                       "versions may not open it any more (as when KiCad itself saves it). Refused when the "
+                       "file changed on disk since KiCad read it (edited outside): project {reload: true} takes "
+                       "the disk's version, overwrite=true keeps the open one.", json::object(),
+                       [&aIpc]( const json& a ) { return saveBoard( aIpc, a.value( "overwrite", false ) ); }, "",
+                       std::vector<params::PARAM>{
+                               params::Boolean( "overwrite", "save over a file changed on disk since KiCad read it" ) }} );
 
     tools.push_back( { "silk_tidy",
                        "Move silkscreen references that are over an exposed pad (within 0.15 mm), over another "
@@ -4827,6 +4901,12 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
     *table = tools;
 
     return tools;
+}
+
+/// renderDrc for the other tool files (sync_pcb's check of swapped footprints)
+std::string RenderDrc( const google::protobuf::RepeatedPtrField<kb::DrcViolation>& aDrc, bool aDetail )
+{
+    return renderDrc( aDrc, aDetail );
 }
 
 } // namespace kicadd::mcp

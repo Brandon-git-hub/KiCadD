@@ -1,0 +1,193 @@
+"""Edits that used to need the files changed by hand (headless; ka2433a-vt feedback B1-B3, B9).
+
+usage: python3 -I gaps_e2e.py --build BUILD --kicad KICAD_SRC --work DIR
+
+Blank project (m5_e2e's):
+  * zones      outline / rect reshapes the one zone chosen, remove deletes it; undo puts each back
+  * ids        delete_tracks ids: the one track named goes, the others stay; an unknown id is refused
+  * sheet      sch_move a hierarchical sheet: dx/dy and x/y, the wires on its pins dragged, no pin
+               changes net; rotation refused
+  * title      sch_title_block sets title / revision / date / comments, all_sheets, reads back;
+               sch_save writes them
+  * fab        (C1, C2) export fab: a through-hole header without an LCSC number is called out as
+               maybe hand-soldered; excluded from the BOM it is no "nobody buys" check; with --index
+               the BOM's JLCPCB classes are counted
+"""
+
+import argparse
+import os
+import re
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from m5_e2e import FAILS, Mcp, Server, binaries, check, make_project  # noqa: E402
+
+
+def netlist(m):
+    err, text = m.tool("sch_netlist")
+    nets = {}
+    for line in text.splitlines()[1:]:
+        if line.startswith(("unconnected", "no-connect")):
+            continue
+        name, _, pins = line.partition(":")
+        nets[name.strip()] = set(pins.split())
+    return nets
+
+
+def zone_list(m):
+    err, t = m.tool("zones", {})
+    return re.findall(r"^\s+(\S+) (\S+) (\S+)", t, re.M), t
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build", required=True)
+    ap.add_argument("--kicad", required=True)
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--index", help="an unpacked parts index (the fab section counts JLCPCB classes)")
+    a = ap.parse_args()
+
+    work = os.path.abspath(a.work)
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    proj = make_project(a.kicad, work)
+    pcb = os.path.join(proj, "blank.kicad_pcb")
+    sch = os.path.join(proj, "blank.kicad_sch")
+    sock = os.path.join(work, "s.sock")
+    _, kicadd_mcp, env = binaries(os.path.abspath(a.build))
+    env = dict(env, KICADD_LCSC_OFFLINE="1")
+    if a.index:
+        env["KICADD_PARTS_DB"] = os.path.abspath(a.index)
+    server = Server(a.build, sock, pcb, env, os.path.join(work, "server.log"))
+    check(server.start(), "api-server up on the blank project")
+    m = Mcp([kicadd_mcp, "--socket", sock, "--stdio"], env)
+    try:
+        print("[zones: reshape, remove]")
+        err, t = m.tool("lib_create_footprint", {"kind": "chip", "size": "0805"})
+        fp = re.search(r"made (kicadd:\S+?):", t or "")
+        fp = fp.group(1) if fp else "kicadd:R_0805"
+        for ref, x, y in (("R1", 110, 110), ("R2", 150, 110), ("R3", 110, 130), ("R4", 150, 130)):
+            err, t = m.tool("add_footprint", {"footprint": fp, "ref": ref, "x": x, "y": y,
+                                              "nets": {"1": "GND", "2": "SIG" if ref in ("R1", "R2") else "OTHER"}})
+            check(not err, f"{ref} placed")
+        err, t = m.tool("zones", {"create": {"net": "GND", "layers": ["B.Cu"]}})
+        check(not err, "GND pour on B.Cu: " + t.splitlines()[0][:80])
+        zones, t = zone_list(m)
+        check(len(zones) == 1, "one zone: " + t.strip()[:120])
+        zid = zones[0][0] if zones else ""
+        err, t = m.tool("zones", {"ids": [zid], "rect": [105, 105, 130, 135]})
+        check(not err and "new outline for zone GND on B.Cu" in t, "rect: reshaped: " + t.splitlines()[0][:100])
+        err, t = m.tool("zones", {"rect": [105, 105, 130, 135]})
+        check(err and "which zones" in t, "rect without a zone chosen: refused: " + t.strip()[:80])
+        err, t = m.tool("zones", {"ids": [zid], "outline": [[105, 105], [130, 105]]})
+        check(err and "at least 3 points" in t, "a 2-point outline refused: " + t.strip()[:80])
+        m.tool("save_board", {})
+        board = open(pcb, encoding="utf-8").read()
+        poly = re.search(r"\(zone\b.*?\(polygon\s*\(pts(.*?)\)\s*\)", board, re.S)
+        xs = [float(v) for v in re.findall(r"\(xy (-?[\d.]+) -?[\d.]+\)", poly.group(1))] if poly else []
+        check(xs and min(xs) == 105 and max(xs) == 130, f"the saved zone outline spans x 105..130: {xs}")
+        err, t = m.tool("undo", {})
+        check(not err, "undo: " + t.splitlines()[0][:80])
+        m.tool("save_board", {})
+        board = open(pcb, encoding="utf-8").read()
+        poly = re.search(r"\(zone\b.*?\(polygon\s*\(pts(.*?)\)\s*\)", board, re.S)
+        xs = [float(v) for v in re.findall(r"\(xy (-?[\d.]+) -?[\d.]+\)", poly.group(1))] if poly else []
+        check(xs and min(xs) == 100 and max(xs) == 160, f"undo: the board-wide outline back: x {min(xs) if xs else '-'}..{max(xs) if xs else '-'}")
+        err, t = m.tool("zones", {"ids": [zid], "remove": True})
+        check(not err and "removed zone GND on B.Cu" in t, "remove: " + t.splitlines()[0][:80])
+        zones, t = zone_list(m)
+        check(len(zones) == 0, "no zone left: " + t.strip()[:80])
+        err, t = m.tool("undo", {})
+        zones, t = zone_list(m)
+        check(len(zones) == 1 and zones[0][0] == zid, "undo: the zone back, same id: " + t.strip()[:120])
+
+        print("[delete_tracks ids]")
+        err, t = m.tool("route", {"from": "R1.2", "to": "R2.2"})
+        check(not err, "SIG routed: " + t.strip()[:80])
+        err, t = m.tool("route", {"from": "R3.2", "to": "R4.2"})
+        check(not err, "OTHER routed: " + t.strip()[:80])
+        err, t = m.tool("query_net", {"net": "SIG"})
+        sig = re.findall(r"TRK (\S+) ", t)
+        err, t = m.tool("query_net", {"net": "OTHER"})
+        other = re.findall(r"TRK (\S+) ", t)
+        check(sig and other, f"track ids: SIG {sig}, OTHER {other}")
+        err, t = m.tool("delete_tracks", {"ids": sig[:1]})
+        check(not err, "deleted one SIG track by id: " + t.strip()[:120])
+        err, t = m.tool("query_net", {"net": "SIG"})
+        left = re.findall(r"TRK (\S+) ", t)
+        check(sig[0] not in left and len(left) == len(sig) - 1, f"SIG: {sig[0]} gone, {len(left)} left")
+        err, t = m.tool("query_net", {"net": "OTHER"})
+        check(re.findall(r"TRK (\S+) ", t) == other, "OTHER untouched")
+        err, t = m.tool("delete_tracks", {"ids": ["ffffffff"]})
+        check(err and "no track or via" in t, "an unknown id refused: " + t.strip()[:80])
+
+        print("[sch_move a sheet]")
+        err, t = m.tool("sch_add_sheet", {"name": "Power", "x": 25.4, "y": 25.4})
+        check(not err, t.splitlines()[0][:80])
+        err, t = m.tool("sch_add_part", {"lib_id": "Device:R", "value": "100", "sheet": "Power"})
+        inner = re.match(r"added (\S+) ", t).group(1) if not err else "R?"
+        err, t = m.tool("sch_connect", {"nets": {"VIN": [f"{inner}.1"], "GND": [f"{inner}.2"]},
+                                        "ports": ["VIN:input", "GND:passive"]})
+        check(not err, "Power: ports VIN, GND")
+        err, t = m.tool("sch_add_part", {"lib_id": "Device:R", "value": "1k", "x": 127, "y": 50.8})
+        outer = re.match(r"added (\S+) ", t).group(1) if not err else "R?"
+        err, t = m.tool("sch_connect", {"nets": {"VIN": ["Power.VIN", f"{outer}.1"], "GND": ["Power.GND", f"{outer}.2"]}})
+        check(not err, "root: the sheet's pins wired to " + outer + ": " + t.strip()[:60])
+        before = netlist(m)
+        err, t = m.tool("sch_move", {"ref": "Power", "dx": 12.7, "dy": 5.08})
+        check(not err and t.startswith("moved sheet Power @"), "dx/dy: " + " ".join(t.split())[:160])
+        check(netlist(m) == before, "the nets are the same")
+        err, t = m.tool("sch_move", {"ref": "Power", "x": 50.8, "y": 76.2})
+        check(not err and "@(50.8,76.2)" in t.replace(" ", ""), "x/y: " + " ".join(t.split())[:160])
+        check(netlist(m) == before, "the nets are still the same")
+        err, t = m.tool("sch_move", {"ref": "Power", "rotation": 90})
+        check(err and "not rotated" in t, "rotation refused: " + t.strip()[:80])
+
+        print("[sch_title_block]")
+        err, t = m.tool("sch_title_block", {})
+        check(not err and t.startswith("title block of /"), "read: " + t.strip()[:100])
+        err, t = m.tool("sch_title_block", {"title": "Test board", "revision": "B", "date": "2026-12-06",
+                                            "comments": {"1": "first", "3": "third"}})
+        check(not err and 'rev "B"' in t and "comment 3: third" in t, "set: " + " ".join(t.split())[:160])
+        err, t = m.tool("sch_title_block", {"comments": {"10": "x"}})
+        check(err and "1" in t and "9" in t, "comment 10 refused: " + t.strip()[:80])
+        err, t = m.tool("sch_title_block", {"revision": "C", "all_sheets": True})
+        check(not err and "on 2 sheet(s)" in t, "all_sheets: " + t.splitlines()[0][:80])
+        err, t = m.tool("sch_title_block", {"sheet": "Power"})
+        check(not err and 'rev "C"' in t and 'title ""' in t, "Power has rev C, its own (empty) title: " + " ".join(t.split())[:120])
+        err, t = m.tool("sch_save", {})
+        check(not err, "saved")
+        root = open(sch, encoding="utf-8").read()
+        check('(rev "C")' in root and '(title "Test board")' in root and '(comment 3 "third")' in root,
+              "the root file has title, rev C, comment 3")
+        check('(rev "C")' in open(os.path.join(proj, "Power.kicad_sch"), encoding="utf-8").read(), "Power.kicad_sch has rev C")
+        print("[fab: hand-soldered headers, JLCPCB classes]")
+        err, t = m.tool("lib_create_footprint", {"kind": "header", "pins": 2, "rows": 1, "pitch": 2.54})
+        hdr = re.search(r"made (kicadd:\S+?):", t or "")
+        check(not err and hdr, "a 1x2 header footprint: " + (t or "").strip()[:80])
+        err, t = m.tool("add_footprint", {"footprint": hdr.group(1) if hdr else "", "ref": "J1", "x": 140, "y": 120,
+                                          "nets": {"1": "SIG", "2": "GND"}})
+        check(not err, "J1 placed (no LCSC number)")
+        m.tool("pcb_set_fields", {"parts": {"R1": {"LCSC": "C25804"}, "R2": {"LCSC": "C25804"}}})
+        err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
+        j1 = next((ln.strip() for ln in t.splitlines() if "J1" in ln), "")
+        check(not err and "through-hole: soldered by hand?" in j1, "J1 without a number: maybe hand-soldered: " + j1[:160])
+        if a.index:
+            cls = next((ln.strip() for ln in t.splitlines() if "JLCPCB part classes" in ln), "")
+            check("1 basic" in cls, "the BOM's classes counted: " + (cls or t[-300:])[:200])
+        err, t = m.tool("pcb_set_fields", {"parts": {"J1": {"exclude_from_bom": True, "exclude_from_pos": True}}})
+        err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
+        check(not err and "nobody buys" not in t and "J1" in t, "J1 excluded: left out, no 'mark them DNP' check: "
+              + next((ln.strip() for ln in t.splitlines() if "J1" in ln), "")[:120])
+    finally:
+        m.close()
+        server.stop()
+
+    print("\nRESULT:", "PASS" if not FAILS else f"FAIL ({len(FAILS)})")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

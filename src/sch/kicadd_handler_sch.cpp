@@ -8,6 +8,7 @@
 #include "common/kicadd_copilot.h"
 #include "common/kicadd_events.h"
 #include "common/kicadd_names.h"
+#include "common/kicadd_diskstamp.h"
 
 #include <api/sch_context.h>
 #include <base_units.h>
@@ -630,6 +631,7 @@ KICADD_HANDLER_SCH::KICADD_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext ) 
     registerHandler<SchExportPdf, SchExportPdfResponse>( &KICADD_HANDLER_SCH::handleExportPdf );
     registerHandler<SchSimRegion, SchSimRegionResponse>( &KICADD_HANDLER_SCH::handleSimRegion );
     registerHandler<SchAnnotate, SchAnnotateResponse>( &KICADD_HANDLER_SCH::handleAnnotate );
+    registerHandler<SchTitleBlock, SchTitleBlockResponse>( &KICADD_HANDLER_SCH::handleTitleBlock );
 }
 
 
@@ -2788,6 +2790,37 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
 }
 
 
+std::optional<ApiResponseStatus> KICADD_HANDLER_SCH::changedOnDisk( bool aOverwrite )
+{
+    if( aOverwrite )
+        return std::nullopt;
+
+    // sheet files changed since KiCad last read or wrote them (edited outside: a script, a text
+    // editor): saving now would put the in-memory copy over those edits without a word
+    std::set<wxString> seen;
+    wxString           changed;
+
+    for( const SCH_SHEET_PATH& sheet : schematic()->Hierarchy() )
+    {
+        const SCH_SCREEN* screen = sheet.LastScreen();
+
+        if( !screen || screen->GetFileName().IsEmpty() || !seen.insert( screen->GetFileName() ).second )
+            continue;
+
+        if( kicadd::diskstamp::ChangedOnDisk( screen->GetFileName() ) )
+            changed += ( changed.IsEmpty() ? wxString() : wxString( wxS( ", " ) ) ) + wxFileName( screen->GetFileName() ).GetFullName();
+    }
+
+    if( changed.IsEmpty() )
+        return std::nullopt;
+
+    return makeError( ApiStatusCode::AS_BAD_REQUEST,
+                      "not saved: " + str( changed ) + " changed on disk since KiCad read it (edited outside?); "
+                      "saving would overwrite that. project {reload: true} takes the disk's version (the "
+                      "unsaved edits here are lost), sch_save {overwrite: true} keeps this one" );
+}
+
+
 HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSave( const HANDLER_CONTEXT<SchSave>& aCtx )
 {
     if( !schematic() )
@@ -2808,10 +2841,17 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSave( const HANDLER
         if( auto err = busy() )
             return tl::unexpected( *err );
 
+        if( auto err = changedOnDisk( aCtx.Request.overwrite() ) )
+            return tl::unexpected( *err );
+
         if( !frame->SaveProject() )
             return tl::unexpected( makeError( ApiStatusCode::AS_UNKNOWN, "saving the schematic failed" ) );
 
         announce( wxS( "Agent: saved the schematic" ) );
+    }
+    else if( auto err = changedOnDisk( aCtx.Request.overwrite() ) )
+    {
+        return tl::unexpected( *err );
     }
     else if( !m_context->SaveSchematic() )
     {
@@ -2960,6 +3000,256 @@ SCH_SYMBOL* KICADD_HANDLER_SCH::newPowerSymbol( const std::string& aNet, const V
 // ---------------------------------------------------------------------------------------------
 // Move / rotate a part
 
+HANDLER_RESULT<SchTitleBlockResponse> KICADD_HANDLER_SCH::handleTitleBlock( const HANDLER_CONTEXT<SchTitleBlock>& aCtx )
+{
+    if( !schematic() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_UNHANDLED, "no schematic open" ) );
+
+    const SchTitleBlock& req = aCtx.Request;
+    const bool           change = req.has_title() || req.has_revision() || req.has_date() || req.has_company()
+                                || !req.comments().empty();
+
+    for( const auto& [idx, text] : req.comments() )
+    {
+        if( idx < 1 || idx > 9 )
+            return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "comments are numbered 1 to 9" ) );
+    }
+
+    // the sheet to show (and change, unless all_sheets)
+    SCH_SHEET_PATH shown = schematic()->Hierarchy().front();
+
+    if( !req.sheet().empty() )
+    {
+        std::string                   err;
+        std::optional<SCH_SHEET_PATH> asked = findSheet( req.sheet(), err );
+
+        if( !asked )
+            return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, err ) );
+
+        shown = *asked;
+    }
+
+    SchTitleBlockResponse out;
+
+    if( change )
+    {
+        if( auto err = busy() )
+            return tl::unexpected( *err );
+
+        std::set<SCH_SCREEN*> screens;
+
+        if( req.all_sheets() )
+        {
+            for( const SCH_SHEET_PATH& path : schematic()->Hierarchy() )
+                screens.insert( path.LastScreen() );
+        }
+        else
+        {
+            screens.insert( shown.LastScreen() );
+        }
+
+        for( SCH_SCREEN* screen : screens )
+        {
+            TITLE_BLOCK tb = screen->GetTitleBlock();
+
+            if( req.has_title() )    tb.SetTitle( wx( req.title() ) );
+            if( req.has_revision() ) tb.SetRevision( wx( req.revision() ) );
+            if( req.has_date() )     tb.SetDate( wx( req.date() ) );
+            if( req.has_company() )  tb.SetCompany( wx( req.company() ) );
+
+            for( const auto& [idx, text] : req.comments() )
+                tb.SetComment( idx - 1, wx( text ) );
+
+            screen->SetTitleBlock( tb );
+            screen->SetContentModified();
+        }
+
+        out.set_changed( (int) screens.size() );
+
+        // the editor: the frame redrawn, the title marked modified
+        if( SCH_EDIT_FRAME* frame = editor() )
+        {
+            frame->OnModify();
+            frame->HardRedraw();
+        }
+
+        announce( wxS( "Agent: title block" ) );
+    }
+
+    const TITLE_BLOCK& tb = shown.LastScreen()->GetTitleBlock();
+    out.set_title( str( tb.GetTitle() ) );
+    out.set_revision( str( tb.GetRevision() ) );
+    out.set_date( str( tb.GetDate() ) );
+    out.set_company( str( tb.GetCompany() ) );
+
+    for( int i = 0; i < 9; ++i )
+    {
+        if( !tb.GetComment( i ).IsEmpty() )
+            ( *out.mutable_comments() )[i + 1] = str( tb.GetComment( i ) );
+    }
+
+    out.set_sheet( str( shown.PathHumanReadable() ) );
+    return out;
+}
+
+
+HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::moveSheet( const SchMove& aReq )
+{
+    auto sheets = findSheetSymbols( aReq.ref() );
+
+    if( sheets.size() != 1 )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
+                                          std::to_string( sheets.size() ) + " sheets are called " + aReq.ref()
+                                                  + ": give its path (sch_summary lists them)" ) );
+
+    if( aReq.has_rotation() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "a sheet is not rotated: x/y or dx/dy" ) );
+
+    const bool absolute = aReq.has_x() || aReq.has_y();
+
+    if( absolute && !( aReq.has_x() && aReq.has_y() ) )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "give both x and y (or dx / dy)" ) );
+
+    auto [sheet, parent] = sheets.front();
+    SCH_SCREEN*    screen = parent.LastScreen();
+    const VECTOR2I delta = absolute ? VECTOR2I( snap( iu( aReq.x() ) ), snap( iu( aReq.y() ) ) ) - sheet->GetPosition()
+                                    : VECTOR2I( snap( iu( aReq.dx() ) ), snap( iu( aReq.dy() ) ) );
+
+    if( delta == VECTOR2I( 0, 0 ) )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, aReq.ref() + " is there already" ) );
+
+    rebuildConnectivity();
+    const std::map<std::string, std::string> netsBefore = pinNets();
+
+    kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
+    std::set<SCH_ITEM*>       moved;
+    std::vector<std::string>  draggedLines;
+
+    // what sits on each sheet pin goes with it: labels and no-connect flags move, wires are
+    // dragged (straight on, or an L where the wire would run askew)
+    for( SCH_SHEET_PIN* pin : sheet->GetPins() )
+    {
+        const VECTOR2I at = pin->GetPosition();
+        const VECTOR2I to = at + delta;
+        std::vector<SCH_ITEM*> onPin;
+
+        for( SCH_LABEL_BASE* label : labelsAt( screen, at ) )
+            onPin.push_back( label );
+
+        if( SCH_NO_CONNECT* nc = noConnectAt( screen, at ) )
+            onPin.push_back( nc );
+
+        for( SCH_ITEM* item : onPin )
+        {
+            if( moved.insert( item ).second )
+            {
+                commit.Modify( item, screen );
+                item->Move( delta );
+            }
+        }
+
+        for( SCH_LINE* wire : wiresEndingAt( screen, at ) )
+        {
+            if( !moved.insert( wire ).second )
+                continue;
+
+            const bool     startHere = wire->GetStartPoint() == at;
+            const VECTOR2I wireEnd = startHere ? wire->GetEndPoint() : wire->GetStartPoint();
+            std::string    line = aReq.ref() + "." + str( pin->GetText() ) + " wire to " + mmPt( wireEnd );
+
+            if( wireEnd == to )
+            {
+                commit.Remove( wire, screen );
+                draggedLines.push_back( line + ": now zero length, removed" );
+                continue;
+            }
+
+            commit.Modify( wire, screen );
+
+            if( wireEnd.x == to.x || wireEnd.y == to.y )
+            {
+                ( startHere ? wire->SetStartPoint( to ) : wire->SetEndPoint( to ) );
+                draggedLines.push_back( line + ": still straight" );
+                continue;
+            }
+
+            // out of the pin the way the wire left it, then over to the far end
+            const bool     horizontal = at.y == wireEnd.y;
+            const VECTOR2I corner = horizontal ? VECTOR2I( wireEnd.x, to.y ) : VECTOR2I( to.x, wireEnd.y );
+            wire->SetStartPoint( to );
+            wire->SetEndPoint( corner );
+
+            auto* rest = new SCH_LINE( corner, LAYER_WIRE );
+            rest->SetEndPoint( wireEnd );
+            commit.Add( rest, screen );
+            draggedLines.push_back( line + ": an L through " + mmPt( corner ) );
+        }
+    }
+
+    commit.Modify( sheet, screen );
+    sheet->Move( delta );
+
+    wxString                      what = wxS( "move sheet " ) + wx( aReq.ref() );
+    std::vector<kicadd::SCH_EDIT> redo = std::move( m_redo );
+    m_redo.clear();
+    const bool recorded = pushRecorded( commit, what );
+    rebuildConnectivity();
+
+    if( !recorded )
+        m_redo = std::move( redo );
+
+    const std::vector<std::string> rewired = netChanges( netsBefore, pinNets(), false );
+
+    if( !rewired.empty() && !aReq.allow_rewire() )
+    {
+        if( recorded )
+            dropLastEdit( std::move( redo ) );
+
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
+                                          "move refused (nothing changed): it would change "
+                                                  + std::to_string( rewired.size() ) + " pin net(s): "
+                                                  + listChanges( rewired )
+                                                  + ". Pick another spot, or allow_rewire=true to do it anyway" ) );
+    }
+
+    const BOX2I box = sheet->GetBodyBoundingBox();
+    std::string note = "sheet " + aReq.ref() + " @" + mmPt( sheet->GetPosition() ) + " (to " + mmPt( box.GetEnd() ) + ")";
+
+    if( !draggedLines.empty() )
+    {
+        note += "; " + std::to_string( draggedLines.size() ) + " wire(s) dragged along:";
+
+        for( size_t i = 0; i < draggedLines.size() && i < 12; ++i )
+            note += "\n    " + draggedLines[i];
+
+        if( draggedLines.size() > 12 )
+            note += "\n    (+" + std::to_string( draggedLines.size() - 12 ) + " more)";
+    }
+
+    if( !rewired.empty() )
+        note += "; rewired " + std::to_string( rewired.size() ) + " pin net(s): " + listChanges( rewired );
+
+    // overlaps: a warning (the agent may be shuffling things around)
+    for( SCH_ITEM* item : screen->Items().Overlapping( box ) )
+    {
+        if( item == sheet )
+            continue;
+
+        if( item->Type() == SCH_SHEET_T && static_cast<SCH_SHEET*>( item )->GetBodyBoundingBox().Intersects( box ) )
+            note += "; overlaps sheet " + str( static_cast<SCH_SHEET*>( item )->GetName() );
+        else if( item->Type() == SCH_SYMBOL_T && !static_cast<SCH_SYMBOL*>( item )->IsPower()
+                 && static_cast<SCH_SYMBOL*>( item )->GetBodyBoundingBox().Intersects( box ) )
+            note += "; overlaps " + str( static_cast<SCH_SYMBOL*>( item )->GetRef( &parent ) );
+    }
+
+    announce( wxS( "Agent: " ) + what );
+
+    SchPartResponse out;   // no symbol: the note says it
+    out.set_note( note );
+    return out;
+}
+
+
 HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleMove( const HANDLER_CONTEXT<SchMove>& aCtx )
 {
     if( !schematic() )
@@ -2971,8 +3261,11 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleMove( const HANDLER_CO
     const SchMove& req = aCtx.Request;
     auto           symbols = findSymbols( req.ref() );
 
+    if( symbols.empty() && !findSheetSymbols( req.ref() ).empty() )
+        return moveSheet( req );
+
     if( symbols.empty() )
-        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no part " + req.ref() ) );
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no part or sheet " + req.ref() ) );
 
     std::vector<std::pair<SCH_SYMBOL*, SCH_SHEET_PATH>> targets;
 

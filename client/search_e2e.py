@@ -67,6 +67,10 @@ try:
           "keyword with a word nothing has: said, searched without it")
     err, t = m.tool("lcsc_search", {"keyword": "AMS1117 3.3", "live": 0})
     check(not err and "AMS1117" in t and hits(t), "keyword AMS1117 3.3: " + (t.splitlines()[1][:80] if len(t.splitlines()) > 1 else t))
+    err, t = m.tool("lcsc_search", {"keyword": "C25804 C1525", "live": 0})
+    h = dict(hits(t))
+    check(not err and h.get("C25804") == "BASIC" and "C1525" in h and len(h) == 2,
+          f"keyword of part numbers: both looked up, with their class {h}")
     def total(args):
         e, x = m.tool("lcsc_search", dict(args, live=0))
         g = re.match(r"(\d+) match", x)

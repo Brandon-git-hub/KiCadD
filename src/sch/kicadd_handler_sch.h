@@ -88,6 +88,12 @@ private:
     HANDLER_RESULT<kicadd::schematic::SchConnectResponse>
     handleSave( const HANDLER_CONTEXT<kicadd::schematic::SchSave>& aCtx );
 
+    HANDLER_RESULT<kicadd::schematic::SchTitleBlockResponse>
+    handleTitleBlock( const HANDLER_CONTEXT<kicadd::schematic::SchTitleBlock>& aCtx );
+
+    /// sch_move of a hierarchical sheet's symbol (its pins' wires, labels and flags go along)
+    HANDLER_RESULT<kicadd::schematic::SchPartResponse> moveSheet( const kicadd::schematic::SchMove& aReq );
+
     HANDLER_RESULT<kicadd::schematic::SchSheetResponse>
     handleAddSheet( const HANDLER_CONTEXT<kicadd::schematic::SchAddSheet>& aCtx );
 
@@ -196,6 +202,9 @@ private:
 
     /// The editor is in an interactive tool: refuse edits (AS_BUSY).
     std::optional<ApiResponseStatus> busy() const;
+
+    /// sch_save: refused when a sheet file changed on disk since KiCad read or wrote it
+    std::optional<ApiResponseStatus> changedOnDisk( bool aOverwrite );
 
     /// Name the agent's edit in the status bar and repaint (desktop).
     void announce( const wxString& aWhat ) const;

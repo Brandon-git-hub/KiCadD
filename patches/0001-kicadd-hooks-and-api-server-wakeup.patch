@@ -130,10 +130,10 @@ index 56f064f1..8618dc21 100644
  /// A file extension with a leading '.' is a suffix, and this one is used on
  /// top level program modules which implement the KIFACE.
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
-index de2e4823..3395be35 100644
+index de2e4823..2551f42e 100644
 --- a/common/CMakeLists.txt
 +++ b/common/CMakeLists.txt
-@@ -1473,3 +1473,20 @@ make_lexer_export(
+@@ -1473,3 +1473,25 @@ make_lexer_export(
  # to build it, first enable #define STAND_ALONE at top of dsnlexer.cpp
  add_executable( dsntest EXCLUDE_FROM_ALL dsnlexer.cpp )
  target_link_libraries( dsntest common ${wxWidgets_LIBRARIES} rt )
@@ -152,6 +152,11 @@ index de2e4823..3395be35 100644
 +    set_property( SOURCE api/api_server.cpp ${KICADD_DIR}/src/common/kicadd_copilot.cpp
 +                         ${KICADD_DIR}/src/common/kicadd_events.cpp
 +                         ${KICADD_DIR}/src/common/kicadd_lcsc_relay.cpp
++                  APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
++    # the board file plugin notes what it read / wrote (save_board's changed-on-disk check)
++    set_property( SOURCE ${CMAKE_SOURCE_DIR}/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
++                  APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
++    set_property( SOURCE ${CMAKE_SOURCE_DIR}/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
 +                  APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
 +endif()
 diff --git a/common/api/api_plugin_manager.cpp b/common/api/api_plugin_manager.cpp
@@ -991,6 +996,45 @@ index 53b5785f..f3ddc369 100644
  };
  
  
+diff --git a/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp b/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp
+index acb51e51..8bf2a193 100644
+--- a/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp
++++ b/eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp
+@@ -69,6 +69,10 @@
+ #include <reporter.h>
+ #include <connection_graph.h>
+ 
++#ifdef KICADD
++#include <common/kicadd_diskstamp.h>
++#endif
++
+ using namespace TSCHEMATIC_T;
+ 
+ 
+@@ -345,6 +349,11 @@ void SCH_IO_KICAD_SEXPR::loadFile( const wxString& aFileName, SCH_SHEET* aSheet
+ 
+     parser.ParseSchematic( aSheet );
+ 
++#ifdef KICADD
++    // what the file held when read (sch_save refuses to overwrite it once changed on disk)
++    kicadd::diskstamp::Note( aFileName );
++#endif
++
+     // Net chains live at the root-sheet level. Sub-sheet parses always produce empty maps,
+     // so applying them would wipe the chains restored from the root file.
+     if( m_schematic && m_schematic->ConnectionGraph() && aSheet == m_rootSheet )
+@@ -425,6 +434,11 @@ void SCH_IO_KICAD_SEXPR::SaveSchematicFile( const wxString& aFileName, SCH_SHEET
+     FormatSchematicToFormatter( &formatter, aSheet, aSchematic, aProperties );
+     formatter.Finish();
+ 
++#ifdef KICADD
++    // what the file holds now (sch_save refuses to overwrite it once changed on disk)
++    kicadd::diskstamp::Note( fn.GetFullPath() );
++#endif
++
+     if( aSheet->GetScreen() )
+         aSheet->GetScreen()->SetFileExists( true );
+ }
 diff --git a/eeschema/sim/spice_simulator.cpp b/eeschema/sim/spice_simulator.cpp
 index dc6d8c4d..62bb3f57 100644
 --- a/eeschema/sim/spice_simulator.cpp
@@ -2424,6 +2468,79 @@ index eda0f8cb..23621833 100644
  
      //-- Preferences menu ----------------------------------------------------
      //
+diff --git a/pcbnew/netlist_reader/board_netlist_updater.cpp b/pcbnew/netlist_reader/board_netlist_updater.cpp
+index 905d2c10..5db4cf00 100644
+--- a/pcbnew/netlist_reader/board_netlist_updater.cpp
++++ b/pcbnew/netlist_reader/board_netlist_updater.cpp
+@@ -416,6 +416,7 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
+                         EscapeHTML( aNewComponent->GetFPID().Format().wx_str() ) );
+             m_reporter->Report( msg, RPT_SEVERITY_ACTION );
+             ++m_newFootprintsCount;
++            m_dryRunSwapped.insert( aFootprint );
+             delete newFootprint;
+             return nullptr;
+         }
+@@ -438,8 +439,21 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
+              // Expand the footprint pad layers
+              newFootprint->FixUpPadsForBoard( m_board );
+ 
+-             m_board->ExchangeFootprint( aFootprint, newFootprint, m_commit,
+-                                         m_frame->GetPcbNewSettings()->m_FlipDirection, true );
++             // KiCadD: headless there is no frame (the settings' flip direction then)
++             const FLIP_DIRECTION flip = m_frame ? m_frame->GetPcbNewSettings()->m_FlipDirection
++                                         : m_settings ? m_settings->m_FlipDirection
++                                                      : FLIP_DIRECTION::LEFT_RIGHT;
++
++             if( m_keepTextLayouts )
++             {
++                 m_board->ExchangeFootprint( aFootprint, newFootprint, m_commit, flip, true,
++                                             false /* delete extra texts */, false /* text layers */,
++                                             false /* text effects */, false /* text positions */ );
++             }
++             else
++             {
++                 m_board->ExchangeFootprint( aFootprint, newFootprint, m_commit, flip, true );
++             }
+ 
+              msg.Printf( _( "Changed %s footprint from '%s' to '%s'."),
+                          aFootprint->GetReference(),
+@@ -1532,7 +1546,8 @@ void BOARD_NETLIST_UPDATER::applyComponentVariants( COMPONENT* aComponent,
+                     }
+                 };
+ 
+-        bool isBaseFootprint = fpidsEquivalent( footprint->GetFPID(), aBaseFpid );
++        bool isBaseFootprint = fpidsEquivalent( footprint->GetFPID(), aBaseFpid )
++                               || m_dryRunSwapped.count( footprint );
+ 
+         // The footprint's own DNP flag before this pass forces the default-variant hiding below.
+         // The per-variant target for a footprint that IS the active choice must fall back to this
+diff --git a/pcbnew/netlist_reader/board_netlist_updater.h b/pcbnew/netlist_reader/board_netlist_updater.h
+index dbbe69dd..85d79365 100644
+--- a/pcbnew/netlist_reader/board_netlist_updater.h
++++ b/pcbnew/netlist_reader/board_netlist_updater.h
+@@ -112,6 +112,10 @@ public:
+ 
+     void SetOverrideLocks( bool aOverride ) { m_overrideLocks = aOverride; }
+ 
++    // KiCadD: a footprint swapped for another keeps the old one's texts (layers, effects,
++    // positions, extra texts) instead of the library's
++    void SetKeepTextLayouts( bool aKeep ) { m_keepTextLayouts = aKeep; }
++
+     void SetDeleteUnusedFootprints( bool aEnabled ) { m_deleteUnusedFootprints = aEnabled; }
+ 
+     void SetLookupByTimestamp( bool aEnabled ) { m_lookupByTimestamp = aEnabled; }
+@@ -210,6 +214,11 @@ private:
+     bool m_applyDesignBlockLayouts = false;
+     bool m_lookupByTimestamp = false;
+     bool m_overrideLocks = false;
++    bool m_keepTextLayouts = false;
++
++    // KiCadD: in a dry run, the footprints a swap would replace (still the old ones, with the
++    // old FPID: the variant pass treats them as the base footprint, not as an extra one)
++    std::set<FOOTPRINT*> m_dryRunSwapped;
+     bool m_updateFields = false;
+     bool m_removeExtraFields = false;
+ 
 diff --git a/pcbnew/pcb_edit_frame.cpp b/pcbnew/pcb_edit_frame.cpp
 index e6b786c0..0785762d 100644
 --- a/pcbnew/pcb_edit_frame.cpp
@@ -2538,6 +2655,46 @@ index f5fe4baa..11ccafd3 100644
  };
  
  #endif  // __PCB_EDIT_FRAME_H__
+diff --git a/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp b/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
+index 5ad209c0..271dc9fa 100644
+--- a/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
++++ b/pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp
+@@ -73,6 +73,10 @@
+ #include <filter_reader.h>
+ #include <ctl_flags.h>
+ 
++#ifdef KICADD
++#include <common/kicadd_diskstamp.h>
++#endif
++
+ 
+ using namespace PCB_KEYS_T;
+ 
+@@ -300,6 +304,11 @@ void PCB_IO_KICAD_SEXPR::SaveBoard( const wxString& aFileName, BOARD& aBoard,
+     PRETTIFIED_FILE_OUTPUTFORMATTER formatter( aFileName );
+     FormatBoardToFormatter( &formatter, &aBoard, aProperties );
+     formatter.Finish();
++
++#ifdef KICADD
++    // what the file holds now (save_board refuses to overwrite it once changed on disk)
++    kicadd::diskstamp::Note( aFileName );
++#endif
+ }
+ 
+ 
+@@ -3830,6 +3839,12 @@ void PCB_IO_KICAD_SEXPR::loadBoard( const wxString& aFileName, BOARD& aBoard, bo
+     }
+ 
+     DoLoad( reader, aBoard, aIsNewLoad, aProperties, m_progressReporter, lineCount );
++
++#ifdef KICADD
++    // what the file held when read (save_board refuses to overwrite it once changed on disk)
++    if( aIsNewLoad )
++        kicadd::diskstamp::Note( aFileName );
++#endif
+ }
+ 
+ 
 diff --git a/pcbnew/pcbnew.cpp b/pcbnew/pcbnew.cpp
 index 2282c07e..59d2940d 100644
 --- a/pcbnew/pcbnew.cpp

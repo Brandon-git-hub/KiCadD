@@ -143,6 +143,7 @@ bool ParseSI( const std::string& aText, double& aValue )
         case 'k': case 'K': mult = 1e3; used = 1; break;
         case 'M': mult = 1e6; used = 1; break;
         case 'G': mult = 1e9; used = 1; break;
+        case 'T': mult = 1e12; used = 1; break;
         case 'R': case 'r': mult = 1; used = 1; break;
         default: break;
         }
@@ -183,7 +184,7 @@ bool ParseSI( const std::string& aText, double& aValue )
 std::string FormatSI( double aValue, const std::string& aUnit, int aDigits )
 {
     static const std::pair<const char*, double> pre[] = {
-        { "G", 1e9 }, { "M", 1e6 }, { "k", 1e3 }, { "", 1 }, { "m", 1e-3 }, { "µ", 1e-6 }, { "n", 1e-9 }, { "p", 1e-12 }, { "f", 1e-15 }
+        { "T", 1e12 }, { "G", 1e9 }, { "M", 1e6 }, { "k", 1e3 }, { "", 1 }, { "m", 1e-3 }, { "µ", 1e-6 }, { "n", 1e-9 }, { "p", 1e-12 }, { "f", 1e-15 }
     };
 
     double      v = std::fabs( aValue ) < 1e-15 ? 0.0 : aValue;   // numerical zero
@@ -617,6 +618,18 @@ std::string classify( const PART& aP )
             return desc.find( "ZENER" ) != std::string::npos ? "Z" : "D";
     }
 
+    // a dual diode named by its value (no LCSC data): BAV99, BAV70, BAW56, BAS40-0x
+    if( pins == 3 && pre == "D" )
+    {
+        const std::string value = upper( aP.sch->value() );
+
+        for( const char* name : { "BAV99", "BAV199", "BAV70", "BAW56", "BAS40-04", "BAS40-05", "BAS40-06" } )
+        {
+            if( value.find( name ) != std::string::npos )
+                return "D";
+        }
+    }
+
     return "";
 }
 
@@ -815,6 +828,53 @@ bool diodeNodes( const PART& aP, NETLIST& aN, std::string& aA, std::string& aK )
     return true;
 }
 
+/// a three-pin dual diode (SOT-23): its two diodes' anode / cathode nodes, from how its LCSC data
+/// (or its value: BAV99, BAV70, BAW56, BAS40-04/05/06) says they are joined, on the usual
+/// SOT-23 pinout. aNote says which, and that the pinout is assumed.
+bool dualDiodeNodes( const PART& aP, NETLIST& aN, std::vector<std::pair<std::string, std::string>>& aPairs,
+                     std::string& aNote )
+{
+    std::vector<const ks::SchSimPin*> pins = pinsByNumber( *aP.sch );
+
+    if( pins.size() != 3 || pins[0]->number() != "1" || pins[1]->number() != "2" || pins[2]->number() != "3" )
+        return false;
+
+    const std::string dsc = upper( ( aP.hit ? aP.hit->subcategory() + " " + aP.hit->description() + " " : std::string() )
+                                   + aP.sch->value() );
+    auto has = [&]( const char* aWord ) { return dsc.find( aWord ) != std::string::npos; };
+
+    // (A, K) by pin number: series 1->3->2 (BAV99), common cathode 1,2 -> 3 (BAV70), common anode 3 -> 1,2 (BAW56)
+    std::vector<std::pair<int, int>> diodes;
+    std::string                      kind;
+
+    if( has( "COMMON CATHODE" ) || has( "BAV70" ) || has( "BAS40-05" ) )
+    {
+        diodes = { { 1, 3 }, { 2, 3 } };
+        kind = "common cathode (pin 3)";
+    }
+    else if( has( "COMMON ANODE" ) || has( "BAW56" ) || has( "BAS40-06" ) )
+    {
+        diodes = { { 3, 1 }, { 3, 2 } };
+        kind = "common anode (pin 3)";
+    }
+    else if( has( "SERIES" ) || has( "BAV99" ) || has( "BAV199" ) || has( "BAS40-04" ) )
+    {
+        diodes = { { 1, 3 }, { 3, 2 } };
+        kind = "series (1 -> 3 -> 2)";
+    }
+    else
+    {
+        return false;
+    }
+
+    for( auto [an, ca] : diodes )
+        aPairs.emplace_back( aN.node( *pins[an - 1], aP.sch->ref() ), aN.node( *pins[ca - 1], aP.sch->ref() ) );
+
+    aNote = "dual, " + kind + ", the usual SOT-23 pinout assumed (models." + aP.sch->ref() + ".subckt if it differs); ";
+    return true;
+}
+
+
 /// the passive values of a part (once: the DC bias and the corners change c / r / l later)
 void passiveValues( PART& aP, std::string& aNote )
 {
@@ -930,6 +990,45 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         return true;
     }
 
+    if( aP.kind == "SHORT" )
+    {
+        // models {ref: {short: [[pin, pin], ...]}}: each pair 1 mΩ (two nodes stay two)
+        auto pinOf = [&]( const json& aPin ) -> const ks::SchSimPin*
+        {
+            std::string want = aPin.is_string() ? aPin.get<std::string>() : aPin.dump();
+
+            for( const ks::SchSimPin& p : s.pins() )
+            {
+                if( p.number() == want )
+                    return &p;
+            }
+
+            for( const ks::SchSimPin& p : s.pins() )
+            {
+                if( upper( p.name() ) == upper( want ) )
+                    return &p;
+            }
+
+            aP.why = "models." + s.ref() + ".short: no pin " + want;
+            return nullptr;
+        };
+
+        int k = 0;
+
+        for( const json& pr : aP.over["short"] )
+        {
+            const ks::SchSimPin* p1 = pinOf( pr[0] );
+            const ks::SchSimPin* p2 = pinOf( pr[1] );
+
+            if( !p1 || !p2 )
+                return false;
+
+            add( "R" + id + "_s" + std::to_string( k++ ) + " " + aN.node( *p1, s.ref() ) + " " + aN.node( *p2, s.ref() ) + " 1m" );
+        }
+
+        return true;
+    }
+
     if( aP.kind == "SUBCKT" )
     {
         // models {ref: {subckt, lib, pins}}: pins in the subckt's order, as pin numbers or names
@@ -1032,9 +1131,22 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
 
     if( aP.kind == "D" || aP.kind == "Z" )
     {
-        if( !diodeNodes( aP, aN, a, b ) )
+        std::vector<std::pair<std::string, std::string>> pairs;   // anode, cathode of each diode
+        std::string                                      dualNote;
+
+        if( diodeNodes( aP, aN, a, b ) )
         {
-            aP.why = "not a two-pin diode";
+            pairs = { { a, b } };
+        }
+        else if( aP.kind == "D" && dualDiodeNodes( aP, aN, pairs, dualNote ) )
+        {
+            a = pairs[0].first;
+            b = pairs[0].second;
+        }
+        else
+        {
+            aP.why = "not a two-pin diode (a three-pin dual is modelled when its data says series, common cathode "
+                     "or common anode; else models." + s.ref() + ".subckt)";
             return false;
         }
 
@@ -1104,12 +1216,18 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             model += " TT=" + fmt( param( aP, "trr" ) / 1.5 );
 
         // (its current through a 0 V source: the model checks read it; the breakdown branch is apart)
-        add( "V" + id + "_di " + a + " kd_" + id + "_da 0" );
-        add( "D" + id + " kd_" + id + "_da " + b + " kd_d_" + id );
+        for( size_t k = 0; k < pairs.size(); ++k )
+        {
+            const std::string d = id + ( k ? "_" + std::to_string( k + 1 ) : std::string() );
+            const auto& [an, ca] = pairs[k];
+            add( "V" + d + "_di " + an + " kd_" + d + "_da 0" );
+            add( "D" + d + " kd_" + d + "_da " + ca + " kd_d_" + id );
+            aN.checks.push_back( { s.ref(), "D", { { "i", "i(v" + d + "_di)" }, { "v", vx( an, ca ) } },
+                                   { { "vz", aP.kind == "Z" && hasParam( aP, "vz" ) ? param( aP, "vz" ) : 0.0 } } } );
+        }
+
         aN.models.push_back( ".model kd_d_" + id + " " + model + ")" );
-        aN.checks.push_back( { s.ref(), "D", { { "i", "i(v" + id + "_di)" }, { "v", vx( a, b ) } },
-                               { { "vz", aP.kind == "Z" && hasParam( aP, "vz" ) ? param( aP, "vz" ) : 0.0 } } } );
-        aP.notes = ( hasParam( aP, "vf" ) ? "Vf " + FormatSI( vf, "V" ) + " @" + FormatSI( iff, "A" )
+        aP.notes = dualNote + ( hasParam( aP, "vf" ) ? "Vf " + FormatSI( vf, "V" ) + " @" + FormatSI( iff, "A" )
                                           : "Vf " + FormatSI( vf, "V" ) + " assumed (" + ( schottky ? "Schottky" : "silicon" ) + ")" )
                    + ( rs > 0 ? " (" + FormatSI( vj, "V" ) + " junction + " + FormatSI( rs, "Ω" ) + ( hasParam( aP, "rs" ) ? ")" : ", split assumed)" ) : "" )
                    + ( what.empty() ? "" : ", " + what ) + ( hasParam( aP, "trr" ) ? ", trr " + FormatSI( param( aP, "trr" ), "s" ) : "" )
@@ -2115,9 +2233,12 @@ std::string SimulateDescription()
            "circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, "
            "l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, "
            "vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part "
-           "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, or subckt + lib (a .lib / .cir path, relative to the project) "
-           "+ pins (the subckt's pin order as pin numbers or names)}} override what the data gives. netlist true "
-           "adds the netlist made. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; "
+           "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
+           "header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative "
+           "to the project, or the \".subckt ... .ends\" text itself) + pins (the subckt's pin order as pin numbers or names)}} "
+           "override what the data gives. netlist true "
+           "adds the netlist made. rshunt: every node's leak to ground (ngspice .option rshunt, default 1T Ω, said in "
+           "the answer; \"off\" for none, which fails on a floating node), e.g. higher for pA-level circuits. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; "
            "dc: the probes and the sources' currents against the swept value; corners as faint lines of the same colour). "
            "Model checks: after an op / tran / dc run, physics the result should obey is checked (a regulator's output over its input, "
            "stuck at Vin - dropout over its setpoint, current backwards through a pass element / an off MOSFET / a diode outside "
@@ -2148,7 +2269,8 @@ std::vector<params::PARAM> SimulateParams()
                                     std::transform( k.begin(), k.end(), k.begin(), ::tolower );
                                     return ok.count( k ) ? std::string() : std::string( "r, c, l, d, zener, mosfet, bead, ldo or opamp" );
                                 } ),
-                                String( "subckt", "the subckt's name (with lib, pins)" ), String( "lib", ".lib / .cir, relative to the project" ),
+                                String( "subckt", "the subckt's name (with lib, pins)" ), String( "lib", ".lib file (to the project), or the .subckt text" ),
+                                Array( "short", Array( "", Any( "", { "string", "integer" } ) ), "pin pairs joined (jumper, solder bridge)" ),
                                 Array( "pins", Any( "", { "string", "integer" } ), "the subckt's pin order: numbers or names" ),
                                 Boolean( "dc_bias", "MLCC DC bias (default true)" ), Number( "tol", "tolerance", "%" ).Range( 0, 100 ) };
     std::set<std::string> seen = { "dc_bias", "tol" };
@@ -2177,12 +2299,35 @@ std::vector<params::PARAM> SimulateParams()
                      "{source: \"VIN\", from: 0, to: 5, step: \"10m\"}" ).Flat(),
              Boolean( "plot" ), Strings( "probes" ), Number( "settle_pct" ).Range( 0.01, 50 ).Default( 2 ), Boolean( "corners" ),
              Boolean( "dc_bias" ), Map( "models", Object( "", keys ).Flat() ), Boolean( "netlist" ),
+             Any( "rshunt", {} ).Doc( "each node's leak to ground: default 1T, \"off\": none" )
+                     .Check( []( json& v )
+                     {
+                         double r = 0;
+
+                         if( v.is_string() && v.get<std::string>() == "off" )
+                             return std::string();
+
+                         if( v.is_number() )
+                             r = v.get<double>();
+                         else if( !v.is_string() || !ParseSI( v.get<std::string>(), r ) )
+                             return std::string( "a resistance (e.g. \"1T\", 1e15) or \"off\"" );
+
+                         if( r < 1e6 )
+                             return std::string( "at least 1Meg (it leaks every node to ground)" );
+
+                         v = r;
+                         return std::string();
+                     } ),
              Integer( "timeout_s" ).Range( 1, 600 ).Default( 60 ) };
 }
 
 
 TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 {
+    // every node's leak to ground (a floating node would stop ngspice): high enough that a
+    // 100 kΩ transimpedance at pA does not read it as an offset; said in the answer
+    const double rshunt = !a.contains( "rshunt" ) ? 1e12 : a["rshunt"].is_number() ? a["rshunt"].get<double>() : 0.0;
+
     // --- the region
     ks::SchSimRegion req;
 
@@ -2267,6 +2412,20 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         {
             part.why = "excluded (models)";
         }
+        else if( part.over.contains( "short" ) )
+        {
+            // a jumper / shunt: the pin pairs given joined (1 mΩ each), the other pins open
+            const json& pairs = part.over["short"];
+            bool        ok = pairs.is_array() && !pairs.empty();
+
+            for( const json& pr : pairs )
+                ok = ok && pr.is_array() && pr.size() == 2;
+
+            if( !ok )
+                return fail( "models." + p.ref() + ".short: pin pairs, e.g. [[\"1\", \"2\"]] (numbers or names)" );
+
+            part.kind = "SHORT";
+        }
         else if( part.over.contains( "subckt" ) )
         {
             if( !part.over["subckt"].is_string() || !part.over.contains( "pins" ) || !part.over["pins"].is_array() )
@@ -2274,7 +2433,18 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
             part.kind = "SUBCKT";
 
-            if( part.over.contains( "lib" ) && part.over["lib"].is_string() )
+            // the subckt itself, written in the call (no file to keep)
+            std::string text = part.over.contains( "lib" ) && part.over["lib"].is_string() ? part.over["lib"].get<std::string>() : "";
+            const size_t first = text.find_first_not_of( " \t\r\n" );
+
+            if( first != std::string::npos && upper( text.substr( first, 7 ) ) == ".SUBCKT" )
+            {
+                if( upper( text ).find( ".ENDS" ) == std::string::npos )
+                    return fail( "models." + p.ref() + ".lib: the .subckt text has no .ends" );
+
+                includes.insert( text );
+            }
+            else if( part.over.contains( "lib" ) && part.over["lib"].is_string() )
             {
                 fs::path lib = toPath( part.over["lib"].get<std::string>() );
 
@@ -2416,7 +2586,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
         for( const auto& [key, v] : p.over.items() )
         {
-            static const std::set<std::string> structural = { "exclude", "subckt", "lib", "pins", "kind" };
+            static const std::set<std::string> structural = { "exclude", "subckt", "lib", "pins", "kind", "short" };
 
             if( !structural.count( key ) && !( def && std::count( def->keys.begin(), def->keys.end(), key ) ) )
                 unused += ( unused.empty() ? "" : ", " ) + key;
@@ -2783,7 +2953,8 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 n.lines.push_back( "Vkd_src" + name + " " + s.node + " 0 " + s.spec );
         }
 
-        std::string text = "* KiCadD simulate: " + std::to_string( parts.size() ) + " part(s)\n.option rshunt=1e9\n";
+        std::string text = "* KiCadD simulate: " + std::to_string( parts.size() ) + " part(s)\n"
+                           + ( rshunt > 0 ? ".option rshunt=" + fmt( rshunt, 3 ) + "\n" : std::string() );
 
         for( const std::string& inc : includes )
             text += inc + "\n";
@@ -3188,6 +3359,16 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             line += "its own SPICE model (Sim.* fields)";
         else if( p.kind == "SUBCKT" )
             line += "subckt " + p.over["subckt"].get<std::string>() + " (models)";
+        else if( p.kind == "SHORT" )
+        {
+            line += "shorted";
+
+            for( const json& pr : p.over["short"] )
+                line += " " + ( pr[0].is_string() ? pr[0].get<std::string>() : pr[0].dump() ) + "-"
+                        + ( pr[1].is_string() ? pr[1].get<std::string>() : pr[1].dump() );
+
+            line += " (1 mΩ each, models; other pins open)";
+        }
         else if( p.kind == "R" && !p.notes.empty() )
             line += p.notes;
         else if( p.kind == "R" )
@@ -3227,6 +3408,10 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
         out += line;
     }
+
+    out += rshunt > 0 ? "\n  every node: " + FormatSI( rshunt, "Ω" ) + " to ground (rshunt; " + FormatSI( 1.0 / rshunt, "A" )
+                                + "/V of leak: rshunt \"off\" or higher for pA work)"
+                      : std::string( "\n  rshunt off: no leak to ground (a floating node stops the run)" );
 
     if( !unmod.empty() )
         out += "\nnot modelled (tool_help simulate: what each does):" + unmod;

@@ -8,6 +8,7 @@
 #include "pcb/kicadd_findnet.h"
 #include "common/kicadd_copilot.h"
 #include "kicadd_local_drc.h"
+#include "common/kicadd_diskstamp.h"
 #include "kicadd_render.h"
 #include "lcsc/kicadd_lcsc.h"
 
@@ -2389,13 +2390,39 @@ KICADD_HANDLER_PCB::handleDeleteTracks( const HANDLER_CONTEXT<DeleteTracks>& aCt
     const DeleteTracks& req = aCtx.Request;
     const bool          byRegion = req.has_region_min() && req.has_region_max();
 
-    if( !req.all() && req.nets().empty() && !byRegion && req.refs().empty() )
+    if( !req.all() && req.nets().empty() && !byRegion && req.refs().empty() && req.ids().empty() )
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
-                                          "DeleteTracks needs all, nets, region or refs" ) );
+                                          "DeleteTracks needs all, nets, region, refs or ids" ) );
 
     MoveResponse                out;
     std::set<const PCB_TRACK*>  match;
     std::set<wxString>          nets;
+
+    // ids: a track's KIID or its start (query_* gives the first 8 characters)
+    std::set<const PCB_TRACK*> fromIds;
+
+    for( const std::string& id : req.ids() )
+    {
+        wxString want = wxString::FromUTF8( id ).Lower();
+        int      found = 0;
+
+        for( const PCB_TRACK* t : b->Tracks() )
+        {
+            if( !want.IsEmpty() && t->m_Uuid.AsString().Lower().StartsWith( want ) )
+            {
+                fromIds.insert( t );
+                found++;
+            }
+        }
+
+        if( found == 0 )
+            out.add_missing( id + " (no track or via with that id)" );
+        else if( found > 1 )
+            out.add_missing( id + " (matches " + std::to_string( found ) + " items: give more of the id)" );
+    }
+
+    if( !req.ids().empty() && fromIds.empty() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no track or via has the ids given" ) );
 
     for( const std::string& n : req.nets() )
     {
@@ -2499,13 +2526,14 @@ KICADD_HANDLER_PCB::handleDeleteTracks( const HANDLER_CONTEXT<DeleteTracks>& aCt
 
     for( PCB_TRACK* t : b->Tracks() )
     {
-        bool take = req.all() && req.nets().empty() && !byRegion && req.refs().empty();
+        bool take = req.all() && req.nets().empty() && !byRegion && req.refs().empty() && req.ids().empty();
 
         if( !take )
         {
             take = ( req.nets().empty() || nets.count( t->GetNetname() ) )
                    && ( !byRegion || t->HitTest( region, false ) )
-                   && ( req.refs().empty() || fromRefs.count( t ) );
+                   && ( req.refs().empty() || fromRefs.count( t ) )
+                   && ( req.ids().empty() || fromIds.count( t ) );
         }
 
         if( take )
@@ -6033,6 +6061,10 @@ bool KICADD_HANDLER_PCB::applyHistory( const HISTORY_ENTRY& aEntry, bool aUndo, 
                     aCommit.Modify( item );
                     std::unique_ptr<BOARD_ITEM> copy( static_cast<BOARD_ITEM*>( snap->item->Clone() ) );
                     item->SwapItemData( copy.get() );
+
+                    // the snapshot keeps its net by name (a zone reshaped and taken back)
+                    if( item->IsConnected() )
+                        static_cast<BOARD_CONNECTED_ITEM*>( item )->SetNet( netFor( snap->net, aCommit, aOut ) );
                 }
 
                 return ids;
@@ -6077,6 +6109,9 @@ void KICADD_HANDLER_PCB::fillHistory( HistoryResponse& aOut ) const
         aOut.add_redo( e.label );
 
     aOut.set_modified( m_context && m_context->IsContentModified() );
+
+    if( const BOARD* b = m_context ? m_context->GetBoard() : nullptr )
+        aOut.set_disk_changed( kicadd::diskstamp::ChangedOnDisk( b->GetFileName() ) );
 }
 
 
@@ -6845,6 +6880,7 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
     updater->SetReplaceFootprints( aCtx.Request.update_footprints() );
     updater->SetTransferGroups( false );
     updater->SetOverrideLocks( false );
+    updater->SetKeepTextLayouts( true );   // a swapped footprint keeps its texts (as update_changed)
     updater->SetUpdateFields( true );
 
     // A footprint from the LCSC library may still carry the part number it was fetched for
@@ -7034,6 +7070,24 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
             }
         }
 
+        // the swapped parts against the copper around them: a smaller footprint under a track
+        // that ran between the old pads shorts it (said here, not only at the next DRC)
+        {
+            std::vector<FOOTPRINT*> swappedNow;
+
+            for( const auto& [goneP, nowP] : swaps )
+            {
+                if( FOOTPRINT* fp = b->FindFootprintByReference( nowP->fp->GetReference() ) )
+                    swappedNow.push_back( fp );
+            }
+
+            if( !swappedNow.empty() )
+            {
+                for( DrcViolation& v : kicadd::RunLocalDrc( b, swappedNow ) )
+                    *out.add_drc() = std::move( v );
+            }
+        }
+
         auto netMoved = [&]( const BOARD_CONNECTED_ITEM* aItem )
         {
             auto it = netsBefore.find( aItem->m_Uuid );
@@ -7062,7 +7116,24 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
         }
     }
 
-    out.set_added( std::max( 0, updater->GetNewFootprintCount() - out.swapped_size() ) );
+    // KiCad's updater counts a swap as a new footprint; a dry run has no swapped list yet: its
+    // "Change R1 footprint from ..." lines
+    int dryRunSwaps = 0;
+
+    if( aCtx.Request.dry_run() )
+    {
+        wxStringTokenizer lines( reporter.GetMessages(), wxS( "\n" ) );
+
+        while( lines.HasMoreTokens() )
+        {
+            wxString line = lines.GetNextToken();
+
+            if( line.StartsWith( wxS( "Change " ) ) && line.Contains( wxS( " footprint from " ) ) )
+                dryRunSwaps++;
+        }
+    }
+
+    out.set_added( std::max( 0, updater->GetNewFootprintCount() - out.swapped_size() - dryRunSwaps ) );
     out.set_errors( updater->GetErrorCount() );
     out.set_warnings( updater->GetWarningCount() + ownWarnings );
     out.set_report( reporter.GetMessages().ToStdString( wxConvUTF8 ) );
@@ -8837,6 +8908,89 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
         return bad( "no copper zone matches" );
 
     ZonesResponse out;
+
+    // remove / outline: chosen by ids, nets or layers (all=true too for remove), nothing else
+    if( req.remove() || req.outline_size() > 0 )
+    {
+        if( req.remove() && req.outline_size() > 0 )
+            return bad( "remove or outline, not both" );
+
+        if( change || req.has_create() )
+            return bad( "remove / outline go alone (no settings, no create)" );
+
+        if( !chosen )
+            return bad( "which zones: ids (from the list), nets, layers" + std::string( req.remove() ? " or all=true" : "" ) );
+
+        if( zones.empty() )
+            return bad( "no copper zone matches" );
+
+        if( req.outline_size() > 0 && zones.size() != 1 )
+            return bad( "outline: " + std::to_string( zones.size() ) + " zones match; choose one (ids)" );
+
+        if( req.outline_size() > 0 && req.outline_size() < 3 )
+            return bad( "an outline needs at least 3 points" );
+
+        if( std::optional<ApiResponseStatus> wait = busy() )
+            return tl::unexpected( *wait );
+
+        HISTORY_ENTRY entry;
+        MoveResponse  ignored;
+        auto          what = [&]( const ZONE* z )
+        {
+            return z->GetNetname().ToStdString() + " on "
+                   + ( z->GetLayerSet().count() == 1 ? LSET::Name( z->GetLayerSet().Seq().front() ).ToStdString()
+                                                     : std::to_string( z->GetLayerSet().count() ) + " layers" );
+        };
+
+        if( req.remove() )
+        {
+            for( ZONE* zone : zones )
+                entry.itemsRemoved.push_back( snapshotItem( zone ) );
+
+            entry.label = zones.size() == 1 ? "removed zone " + what( zones.front() )
+                                            : "removed " + std::to_string( zones.size() ) + " zones";
+            runCommit(
+                    [&]( BOARD_COMMIT& aCommit )
+                    {
+                        for( ZONE* zone : zones )
+                            aCommit.Remove( zone );
+
+                        return std::vector<KIID>();
+                    },
+                    wxString::FromUTF8( "Agent: " + entry.label ), ignored );
+
+            out.set_history_label( entry.label );
+            out.set_changed( (int) zones.size() );
+            record( std::move( entry ) );
+            return out;    // nothing left to list
+        }
+
+        ZONE*                     zone = zones.front();
+        HISTORY_ENTRY::ITEM_SNAPSHOT before = snapshotItem( zone );
+        SHAPE_LINE_CHAIN          chain;
+
+        for( const Point& p : req.outline() )
+            chain.Append( VECTOR2I( p.x(), p.y() ) );
+
+        chain.SetClosed( true );
+        entry.label = "new outline for zone " + what( zone );
+        runCommit(
+                [&]( BOARD_COMMIT& aCommit )
+                {
+                    aCommit.Modify( zone );
+                    zone->Outline()->RemoveAllContours();
+                    zone->Outline()->AddOutline( chain );
+                    zone->UnFill();
+                    zone->SetNeedRefill( true );
+                    return std::vector<KIID>();
+                },
+                wxString::FromUTF8( "Agent: " + entry.label ), ignored );
+
+        entry.itemsChanged.emplace_back( std::move( before ), snapshotItem( zone ) );
+        out.set_history_label( entry.label );
+        out.set_changed( 1 );
+        record( std::move( entry ) );
+    }
 
     if( req.has_create() )
     {

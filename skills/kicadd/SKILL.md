@@ -394,7 +394,12 @@ editor on the project's board instead, for a user to watch, review and route. It
 while a KiCad already answers (use `project {open}` to switch the server's board). `close_kicad`
 stops only what `launch_kicad` started, refused while the board or the schematic has unsaved
 changes: save (`save_board`, `sch_save`) or pass `discard=true`. Over HTTP both need
-kicadd-mcp's `--allow-launch`.
+kicadd-mcp's `--allow-launch`. A KiCad the user started is theirs: never kill or quit it
+(signals, AppleScript, taskkill); save, check `board_diff`, and ask the user to close it.
+
+Files are KiCad's while it has them open. Edit them with the tools; when a file was changed on
+disk anyway, `save_board` / `sch_save` refuse (they would overwrite that change): `project
+{reload: true}` takes the disk's version into both editors, `overwrite=true` keeps the open one.
 
 ## A new board (outline, layers, rules, pours)
 

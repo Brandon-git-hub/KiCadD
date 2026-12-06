@@ -115,9 +115,9 @@ Arguments:
 
 ## delete_tracks
 
-Delete tracks / vias (all, by net, by part, or in an area), as one undoable edit.
+Delete tracks / vias (all, by net, by part, by id, or in an area), as one undoable edit.
 
-Delete routing (tracks, arcs, vias) as one undoable edit, e.g. before auto_place on a routed board. all: every track; nets: by net name; refs: the copper running from these parts' pads up to the next pad (rip up their connections); region: [x0, y0, x1, y1] mm, anything crossing it. Given together, nets / refs / region narrow each other (GND in this box). The answer lists what went per net. Locked tracks stay unless include_locked. Zones are not touched (refill_zones afterwards). Returns the new unrouted count.
+Delete routing (tracks, arcs, vias) as one undoable edit, e.g. before auto_place on a routed board. all: every track; nets: by net name; refs: the copper running from these parts' pads up to the next pad (rip up their connections); region: [x0, y0, x1, y1] mm, anything crossing it; ids: these tracks / vias (the ids query_area / query_net give). Given together, nets / refs / region / ids narrow each other (GND in this box). The answer lists what went per net. Locked tracks stay unless include_locked. Zones are not touched (refill_zones afterwards). Returns the new unrouted count.
 
 Arguments:
 
@@ -126,6 +126,7 @@ Arguments:
 - `include_locked` (boolean)
 - `keep_vias` (boolean)
 - `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
+- `ids` (strings): track / via ids from query_area / query_net
 - `refs` (strings): Reference designators, e.g. ["U5", "C12"]
 - `region` (array)
 
@@ -133,7 +134,7 @@ Arguments:
 
 Draw one connection like the interactive router (to a pad, a point, or the net's pour). Not an autorouter.
 
-Draw one connection the way the interactive router does (45-degree tracks around obstacles; existing copper is never moved; the net class's width and via, the clearance, keepout and edge rules). Not an autorouter: say what to connect. from: a pad "U1.5" or a point [x, y] on the net's pad / track / via (inside a pad: the track leaves the pad there, for a way out between close pads); to: likewise, or any point (a free end), or "zone": the net's own pour, its nearest filled copper (on the start's layer, else with a via down to the nearest layer that has it: a pad to a VBUS / GND pour); without to: the nearest unrouted connection of from. waypoints: [[x, y], ...] to pass through, [x, y, "B.Cu"] puts a via there and goes on on that layer; via: [x, y] is short for one via to the other side (the end's layer); to "zone" with the last via over the net's pour (on its layer; via: any layer): the route ends in that one via (on the start point: only the via). layer: where to start (default: the start pad's / the end's / F.Cu); width in mm. Reports length vs the straight line, segments, vias and the narrowest gap; when blocked, how far it got and what is in the way, and how far it leaves the box between two waypoints (strict=true refuses that). One undoable edit; dry_run reports without drawing. Mm, Y down.
+Draw one connection the way the interactive router does (45-degree tracks around obstacles; existing copper is never moved; the net class's width and via, the clearance, keepout and edge rules). Not an autorouter: say what to connect. from: a pad "U1.5" or a point [x, y] on the net's pad / track / via (inside a pad: the track leaves the pad there, for a way out between close pads); to: likewise, or any point (a free end), or "zone": the net's own pour, its nearest filled copper (on the start's layer, else with a via down to the nearest layer that has it: a pad to a VBUS / GND pour); without to: the nearest unrouted connection of from. waypoints: [[x, y], ...] to pass through, [x, y, "B.Cu"] puts a via there and goes on on that layer; via: [x, y] is short for one via to the other side (the end's layer); to "zone" with the last via over the net's pour (on its layer; via: any layer): the route ends in that one via (on the start point: only the via). layer: where to start (default: the start pad's / the end's / F.Cu); width in mm. Reports length vs the straight line, segments, vias and the narrowest gap; when blocked, how far it got and what is in the way, and how far it leaves the box between two waypoints (strict=true refuses that: it judges that corridor, not the length ratio). One undoable edit; dry_run reports without drawing. Mm, Y down.
 
 Parameter notes:
 
@@ -144,7 +145,7 @@ Arguments:
 - `dry_run` (boolean)
 - `from` (any, required): "U1.5" or [x, y] (a point inside a pad: the track leaves the pad there, not at its centre)
 - `layer` (string)
-- `strict` (boolean): refuse a route that strays off the waypoints
+- `strict` (boolean): refuse a route that leaves the boxes between waypoints
 - `to` (any): "C3.1", [x, y], or "zone" (the net's pour); omit: ratsnest
 - `via` (array)
 - `waypoints` (array)
@@ -235,9 +236,9 @@ Arguments:
 
 ## zones
 
-List, create or change copper pours.
+List, create, change, reshape or remove copper pours.
 
-Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). Each is one undoable edit, refilled afterwards unless refill=false.
+Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline. Each is one undoable edit, refilled afterwards unless refill=false.
 
 Parameter notes:
 
@@ -263,8 +264,11 @@ Arguments:
 - `layers` (strings): Layer names, e.g. ["F.Cu", "In1.Cu"]
 - `min_width` (number, mm, > 0)
 - `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
+- `outline` (array): the chosen zone's new outline, [[x, y], ...] in mm
 - `priority` (integer, >= 0)
+- `rect` (array): the chosen zone's new outline, [x0, y0, x1, y1] in mm
 - `refill` (boolean)
+- `remove` (boolean): delete the zones chosen (ids, nets, layers or all)
 - `thermal_gap` (number, mm, >= 0)
 - `thermal_spoke` (number, mm, > 0)
 
@@ -397,7 +401,7 @@ Refill all copper zones. Fills go stale when parts move; refill before judging c
 
 Find JLCPCB / LCSC parts by value, package, specs or electrical parameters.
 
-Find JLCPCB / LCSC parts by specification, e.g. value "100nF", package "0402", dielectric "X5R", voltage_min 16, basic_only; or keyword "AMS1117 3.3". Searches KiCadD's parts index (JLCPCB parts in stock, daily data from jlcparts; about 45 MB, downloaded on first use, refreshed weekly), basic parts first, then preferred (no extended fee), then by stock; the first (live, default 1; each is an EasyEDA request, rate-limited with lcsc_fetch) is checked now against LCSC. Each hit lists its electrical parameters when the index has them (MOSFETs, LDOs, op-amps, inductors, diodes: Rds(on), Qg, Ciss, dropout, PSRR, GBW, slew, DCR, Isat, Vf, trr ...; the datasheet's single test condition after @). Filter on them with where {"rds_on": "<=20m", "vds": ">=30", "vgs_th": "1..2.5"}: SI units, prefixes allowed; a part without the parameter does not match (a bad name lists them). Inductor Isat is in the data for about half the inductors and for no basic / preferred one: with where i_sat leave basic_only off (or filter on i_rated). Then sch_add_part lcsc=... places one.
+Find JLCPCB / LCSC parts by specification, e.g. value "100nF", package "0402", dielectric "X5R", voltage_min 16, basic_only; or keyword "AMS1117 3.3"; keyword of part numbers "C14289 C25804" looks those up (class, stock, price). Searches KiCadD's parts index (JLCPCB parts in stock, daily data from jlcparts; about 45 MB, downloaded on first use, refreshed weekly), basic parts first, then preferred (no extended fee), then by stock; the first (live, default 1; each is an EasyEDA request, rate-limited with lcsc_fetch) is checked now against LCSC. Each hit lists its electrical parameters when the index has them (MOSFETs, LDOs, op-amps, inductors, diodes: Rds(on), Qg, Ciss, dropout, PSRR, GBW, slew, DCR, Isat, Vf, trr ...; the datasheet's single test condition after @). Filter on them with where {"rds_on": "<=20m", "vds": ">=30", "vgs_th": "1..2.5"}: SI units, prefixes allowed; a part without the parameter does not match (a bad name lists them). Inductor Isat is in the data for about half the inductors and for no basic / preferred one: with where i_sat leave basic_only off (or filter on i_rated). Then sch_add_part lcsc=... places one.
 
 Parameter notes:
 
@@ -409,7 +413,7 @@ Arguments:
 - `basic_only` (boolean)
 - `category` (string): resistor, capacitor, inductor, or a JLCPCB category word ("LDO", "MOSFET")
 - `dielectric` (string)
-- `keyword` (string)
+- `keyword` (string): words of the part, or LCSC numbers (C14289 C25804)
 - `limit` (integer, >= 0)
 - `live` (integer)
 - `min_stock` (integer, >= 0)
@@ -508,7 +512,11 @@ Arguments:
 
 Write the board to its .kicad_pcb (KiCad 10.99 format: KiCad 9 / 10 may not open it).
 
-Write the in-memory board back to its .kicad_pcb file. It is written in this build's file format (KiCad nightly, 10.99): a file from KiCad 9 / 10 is upgraded and those versions may not open it any more (as when KiCad itself saves it).
+Write the in-memory board back to its .kicad_pcb file. It is written in this build's file format (KiCad nightly, 10.99): a file from KiCad 9 / 10 is upgraded and those versions may not open it any more (as when KiCad itself saves it). Refused when the file changed on disk since KiCad read it (edited outside): project {reload: true} takes the disk's version, overwrite=true keeps the open one.
+
+Arguments:
+
+- `overwrite` (boolean): save over a file changed on disk since KiCad read it
 
 ## silk_tidy
 
@@ -706,9 +714,9 @@ Arguments:
 
 ## sch_move
 
-Move / rotate a schematic part; its connections go with it, and a move that would change a pin's net is refused.
+Move / rotate a schematic part (or move a sheet); its connections go with it, and a move that would change a pin's net is refused.
 
-Move and/or rotate a placed part on the schematic: x/y (mm, the new anchor) or dx/dy, rotation 0/90/180/270. Its wire stubs, net labels, power symbols and no-connect flags go with it (re-drawn on the side each pin now faces), so its connections stay; other wires ending on its pins are dragged along and listed (straight, an L where it would run askew, or removed when left zero length). unit picks one unit of a multi-unit part (needed with x/y; dx/dy moves all units). A move that would change any pin's net (a pin, stub or label landing on another net) is refused and undone, with the per-pin diff, unless allow_rewire. Returns the part's pins at their new place.
+Move and/or rotate a placed part on the schematic (or move a hierarchical sheet: ref its name, x/y its top-left corner; the wires on its sheet pins are dragged): x/y (mm, the new anchor) or dx/dy, rotation 0/90/180/270. Its wire stubs, net labels, power symbols and no-connect flags go with it (re-drawn on the side each pin now faces), so its connections stay; other wires ending on its pins are dragged along and listed (straight, an L where it would run askew, or removed when left zero length). unit picks one unit of a multi-unit part (needed with x/y; dx/dy moves all units). A move that would change any pin's net (a pin, stub or label landing on another net) is refused and undone, with the per-pin diff, unless allow_rewire. Returns the part's pins at their new place.
 
 Arguments:
 
@@ -874,7 +882,7 @@ Arguments:
 
 Simulate a region of the schematic in ngspice (op, tran, ac, dc) with models from the parts' data; measurements, optional plot.
 
-Simulate a region of the schematic with ngspice (headless): the parts named, a sheet, or around parts / nets through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with around ["U1"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), LDOs and op-amps (behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a model are left out and their nets cut there (said). sources {net: volts or a SPICE source: "dc 5 ac 1", "pulse(0 5 0 1u 1u 5m 10m)", "sin(5 0.05 100k)"} to ground, or null / "none": no source there; supplies not given and not made in the region (an LDO's output, a subckt's power output pin) get the voltage their name says (+3V3) and that is said. loads {net: amps, a SPICE current source ("pulse(0.1 1 1m 1u 1u 1m 2m)") or "10 ohm"}. analysis: op (default), tran {stop, step?, window?: the last part measured, default the last 20%}, ac {from, to, points per decade} (needs a source with ac 1) or dc {source: a net of sources (volts) or loads (amps), from, to, step}: that source swept (I-V curves: the source's current against its voltage). probes: nets to measure (default the loads', the regulators' outputs, else the region's nets). Measured: op the voltages; tran the average, ripple p-p and min / max over the window, a step's overshoot, 10-90% rise and settling (settle_pct, default 2), a sketch line; ac the gain at the lowest frequency, its peak and the -3 dB frequency; the sources' currents and power, inductors' peak and rms current (with Isat / Irated), regulators' output current. No verdicts: compare them with your own targets. corners true: two more runs, all low and all high: every R / C / L at the same end of its tolerance together (from the data, else assumed and said). Not a worst case or Monte Carlo: in a ratio (a divider, matched RCs) the ends cancel; set one part's value with models to try a mix. MLCC DC bias comes from an op run first (for tran its average over the window): right for linear circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, or subckt + lib (a .lib / .cir path, relative to the project) + pins (the subckt's pin order as pin numbers or names)}} override what the data gives. netlist true adds the netlist made. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; dc: the probes and the sources' currents against the swept value; corners as faint lines of the same colour). Model checks: after an op / tran / dc run, physics the result should obey is checked (a regulator's output over its input, stuck at Vin - dropout over its setpoint, current backwards through a pass element / an off MOSFET / a diode outside breakdown, an op-amp output past its rails or driving with its supply at 0 V, an LDO delivering with its input at 0 V, a source absorbing, a source feeding only regulators / op-amps / capacitors that delivers over 3 x the loads and their rated outputs): a breach adds a "model check:" line with the numbers and the fixed limit. It flags a result that may be the model's, not the design. Not modelled (each answer says it in short, per model): resistor: tempco (the value is the same at any temperature); parasitic L / C (flat to any frequency). capacitor: temperature (C, ESR and the DC bias loss at 25 °C); ageing (class 2 MLCCs lose C over time (a few % per decade of hours)); bias in tran / ac (C_eff is set once from the op (or the window's average) and stays fixed while the voltage moves) [dc_bias]; ESR vs frequency (one ESR at every frequency) [esr]; leakage, reverse bias (a polarised capacitor is a capacitor either way round (reverse bias is said)). inductor: saturation (the inductance holds at any current (Isat is said with the peak)); core loss (only the DCR dissipates) [dcr]; temperature (DCR at 25 °C). ferrite bead: impedance curve (a resistor at its DCR: no filtering at any frequency) [kind l + l, dcr]; DC saturation. diode: junction capacitance (switches instantly apart from trr); reverse recovery shape (trr (when given) as a transit time only) [trr]; reverse leakage (no Ir: reverse current is the model's IS only); temperature (Vf at 25 °C). Zener: knee shape (breakdown is exponential at Izt, then Zzt per amp) [izt, zzt]; junction capacitance; temperature (Vz at 25 °C (its tempco not applied)). MOSFET: level 1 (square law; no subthreshold conduction, Rds(on) set at one Vgs) [rds_on, vgs_th]; temperature (Rds(on) at 25 °C (it rises about 1.5-2 x hot)); avalanche (no breakdown at Vds(max)); capacitance vs voltage (Ciss / Coss / Crss fixed). LDO: thermal shutdown (an overload stays at the current limit indefinitely); output discharge (off, the output decays through the load only); reverse current (output above input: leakage only (a part without reverse protection conducts through its body diode)); dropout vs load (one dropout at every current) [dropout]; noise. op-amp: input common-mode range (the inputs work from rail to rail); output current limit (25 Ω output resistance only); phase reversal; second pole (one pole: no phase margin, no ringing from it) [gbw]; CMRR / PSRR, noise. LDO soft start and current limit: said with the part when not known (soft_start, ilim).
+Simulate a region of the schematic with ngspice (headless): the parts named, a sheet, or around parts / nets through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with around ["U1"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), LDOs and op-amps (behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a model are left out and their nets cut there (said). sources {net: volts or a SPICE source: "dc 5 ac 1", "pulse(0 5 0 1u 1u 5m 10m)", "sin(5 0.05 100k)"} to ground, or null / "none": no source there; supplies not given and not made in the region (an LDO's output, a subckt's power output pin) get the voltage their name says (+3V3) and that is said. loads {net: amps, a SPICE current source ("pulse(0.1 1 1m 1u 1u 1m 2m)") or "10 ohm"}. analysis: op (default), tran {stop, step?, window?: the last part measured, default the last 20%}, ac {from, to, points per decade} (needs a source with ac 1) or dc {source: a net of sources (volts) or loads (amps), from, to, step}: that source swept (I-V curves: the source's current against its voltage). probes: nets to measure (default the loads', the regulators' outputs, else the region's nets). Measured: op the voltages; tran the average, ripple p-p and min / max over the window, a step's overshoot, 10-90% rise and settling (settle_pct, default 2), a sketch line; ac the gain at the lowest frequency, its peak and the -3 dB frequency; the sources' currents and power, inductors' peak and rms current (with Isat / Irated), regulators' output current. No verdicts: compare them with your own targets. corners true: two more runs, all low and all high: every R / C / L at the same end of its tolerance together (from the data, else assumed and said). Not a worst case or Monte Carlo: in a ratio (a divider, matched RCs) the ends cancel; set one part's value with models to try a mix. MLCC DC bias comes from an op run first (for tran its average over the window): right for linear circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [["1", "2"], ...] (a jumper or header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative to the project, or the ".subckt ... .ends" text itself) + pins (the subckt's pin order as pin numbers or names)}} override what the data gives. netlist true adds the netlist made. rshunt: every node's leak to ground (ngspice .option rshunt, default 1T Ω, said in the answer; "off" for none, which fails on a floating node), e.g. higher for pA-level circuits. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; dc: the probes and the sources' currents against the swept value; corners as faint lines of the same colour). Model checks: after an op / tran / dc run, physics the result should obey is checked (a regulator's output over its input, stuck at Vin - dropout over its setpoint, current backwards through a pass element / an off MOSFET / a diode outside breakdown, an op-amp output past its rails or driving with its supply at 0 V, an LDO delivering with its input at 0 V, a source absorbing, a source feeding only regulators / op-amps / capacitors that delivers over 3 x the loads and their rated outputs): a breach adds a "model check:" line with the numbers and the fixed limit. It flags a result that may be the model's, not the design. Not modelled (each answer says it in short, per model): resistor: tempco (the value is the same at any temperature); parasitic L / C (flat to any frequency). capacitor: temperature (C, ESR and the DC bias loss at 25 °C); ageing (class 2 MLCCs lose C over time (a few % per decade of hours)); bias in tran / ac (C_eff is set once from the op (or the window's average) and stays fixed while the voltage moves) [dc_bias]; ESR vs frequency (one ESR at every frequency) [esr]; leakage, reverse bias (a polarised capacitor is a capacitor either way round (reverse bias is said)). inductor: saturation (the inductance holds at any current (Isat is said with the peak)); core loss (only the DCR dissipates) [dcr]; temperature (DCR at 25 °C). ferrite bead: impedance curve (a resistor at its DCR: no filtering at any frequency) [kind l + l, dcr]; DC saturation. diode: junction capacitance (switches instantly apart from trr); reverse recovery shape (trr (when given) as a transit time only) [trr]; reverse leakage (no Ir: reverse current is the model's IS only); temperature (Vf at 25 °C). Zener: knee shape (breakdown is exponential at Izt, then Zzt per amp) [izt, zzt]; junction capacitance; temperature (Vz at 25 °C (its tempco not applied)). MOSFET: level 1 (square law; no subthreshold conduction, Rds(on) set at one Vgs) [rds_on, vgs_th]; temperature (Rds(on) at 25 °C (it rises about 1.5-2 x hot)); avalanche (no breakdown at Vds(max)); capacitance vs voltage (Ciss / Coss / Crss fixed). LDO: thermal shutdown (an overload stays at the current limit indefinitely); output discharge (off, the output decays through the load only); reverse current (output above input: leakage only (a part without reverse protection conducts through its body diode)); dropout vs load (one dropout at every current) [dropout]; noise. op-amp: input common-mode range (the inputs work from rail to rail); output current limit (25 Ω output resistance only); phase reversal; second pole (one pole: no phase margin, no ringing from it) [gbw]; CMRR / PSRR, noise. LDO soft start and current limit: said with the part when not known (soft_start, ilim).
 
 Arguments:
 
@@ -905,6 +913,7 @@ Arguments:
 - `dc_bias` (boolean)
 - `models` (map)
 - `netlist` (boolean)
+- `rshunt` (any): each node's leak to ground: default 1T, "off": none
 - `timeout_s` (integer, 1 - 600, default 60)
 
 ## sch_annotate
@@ -938,11 +947,31 @@ Arguments:
 - `refs` (strings)
 - `replace` (boolean)
 
+## sch_title_block
+
+Read or set the title block: title, revision, date, company, comments.
+
+Read or set the schematic's title block (the drawing frame): title, revision, date, company, comments {"1": "...", ... "9"}. Only what is given changes ("" clears it); no arguments: what it says now. sheet: which sheet (name or path, default the root); all_sheets=true sets every sheet (a revision or date for the whole design). Not taken back by sch_undo: the answer has the values to put back. sch_save writes it.
+
+Arguments:
+
+- `all_sheets` (boolean): set it on every sheet
+- `comments` (map): {"1": "text", ... "9"}
+- `company` (string)
+- `date` (string): e.g. 2026-12-06
+- `revision` (string): e.g. 1.1
+- `sheet` (string): name or path (default the root)
+- `title` (string)
+
 ## sch_save
 
 Write the schematic files (KiCad 10.99 format: KiCad 9 / 10 may not open them).
 
-Write the schematic to its .kicad_sch file(s), every sheet. They are written in this build's file format (KiCad nightly, 10.99): files from KiCad 9 / 10 are upgraded and those versions may not open them any more (as when KiCad itself saves them).
+Write the schematic to its .kicad_sch file(s), every sheet. They are written in this build's file format (KiCad nightly, 10.99): files from KiCad 9 / 10 are upgraded and those versions may not open them any more (as when KiCad itself saves them). Refused when a sheet file changed on disk since KiCad read it (edited outside): project {reload: true} takes the disk's version, overwrite=true keeps the open one.
+
+Arguments:
+
+- `overwrite` (boolean): save over sheet files changed on disk since KiCad read them
 
 ## pdn
 

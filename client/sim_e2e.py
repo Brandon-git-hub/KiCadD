@@ -236,6 +236,72 @@ def main():
         v = num(t, r"\n  MID: ([\d.]+) V")
         check(v and abs(v - 1.0) < 1e-3, f"MID {v} V (3 V over 2k / 1k)")
 
+        print("[rshunt: every node's leak to ground]")
+        # a 1G / 1G divider: ngspice's rshunt is parallel to the lower half (and the top node):
+        # the old 1G read 0.333 V, the default 1T stays within 0.1% of 0.5 V, and it is said
+        def hmid(t):
+            m = re.search(r"\n  HMID: ([-\d.e+]+ ?[GMkmµnpf]?)V", t)
+            return si(m.group(1)) if m else None
+
+        r6 = part("Device:R", "1G", 50.8, 190)
+        r7 = part("Device:R", "1G", 76.2, 190)
+        err, t = mcp.tool("sch_connect", {"nets": {"HV": [f"{r6}.1"], "HMID": [f"{r6}.2", f"{r7}.1"], "GND": [f"{r7}.2"]},
+                                          "power": ["GND"]})
+        check(not err, "1G / 1G divider wired: " + t[:60])
+        err, t = sim({"refs": [r6, r7], "sources": {"HV": 1}})
+        v = hmid(t)
+        check(v and abs(v - 0.5) < 5e-4, f"HMID {v} V with the default rshunt (0.5 V within 0.1%)")
+        check("every node: 1 TΩ to ground (rshunt" in t, "the answer says the rshunt: "
+              + next((ln.strip() for ln in t.splitlines() if "rshunt" in ln), "(not said)"))
+        err, t = sim({"refs": [r6, r7], "sources": {"HV": 1}, "rshunt": "1G"})
+        v = hmid(t)
+        check(v and abs(v - 1 / 3) < 0.01, f"rshunt 1G: HMID {v} V (1G || 1G below, ~0.333 V)")
+        err, t = sim({"refs": [r6, r7], "sources": {"HV": 1}, "rshunt": "off", "netlist": True})
+        v = hmid(t)
+        check(v and abs(v - 0.5) < 1e-6 and ".option rshunt" not in t, f"rshunt off: HMID {v} V, no .option rshunt line")
+        err, t = sim({"refs": [r6, r7], "sources": {"HV": 1}, "rshunt": "10k"})
+        check(err and "at least 1Meg" in t, "rshunt 10k refused: " + t.strip()[:100])
+
+        print("[dual diode, jumper short, inline subckt]")
+        mcp.tool("lib_create_symbol", {"name": "DUAL3", "value": "BAV99", "reference": "D", "pins": [
+            {"number": "1", "name": "1", "type": "passive"}, {"number": "2", "name": "2", "type": "passive"},
+            {"number": "3", "name": "3", "type": "passive"}]})
+        mcp.tool("lib_create_symbol", {"name": "JP3", "value": "JP3", "reference": "JP", "pins": [
+            {"number": "1", "name": "1", "type": "passive"}, {"number": "2", "name": "2", "type": "passive"},
+            {"number": "3", "name": "3", "type": "passive"}]})
+        dd = part("kicadd:DUAL3", "BAV99", 101.6, 190)
+        r8 = part("Device:R", "1k", 127, 190)
+        jp = part("kicadd:JP3", "JP3", 101.6, 215)
+        r9 = part("Device:R", "1k", 127, 215)
+        r10 = part("Device:R", "1k", 152.4, 215)
+        err, t = mcp.tool("sch_connect", {"nets": {"DIN": [f"{r8}.1"], "DA": [f"{r8}.2", f"{dd}.1"], "DMID": [f"{dd}.3"],
+                                                    "GND": [f"{dd}.2", f"{r9}.2", f"{r10}.2"],
+                                                    "JIN": [f"{jp}.1"], "JOUT": [f"{jp}.2", f"{r9}.1"], "JX": [f"{jp}.3", f"{r10}.1"]},
+                                          "power": ["GND"]})
+        check(not err, "dual diode and jumper wired: " + t[:60])
+
+        def volts(t, net):
+            m = re.search(r"\n  " + net + r": ([-\d.e+]+ ?[GMkmµnpf]?)V", t)
+            return si(m.group(1)) if m else None
+
+        err, t = sim({"refs": [dd, r8], "sources": {"DIN": 5}})
+        v = volts(t, "DA")
+        check(not err and v and 1.0 < v < 2.2, f"BAV99 (series, by its value): two drops from DA to ground, DA {v} V")
+        check(f"{dd} BAV99: dual, series" in t, "the answer says it is a series dual, pinout assumed: "
+              + next((ln.strip() for ln in t.splitlines() if ln.strip().startswith(dd + " ")), "(not said)")[:160])
+        err, t = sim({"refs": [jp, r9, r10], "sources": {"JIN": 1}, "models": {jp: {"short": [["1", "2"]]}}})
+        vo, vx = volts(t, "JOUT"), volts(t, "JX")
+        check(not err and vo and abs(vo - 1) < 1e-3 and vx is not None and abs(vx) < 1e-3,
+              f"short 1-2: JOUT {vo} V (joined), JX {vx} V (open)")
+        check("shorted 1-2" in t, "the models line says shorted 1-2")
+        err, t = sim({"refs": [r3, r4], "sources": {"SIG2": 3},
+                      "models": {r4: {"subckt": "half", "pins": ["1", "2"], "lib": ".subckt half a b\nRx a b 2k\n.ends"}}})
+        v = volts(t, "MID")
+        check(not err and v and abs(v - 1.5) < 1e-3, f"inline subckt: {r4} as 2k, MID {v} V (3 V over 2k / 2k)")
+        err, t = sim({"refs": [r3, r4], "sources": {"SIG2": 3},
+                      "models": {r4: {"subckt": "half", "pins": ["1", "2"], "lib": ".subckt half a b\nRx a b 2k"}}})
+        check(err and ".ends" in t, "inline subckt without .ends refused: " + t.strip()[:80])
+
         print("[dc sweep, plots]")
         err, t, imgs = mcp.tool_images("simulate", {"refs": [r3, r4], "sources": {"SIG2": 3}, "dc": {"source": "SIG2", "from": 0, "to": 3, "step": 0.1},
                                                      "probes": ["MID"], "plot": True})

@@ -47,7 +47,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "board_transform", "Move the whole board (dx / dy, or centred on the page), everything on it, as one undoable edit." },
     { "impedance", "Track width for a Z0 / pair for a Zdiff (or the impedance of a width) per layer, from the stackup." },
     { "set_rules", "No arguments: the net classes, patterns and minimums. Else change classes (width, clearance, via, diff pair, current, impedance), assignments or fab presets, undoable." },
-    { "zones", "List, create or change copper pours." },
+    { "zones", "List, create, change, reshape or remove copper pours." },
     { "refill_zones", "Refill all pours (before judging connectivity, DRC or fabrication)." },
     // placement and routing
     { "auto_place", "Place parts inside the outline near what they connect to, with optional rules (edges, regions, groups), undoable." },
@@ -56,7 +56,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "fanout", "Short track + via from SMD pads to a pour of the same net on another layer (GND / power fan-out)." },
     { "stitch_vias", "Stitching vias on a grid over a net's pours (default GND), plus one per unconnected island." },
     { "teardrops", "Add or remove KiCad teardrops on vias and pads." },
-    { "delete_tracks", "Delete tracks / vias (all, by net, by part, or in an area), as one undoable edit." },
+    { "delete_tracks", "Delete tracks / vias (all, by net, by part, by id, or in an area), as one undoable edit." },
     { "silk_tidy", "Move silkscreen references off pads, other text and the board edge." },
     // checks and output
     { "run_drc", "Full-board DRC (all KiCad checks), counts by type and the violations; local=true: only around refs." },
@@ -78,12 +78,13 @@ const std::map<std::string, std::string> BRIEFS = {
     { "sch_disconnect", "Take pins off their nets." },
     { "sch_add_sheet", "Add a hierarchical sheet (a new .kicad_sch)." },
     { "sch_delete", "Delete parts, sheets or wires from the schematic." },
-    { "sch_move", "Move / rotate a schematic part; its connections go with it, and a move that would change a pin's net is refused." },
+    { "sch_move", "Move / rotate a schematic part (or move a sheet); its connections go with it, and a move that would change a pin's net is refused." },
     { "sch_wire", "Draw a wire through points (for readable schematics; sch_connect needs none)." },
     { "sch_set_fields", "Change schematic parts' fields (value, footprint, LCSC, DNP ...) in one edit." },
     { "sch_annotate", "Number the parts (fill R? or renumber in position order)." },
     { "run_erc", "Electrical Rules Check of the schematic." },
     { "sch_render", "PNG of a schematic sheet, optionally zoomed to parts or nets." },
+    { "sch_title_block", "Read or set the title block: title, revision, date, company, comments." },
     { "sch_save", "Write the schematic files (KiCad 10.99 format: KiCad 9 / 10 may not open them)." },
     { "sync_pcb", "Update the PCB from the schematic (new footprints, nets, values)." },
     // simulation and integrity

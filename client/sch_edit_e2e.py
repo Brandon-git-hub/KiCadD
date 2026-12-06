@@ -111,7 +111,7 @@ def main():
         err, t = mcp.tool("sch_move", {"ref": c1, "x": 152.4, "y": 101.6})
         check(not err and "@152.4,101.6" in t.splitlines()[0] and netlist(mcp) == before, "x/y: " + t.splitlines()[0][:80])
         err, t = mcp.tool("sch_move", {"ref": "Q9", "dx": 1})
-        check(err and "no part Q9" in t, "unknown part refused")
+        check(err and "no part or sheet Q9" in t, "unknown part refused")
 
         print("[sch_disconnect a power pin]")
         err, t = mcp.tool("sch_disconnect", {"pins": [f"{c1}.2"]})

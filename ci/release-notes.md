@@ -2,7 +2,7 @@
      {{UPSTREAM}} is filled from patches/UPSTREAM_BASE; build info and SHA-256 are appended. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；47 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；49 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)。
@@ -13,7 +13,24 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、多實例重複圖紙、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.16）
+## 這一版（beta.17）
+- **換封裝更安全：** `sync_pcb {update_footprints}` 換封裝後，欄位的位置、大小、圖層照舊（之前會回到新封裝的預設），並且只對換過的零件跑 DRC。新焊盤和既有走線短路或間距不足時，回應會直接說明。dry run 不再對換封裝的零件誤報「Do not place」，也不再把換封裝算成新增。
+- **檔案在外面被改過時不覆蓋：** `.kicad_pcb` 或 `.kicad_sch` 在 KiCad 讀進來之後被其他程式改過，`save_board` 和 `sch_save` 會拒絕並說明。`project {reload: true}` 改用磁碟上的版本（現在電路圖也會一起重新載入），`overwrite=true` 則保留目前開著的版本。
+- **模擬：** 每個節點對地的漏電阻（ngspice `rshunt`）改為預設 1 TΩ，並寫在回應裡；pA 級的電路可以用 `rshunt` 調高或設成 `"off"`。之前固定的漏電會讓高阻抗分壓產生假的偏移。另外新增：
+  - 三腳雙二極體（串聯、共陰、共陽，例如 BAV99、BAV70、BAW56）可以模擬，假設標準 SOT-23 腳位，回應會註明。
+  - `models: {JP1: {short: [["1","2"]]}}`：跳線、排針加 shunt，指定的腳接在一起。
+  - `lib` 可以直接放 `.subckt ... .ends` 文字，不必另外存檔。
+- **不必再直接改檔：**
+  - `zones`：`remove` 刪除銅區，`outline` / `rect` 改銅區外框。
+  - `sch_move` 可以移動階層圖紙，接在圖紙腳上的線會跟著拉。
+  - 新工具 `sch_title_block`：讀寫標題欄（標題、版本、日期、公司、註解），可套用到所有圖紙。
+  - `delete_tracks {ids}`：依 id 刪除走線或 via（id 來自 `query_area` / `query_net`）。
+- **`lcsc_search` 可以直接查料號：** 關鍵字是 LCSC 料號（例如 `C25804 C1525`）時，直接列出這些零件。
+- **出廠檔：** BOM 會統計 JLCPCB 的 basic / preferred / extended 零件數；有 extended 零件時列出它們並估算額外費用。沒有 LCSC 料號的插件（例如排針）會提示可能是手焊，可用 `exclude_from_bom`、`exclude_from_pos` 移出 BOM 和 CPL，不再當成缺料。
+- **修正：** undo 改過外框的銅區後，銅區的網路會遺失。headless 模式換封裝可能 crash。
+- **`close_kicad` 仍不會關閉使用者自己開的 KiCad。** skill 已註明不要強制結束它，請先存檔、`board_diff`，再請使用者自己關。
+
+## beta.16
 - **macOS 版：** 第一次提供 macOS（Apple silicon、macOS 15 以上）的 `kicadd-macos-arm64.dmg`。把 KiCadD.app 拖進「應用程式」即可使用；dmg 裡另附範例專案（`demos/`）和 skill（`skills/kicadd`），app 內附 ngspice，模擬和反射分析不必另外安裝。未簽章，第一次開啟前請照 GUIDE 解除隔離。
 - **`lcsc_search` 不必開板子：** 只開電路圖或什麼都沒開時也能搜尋零件（之前會回「no handler」）。server 模式和桌面版都一樣。
 - **export 後可以直接 `close_kicad`：** export 前會重新填銅。如果板子原本已經存檔，只是填銅變了，export 後仍算未修改：`close_kicad` 不再拒絕，桌面版標題也不會多出 `*`。回應會寫「zones refilled for the export, not saved」。有其他未存的修改時照舊拒絕。

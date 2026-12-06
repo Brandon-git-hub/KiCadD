@@ -214,6 +214,7 @@ message DeleteTracks
   repeated string refs           = 5;
   bool            include_locked = 6;
   bool            keep_vias      = 7;
+  repeated string ids            = 8;   // tracks / vias by id (the short ids query_* gives, or full KIIDs)
 }
 
 // Place a new footprint in memory.
@@ -274,6 +275,7 @@ message SyncFromSchematicResponse
                                 // (counted in added by KiCad's updater; said here instead)
   repeated string updated = 11; // update_changed: "R1 LCSC:R0603: <what differs>"
   repeated string not_updated = 12;   // differ but left: "U1 (locked)", "J1 (not in any library)"
+  repeated DrcViolation drc = 13;     // local DRC on the swapped footprints (a track now across a smaller part's pads)
 }
 
 // M5c: automatic placement (src/pcb/kicadd_autoplace.h). Moves the chosen parts inside the
@@ -624,6 +626,7 @@ message HistoryResponse
   repeated string undo     = 4;     // labels, oldest first
   repeated string redo     = 5;     // labels, next redo last
   bool            modified = 6;     // board differs from the file on disk
+  bool            disk_changed = 7; // the file changed on disk since KiCad last read or wrote it (edited outside)
 }
 
 // An export refills the zones so the copper is plotted as it is. If the board matched its file
@@ -975,6 +978,8 @@ message Zones
   optional double thermal_gap   = 9;
   optional double thermal_spoke = 10;
   ZoneCreate      create        = 11;   // a new zone instead (one undoable edit)
+  bool            remove        = 12;   // delete the zones chosen (one undoable edit)
+  repeated Point  outline       = 13;   // nm: the one zone chosen gets this outline (one undoable edit)
 }
 
 // Zones.create: a new copper zone (a pour), filled afterwards by kicadd-mcp. outline: the board

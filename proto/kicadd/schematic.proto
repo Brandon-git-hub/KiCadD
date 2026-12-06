@@ -216,6 +216,32 @@ message SchDeleteParts
 message SchSave
 {
   bool only_headless = 1;   // in the Schematic Editor do nothing (the file is the user's; sync_pcb reads the editor)
+  bool overwrite     = 2;   // save even over sheet files changed on disk since KiCad last read or wrote them
+}
+
+// Read and / or change a sheet's title block (the drawing frame's title, revision, date,
+// company, comments 1..9). Not given: unchanged; "" clears. sheet: name or path, default the
+// root; all_sheets: every sheet gets the fields given. Returns SchTitleBlockResponse
+message SchTitleBlock
+{
+  optional string title    = 1;
+  optional string revision = 2;
+  optional string date     = 3;
+  optional string company  = 4;
+  map<int32, string> comments = 5;   // 1..9
+  string sheet             = 6;
+  bool   all_sheets        = 7;
+}
+
+message SchTitleBlockResponse
+{
+  string title    = 1;
+  string revision = 2;
+  string date     = 3;
+  string company  = 4;
+  map<int32, string> comments = 5;   // the non-empty ones, 1..9
+  string sheet    = 6;               // the sheet shown
+  int32  changed  = 7;               // sheets changed
 }
 
 // Move and/or rotate a placed part. Its stubs, net labels and no-connect flags go with it (a

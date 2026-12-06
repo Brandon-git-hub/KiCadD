@@ -36,6 +36,9 @@ namespace kb = kicadd::board;
 namespace kicadd::mcp
 {
 
+/// tools.cpp: a local DRC answer as text ("drc: clean" / the violations)
+std::string RenderDrc( const google::protobuf::RepeatedPtrField<kb::DrcViolation>& aDrc, bool aDetail );
+
 namespace
 {
 
@@ -1397,6 +1400,22 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                     for( const std::string& s : r.swapped() )
                         t += "\n  " + s;
+
+                    // their copper against what is around them now (tracks that ran between
+                    // the old pads)
+                    if( !req.dry_run() )
+                    {
+                        std::string drc = RenderDrc( r.drc(), a.value( "detail", false ) );
+
+                        while( !drc.empty() && drc.back() == '\n' )
+                            drc.pop_back();
+
+                        // the violations indented under the line
+                        for( size_t i = 0; ( i = drc.find( '\n', i ) ) != std::string::npos; i += 5 )
+                            drc.replace( i, 1, "\n    " );
+
+                        t += "\n  swapped parts' " + drc;
+                    }
                 }
 
                 t += std::string( req.dry_run() ? "; board has " : "; board now " ) + std::to_string( r.footprints() )
@@ -1986,7 +2005,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Number( "track_room", "mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)" ).Unit( "mm" ).Range( 0 ) }} );
 
     aTools.push_back( { "sch_move",
-            "Move and/or rotate a placed part on the schematic: x/y (mm, the new anchor) or dx/dy, "
+            "Move and/or rotate a placed part on the schematic (or move a hierarchical sheet: ref its "
+            "name, x/y its top-left corner; the wires on its sheet pins are dragged): x/y (mm, the new anchor) or dx/dy, "
             "rotation 0/90/180/270. Its wire stubs, net labels, power symbols and no-connect flags go "
             "with it (re-drawn on the side each pin now faces), so its connections stay; other wires "
             "ending on its pins are dragged along and listed (straight, an L where it would run "
@@ -2024,6 +2044,10 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 if( !aIpc.Call( req, r, err ) )
                     return fail( err );
+
+                // a sheet: no symbol, the note says where it went
+                if( r.symbol().ref().empty() )
+                    return TOOL_RESULT{ "moved " + r.note(), false };
 
                 std::string t = "moved " + symbolLine( r.symbol() ) + pinLines( r.symbol() );
 
@@ -3152,21 +3176,99 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 }, "", std::vector<params::PARAM>{}} );
     }
 
+    aTools.push_back( { "sch_title_block",
+            "Read or set the schematic's title block (the drawing frame): title, revision, date, company, "
+            "comments {\"1\": \"...\", ... \"9\"}. Only what is given changes (\"\" clears it); no "
+            "arguments: what it says now. sheet: which sheet (name or path, default the root); all_sheets=true "
+            "sets every sheet (a revision or date for the whole design). Not taken back by sch_undo: the "
+            "answer has the values to put back. sch_save writes it.", json::object(),
+            [&aIpc]( const json& a )
+            {
+                ks::SchTitleBlock req;
+
+                for( const char* k : { "title", "revision", "date", "company" } )
+                {
+                    if( !a.contains( k ) )
+                        continue;
+
+                    const std::string v = a[k].get<std::string>();
+                    std::string key = k;
+
+                    if( key == "title" )         req.set_title( v );
+                    else if( key == "revision" ) req.set_revision( v );
+                    else if( key == "date" )     req.set_date( v );
+                    else                         req.set_company( v );
+                }
+
+                if( a.contains( "comments" ) && a["comments"].is_object() )
+                {
+                    for( const auto& [k, v] : a["comments"].items() )
+                    {
+                        int idx = 0;
+
+                        try
+                        {
+                            idx = std::stoi( k );
+                        }
+                        catch( ... )
+                        {
+                        }
+
+                        if( idx < 1 || idx > 9 || std::to_string( idx ) != k || !v.is_string() )
+                            return fail( "comments: {\"1\": \"text\", ... \"9\"}" );
+
+                        ( *req.mutable_comments() )[idx] = v.get<std::string>();
+                    }
+                }
+
+                req.set_sheet( str( a, "sheet" ) );
+                req.set_all_sheets( a.value( "all_sheets", false ) );
+
+                ks::SchTitleBlockResponse r;
+                std::string               err;
+
+                if( !aIpc.Call( req, r, err ) )
+                    return fail( err );
+
+                std::string t = r.changed() ? "title block set on " + std::to_string( r.changed() ) + " sheet(s) (not saved: sch_save)\n"
+                                            : std::string();
+                t += "title block of " + r.sheet() + ": title \"" + r.title() + "\", rev \"" + r.revision() + "\", date \""
+                     + r.date() + "\", company \"" + r.company() + "\"";
+
+                std::map<int, std::string> sorted( r.comments().begin(), r.comments().end() );
+
+                for( const auto& [i, c] : sorted )
+                    t += "\n  comment " + std::to_string( i ) + ": " + c;
+
+                return TOOL_RESULT{ t + "\n", false };
+            }, "", std::vector<params::PARAM>{
+                    params::Boolean( "all_sheets", "set it on every sheet" ),
+                    params::Map( "comments", params::String( "" ) ).Doc( "{\"1\": \"text\", ... \"9\"}" ),
+                    params::String( "company" ),
+                    params::String( "date", "e.g. 2026-12-06" ),
+                    params::String( "revision", "e.g. 1.1" ),
+                    params::String( "sheet", "name or path (default the root)" ),
+                    params::String( "title" ) }} );
+
     aTools.push_back( { "sch_save",
             "Write the schematic to its .kicad_sch file(s), every sheet. They are written in this "
             "build's file format (KiCad nightly, 10.99): files from KiCad 9 / 10 are upgraded and "
-            "those versions may not open them any more (as when KiCad itself saves them).", json::object(),
-            [&aIpc]( const json& )
+            "those versions may not open them any more (as when KiCad itself saves them). Refused when "
+            "a sheet file changed on disk since KiCad read it (edited outside): project {reload: true} "
+            "takes the disk's version, overwrite=true keeps the open one.", json::object(),
+            [&aIpc]( const json& a )
             {
                 ks::SchSave            req;
                 ks::SchConnectResponse r;
                 std::string            err;
+                req.set_overwrite( a.value( "overwrite", false ) );
 
                 if( !aIpc.Call( req, r, err ) )
                     return fail( err );
 
                 return TOOL_RESULT{ r.history_label(), false };
-            }, "", std::vector<params::PARAM>{}} );
+            }, "", std::vector<params::PARAM>{
+                    params::Boolean( "overwrite", "save over sheet files changed on disk since KiCad read them" ) }} );
 }
 
 } // namespace kicadd::mcp

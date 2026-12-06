@@ -9,6 +9,7 @@
  */
 
 #include "pcb/kicadd_fab.h"
+#include "lcsc/kicadd_parts.h"
 
 #include <board.h>
 #include <board_design_settings.h>
@@ -258,6 +259,19 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
     {
         std::vector<std::string> refs;
         std::string              value, footprint, lcsc;
+        bool                     tht = true;   // every part on it through-hole (hand-soldered, often)
+    };
+
+    // through-hole: the footprint says so, or it has plated holes (EasyEDA's imports are marked
+    // neither SMD nor through-hole)
+    auto throughHole = []( const FOOTPRINT* aFp )
+    {
+        bool plated = ( aFp->GetAttributes() & FP_THROUGH_HOLE ) != 0;
+
+        for( const PAD* pad : aFp->Pads() )
+            plated = plated || pad->GetAttribute() == PAD_ATTRIB::PTH;
+
+        return plated;
     };
 
     std::map<std::tuple<std::string, std::string, std::string>, LINE> bom;
@@ -292,6 +306,7 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
             line.value = value;
             line.footprint = footprint;
             line.lcsc = lcsc;
+            line.tht = line.tht && throughHole( fp );
         }
         else
         {
@@ -309,7 +324,8 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
                     nets.insert( pad->GetNetCode() );
             }
 
-            if( nets.size() >= 2 && !fp->IsNetTie() )
+            // through-hole ones (headers, sockets) are usually soldered by hand: left out on purpose
+            if( nets.size() >= 2 && !fp->IsNetTie() && !throughHole( fp ) )
                 fitted.push_back( ref );
 
             continue;
@@ -318,14 +334,7 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
         if( fp->IsExcludedFromPosFiles() )
             continue;
 
-        // through-hole: the footprint says so, or it has plated holes (EasyEDA's imports are
-        // marked neither SMD nor through-hole)
-        bool plated = ( fp->GetAttributes() & FP_THROUGH_HOLE ) != 0;
-
-        for( const PAD* pad : fp->Pads() )
-            plated = plated || pad->GetAttribute() == PAD_ATTRIB::PTH;
-
-        if( plated )
+        if( throughHole( fp ) )
             tht++;
 
         // the Gerbers' frame: absolute, Y up
@@ -371,7 +380,67 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
             if( line.refs.size() > 6 )
                 shortRefs += " ...";
 
-            aOut.add_no_lcsc( shortRefs + " (" + line.value + ", " + line.footprint + ")" );
+            aOut.add_no_lcsc( shortRefs + " (" + line.value + ", " + line.footprint + ")"
+                              + ( line.tht ? " through-hole: soldered by hand? exclude_from_bom and exclude_from_pos "
+                                             "take it out of the BOM and the CPL"
+                                           : "" ) );
+        }
+    }
+
+    // JLCPCB's part classes from the parts index: an extended part type costs a setup (feeder
+    // loading) fee each; basic and preferred ones do not
+    {
+        std::map<std::string, std::vector<std::string>> byKind;   // kind -> "C123 (R5 R6)"
+        std::string                                      date;
+        int                                              known = 0, unknown = 0;
+
+        for( const LINE& line : lines )
+        {
+            if( line.lcsc.empty() )
+                continue;
+
+            kicadd::lcsc::INDEX_ENTRY e;
+
+            if( !kicadd::lcsc::IndexEntry( line.lcsc, e ) )
+            {
+                unknown++;
+                continue;
+            }
+
+            known++;
+            date = e.date;
+            std::string refs;
+
+            for( size_t i = 0; i < line.refs.size() && i < 3; ++i )
+                refs += ( i ? " " : "" ) + line.refs[i];
+
+            byKind[e.kind].push_back( line.lcsc + " (" + refs + ( line.refs.size() > 3 ? " ..." : "" ) + ")" );
+        }
+
+        if( known )
+        {
+            std::string t = "JLCPCB part classes (parts index " + date + "): "
+                            + std::to_string( byKind["basic"].size() ) + " basic, "
+                            + std::to_string( byKind["preferred"].size() ) + " preferred, "
+                            + std::to_string( byKind["extended"].size() ) + " extended";
+
+            if( unknown )
+                t += ", " + std::to_string( unknown ) + " not in the index (out of stock?)";
+
+            if( !byKind["extended"].empty() )
+            {
+                t += ". Each extended type costs a setup fee (about US$3 at JLCPCB's rates of late 2026: ~US$"
+                     + std::to_string( 3 * byKind["extended"].size() ) + " here); lcsc_search basic_only finds basic "
+                     "parts of the same spec. Extended:";
+
+                for( size_t i = 0; i < byKind["extended"].size() && i < 12; ++i )
+                    t += " " + byKind["extended"][i];
+
+                if( byKind["extended"].size() > 12 )
+                    t += " ... (" + std::to_string( byKind["extended"].size() - 12 ) + " more)";
+            }
+
+            aOut.add_notes( t );
         }
     }
 

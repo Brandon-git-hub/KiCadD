@@ -294,6 +294,24 @@ def main():
         check(open(sch_file, "rb").read() == sch_before, "the schematic file on disk is untouched (not saved)")
         d.shot(os.path.join(work, "shot-3-sync.png"))
 
+        print("[5b] the schematic file edited outside: sch_save refuses, project reload takes it in")
+        text = sch_before.decode("utf-8")
+        edited = re.sub(r'\(title "[^"]*"\)', '(title "EDITED OUTSIDE")', text, count=1)
+        if edited == text:
+            edited = text.replace("(title_block", '(title_block\n\t\t(title "EDITED OUTSIDE")', 1)
+        open(sch_file, "w", encoding="utf-8").write(edited)
+        err, t = mcp.tool("sch_save", {})
+        check(err and "changed on disk" in t, "sch_save refused: " + t.strip()[:120])
+        check("EDITED OUTSIDE" in open(sch_file, encoding="utf-8").read(), "the edit on disk is still there")
+        err, t = mcp.tool("project", {"reload": True, "discard": True})
+        check(not err and "the schematic reloaded too" in t, "project reload: both editors: " + " ".join(t.split())[:200])
+        err, t = mcp.tool("sch_summary")
+        check(not err and ref not in t, f"the reloaded schematic is the file's ({ref}, never saved, is gone)")
+        err, t = mcp.tool("sch_save", {})
+        check(not err, "sch_save now goes through: " + t.strip()[:80])
+        check("EDITED OUTSIDE" in open(sch_file, encoding="utf-8").read(), "and keeps the outside edit")
+        open(sch_file, "wb").write(sch_before)
+
         print("[6] Ctrl+Q closes everything (don't save)")
         d.keys(manager, "ctrl+q")
         for _ in range(6):

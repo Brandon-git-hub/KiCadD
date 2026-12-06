@@ -20,6 +20,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <sstream>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -954,11 +955,44 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
         where.push_back( sub + ")" );
     }
 
-    where.push_back( "p.stock >= " + bindNum( (double) std::max<int64_t>( 1, aReq.min_stock() ) ) );
+    // a keyword of LCSC part numbers only ("C14289 C25804"): those parts, looked up by number
+    // (the full-text index has no part numbers), in stock or not
+    std::vector<int64_t> numbers;
+    {
+        std::istringstream in( aReq.keyword() );
+        std::string        word;
+        bool               all = !aReq.keyword().empty();
+
+        while( all && in >> word )
+        {
+            while( !word.empty() && word.back() == ',' )
+                word.pop_back();
+
+            all = word.size() >= 2 && ( word[0] == 'C' || word[0] == 'c' )
+                  && std::all_of( word.begin() + 1, word.end(), []( char c ) { return std::isdigit( (unsigned char) c ); } );
+
+            if( all )
+                numbers.push_back( std::stoll( word.substr( 1 ) ) );
+        }
+
+        if( !all )
+            numbers.clear();
+    }
+
+    where.push_back( "p.stock >= " + bindNum( numbers.empty() ? (double) std::max<int64_t>( 1, aReq.min_stock() ) : 0.0 ) );
 
     std::string from = "parts p";
 
-    if( !aReq.keyword().empty() )
+    if( !numbers.empty() )
+    {
+        std::string in;
+
+        for( int64_t n : numbers )
+            in += ( in.empty() ? "" : ", " ) + bindNum( (double) n );
+
+        where.push_back( "p.lcsc IN (" + in + ")" );
+    }
+    else if( !aReq.keyword().empty() )
     {
         // every word, as a prefix ("AMS1117" finds "AMS1117-3.3")
         std::string match, word;
@@ -1024,7 +1058,8 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
             aOut.set_total( sqlite3_column_int64( s.st, 0 ) );
     }
 
-    const int limit = aReq.limit() > 0 ? std::min( aReq.limit(), 50 ) : 8;
+    const int limit = numbers.empty() ? ( aReq.limit() > 0 ? std::min( aReq.limit(), 50 ) : 8 )
+                                      : std::min<int>( 50, (int) numbers.size() );
     STMT      s;
     sql = "SELECT p.lcsc, p.mfr, p.manufacturer, p.package, p.description, p.basic, p.preferred, p.stock, p.price FROM "
           + from + cond + " ORDER BY p.basic DESC, p.preferred DESC, p.stock DESC LIMIT " + std::to_string( limit );
