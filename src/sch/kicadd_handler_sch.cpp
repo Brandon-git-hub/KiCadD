@@ -4157,12 +4157,29 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
     auto supplyPinName = []( const std::string& aName )
     {
         std::string n = upper( aName );
-        n.erase( std::remove( n.begin(), n.end(), '~' ), n.end() );
+        std::erase_if( n, []( char c ) { return c == '~' || c == '_' || c == ' '; } );
 
         if( n.empty() || n.find( "OUT" ) != std::string::npos )
             return false;
 
-        return n[0] == 'V' || n[0] == '+' || n[0] == '-' || n == "IN" || n == "PWR" || n == "SUPPLY";
+        // V-names that are signals, not supplies (VSYNC, VSENSE, VFB, VSET, VADJ)
+        for( const char* sig : { "SYNC", "SENS", "SNS", "FB", "SET", "ADJ" } )
+        {
+            if( n.find( sig ) != std::string::npos )
+                return false;
+        }
+
+        if( n[0] == 'V' || n[0] == '+' || n[0] == '-' || n == "IN" || n == "PWR" || n == "SUPPLY" )
+            return true;
+
+        // AVDD, PVDD, DVCC, PVIN, AVBAT: the supply's name with a domain letter before it
+        for( const char* key : { "VDD", "VCC", "VIN", "VBAT" } )
+        {
+            if( n.find( key ) != std::string::npos )
+                return true;
+        }
+
+        return false;
     };
 
     // an IC (U / IC) whose symbol types no pin as power input
@@ -4173,7 +4190,7 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
         return it != parts.end() && !it->second.powerIn && ( pre == "U" || pre == "IC" );
     };
 
-    // "+3V3", "-5V", "VCC", "VDD_IO", "3V3", "5V": a rail by its name
+    // "+3V3", "-5V", "VCC", "VDD_IO", "3V3", "5V", "VOUT_3V3", "P3V3_AUX", "PVDD": a rail by its name
     auto railName = []( const std::string& aNet )
     {
         std::string n = upper( bareNet( aNet ) );
@@ -4184,19 +4201,63 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
         if( ( n[0] == '+' || n[0] == '-' ) && n.size() > 1 && std::isdigit( (unsigned char) n[1] ) )
             return true;
 
-        for( const char* key : { "VCC", "VDD", "VIN", "VBAT", "VBUS", "VSYS", "AVDD", "DVDD", "VEE", "VSS" } )
+        // 3V3, 5V, 12V0, 1V8 (and P3V3: a P before it)
+        auto voltage = []( std::string aSeg )
         {
-            if( n.rfind( key, 0 ) == 0 )
+            if( aSeg.size() > 1 && aSeg[0] == 'P' && std::isdigit( (unsigned char) aSeg[1] ) )
+                aSeg = aSeg.substr( 1 );
+
+            size_t i = 0;
+
+            while( i < aSeg.size() && std::isdigit( (unsigned char) aSeg[i] ) )
+                i++;
+
+            if( i == 0 || i >= aSeg.size() || aSeg[i] != 'V' )
+                return false;
+
+            for( size_t j = i + 1; j < aSeg.size(); ++j )
+            {
+                if( !std::isdigit( (unsigned char) aSeg[j] ) )
+                    return false;
+            }
+
+            return true;
+        };
+
+        auto rail = [&]( const std::string& aSeg )
+        {
+            if( voltage( aSeg ) )
                 return true;
+
+            for( const char* key : { "VCC", "VDD", "VIN", "VBAT", "VBUS", "VSYS", "AVDD", "DVDD", "PVDD", "PVIN", "AVCC",
+                                     "DVCC", "VEE", "VSS", "V+" } )
+            {
+                if( aSeg.rfind( key, 0 ) == 0 )
+                    return true;
+            }
+
+            // VS, VS1, VS+ (not VSYNC, VSENSE)
+            return aSeg.rfind( "VS", 0 ) == 0
+                   && ( aSeg.size() == 2 || aSeg[2] == '+' || std::isdigit( (unsigned char) aSeg[2] ) );
+        };
+
+        if( rail( n ) )
+            return true;
+
+        size_t start = 0;
+
+        for( size_t i = 0; i <= n.size(); ++i )
+        {
+            if( i == n.size() || n[i] == '_' || n[i] == '-' || n[i] == '/' )
+            {
+                if( i > start && rail( n.substr( start, i - start ) ) )
+                    return true;
+
+                start = i + 1;
+            }
         }
 
-        // 3V3, 5V, 12V, 1V8
-        size_t i = 0;
-
-        while( i < n.size() && std::isdigit( (unsigned char) n[i] ) )
-            i++;
-
-        return i > 0 && i < n.size() && n[i] == 'V' && ( i + 1 == n.size() || std::isdigit( (unsigned char) n[i + 1] ) );
+        return false;
     };
 
     // supply nets: a power symbol names them, or power pins are on them, or (S3-8) a rail's name

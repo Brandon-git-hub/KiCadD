@@ -27,6 +27,9 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
   - `delete_tracks {ids}`：依 id 刪除走線或 via（id 來自 `query_area` / `query_net`）。
 - **`lcsc_search` 可以直接查料號：** 關鍵字是 LCSC 料號（例如 `C25804 C1525`）時，直接列出這些零件。
 - **出廠檔：** BOM 會統計 JLCPCB 的 basic / preferred / extended 零件數；有 extended 零件時列出它們並估算額外費用。沒有 LCSC 料號的插件（例如排針）會提示可能是手焊，可用 `exclude_from_bom`、`exclude_from_pos` 移出 BOM 和 CPL，不再當成缺料。
+- **`set_rules` 的 net class 指定：** 寫錯的 regex（`/…/`、`^…$`）會直接拒絕，不寫進專案（之前會存進去，但什麼都比不到，也沒有提示）。回應會說明指定會一直保留，用空的 netclass 刪除。
+- **`audit` 的 decoupling：** 用腳名認電源腳時，也認得 AVDD、PVDD、PVIN、DVCC 這類名稱，VSYNC、VSENSE 等訊號腳不算。電源軌名稱也放寬，例如 `VOUT_3V3`、`P3V3_AUX`、`PVDD`。
+- **`lcsc_fetch` 查不到零件：** 訊息改成說明是 EasyEDA 沒有這顆的 symbol / footprint，不是沒貨，並建議用 `lib_create_symbol`、`lib_create_footprint` 自己畫。
 - **修正：** undo 改過外框的銅區後，銅區的網路會遺失。headless 模式換封裝可能 crash。
 - **`close_kicad` 仍不會關閉使用者自己開的 KiCad。** skill 已註明不要強制結束它，請先存檔、`board_diff`，再請使用者自己關。
 

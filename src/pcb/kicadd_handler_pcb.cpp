@@ -37,6 +37,8 @@
 #include <wx/tokenzr.h>
 #include <board.h>
 #include <eda_pattern_match.h>
+#include <wx/log.h>
+#include <wx/regex.h>
 #include <board_commit.h>
 #include <footprint.h>
 #include <view/view.h>
@@ -8542,6 +8544,23 @@ HANDLER_RESULT<RulesResponse> KICADD_HANDLER_PCB::handleSetRules( const HANDLER_
         if( pattern.IsEmpty() )
             return bad( "an assignment needs a net name pattern" );
 
+        // a regular expression written as one (/.../ or ^...$) that does not compile matches nothing,
+        // without a word from KiCad's matcher: refuse it here, before anything is written. (A sheet
+        // path with wildcards, "/USB/D*", is tried as a wildcard too: only the closing / says regex.)
+        const bool slashed = pattern.length() > 2 && pattern.StartsWith( wxS( "/" ) ) && pattern.EndsWith( wxS( "/" ) );
+
+        if( !a.netclass().empty() && ( slashed || ( pattern.StartsWith( wxS( "^" ) ) && pattern.EndsWith( wxS( "$" ) ) ) ) )
+        {
+            const wxString re = slashed ? pattern.Mid( 1, pattern.length() - 2 ) : pattern;
+
+            wxLogNull quiet;   // wxRegEx::Compile logs its error
+            wxRegEx   test;
+
+            if( !test.Compile( re, wxRE_ADVANCED ) )
+                return bad( a.pattern() + ": not a valid regular expression (/.../ and ^...$ are one; "
+                            "* and ? wildcards need neither)" );
+        }
+
         auto it = std::find_if( st.patterns.begin(), st.patterns.end(),
                                 [&]( const auto& p ) { return p.first == pattern; } );
 
@@ -8815,12 +8834,13 @@ HANDLER_RESULT<RulesResponse> KICADD_HANDLER_PCB::handleSetRules( const HANDLER_
         {
             // S3-7: set before the first sync_pcb, the rule looked lost
             line += " (the board has no nets yet: the assignment is kept in the project and applies to the nets "
-                    "sync_pcb brings in)";
+                    "sync_pcb brings in; an empty netclass removes it)";
         }
         else if( hits == 0 )
         {
             line += " (no net on the board matches now; the assignment is kept and applies to matching nets "
-                    "added later, e.g. by sync_pcb; patterns are whole names, * and ? wildcards, /regex/)";
+                    "added later, e.g. by sync_pcb; patterns are whole names, * and ? wildcards, /regex/; an empty "
+                    "netclass removes it)";
         }
 
         out.add_assign_matches( line );

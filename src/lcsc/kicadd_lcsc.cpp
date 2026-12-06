@@ -783,7 +783,10 @@ bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::strin
     if( !doc.value( "success", false ) || !doc.contains( "result" ) || !doc["result"].is_object() )
     {
         std::string msg = str( doc, "message" );
-        aError = aPart.lcsc + " not found in the EasyEDA/LCSC library" + ( msg.empty() ? "" : ": " + msg );
+        // S3-9: LCSC can sell a part EasyEDA has no symbol / footprint for: say it is the CAD data missing
+        aError = aPart.lcsc + ": EasyEDA has no symbol / footprint for it" + ( msg.empty() ? "" : " (\"" + msg + "\")" )
+                 + ". That is not stock: LCSC may still sell it (lcsc_search says). Draw it with lib_create_symbol "
+                   "and lib_create_footprint from the datasheet, or pick a part that has the data";
         return false;
     }
 

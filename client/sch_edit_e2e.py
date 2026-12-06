@@ -403,6 +403,23 @@ def main():
         err, t = mcp.tool("set_rules")
         check(not err and re.search(r"Power: track 0\.5\S* \[1 net", t), "after sync_pcb GND is in Power: "
               + next((l.strip() for l in t.splitlines() if "Power" in l), t[:80]))
+        # R-1..R-3: a bad regex refused; a pattern matching nothing kept; removed by an empty netclass
+        err, t = mcp.tool("set_rules", {"assign": {"/US[B/": "Power"}})
+        check(err and "not a valid regular expression" in t, "a bad /regex/ refused: " + t.strip()[:80])
+        err, t = mcp.tool("set_rules")
+        check("US[B" not in t, "and not written to the project")
+        err, t = mcp.tool("set_rules", {"assign": {"/X[1]/*": "Power"}})
+        check(not err, "a sheet path with wildcards (not a regex) is taken: " + t.strip()[:60])
+        mcp.tool("set_rules", {"assign": {"/X[1]/*": ""}})
+        err, t = mcp.tool("set_rules", {"assign": {"NOPE*": "Power"}})
+        check(not err and "no net on the board matches now; the assignment is kept" in t and "empty netclass removes it" in t,
+              "NOPE* matches nothing: kept, and how to remove it is said")
+        err, t = mcp.tool("set_rules")
+        check("NOPE*" in t, "NOPE* is in the rules")
+        err, t = mcp.tool("set_rules", {"assign": {"NOPE*": ""}})
+        check(not err and "NOPE*" not in mcp.tool("set_rules")[1], "an empty netclass removes NOPE*")
+        err, t = mcp.tool("set_rules", {"assign": {"NOPE*": ""}})
+        check(err and "no assignment for the pattern" in t, "removing it twice: " + t.strip()[:60])
 
         print("[sync_pcb: undo, a reference twice]")
         err, t = mcp.tool("sync_pcb")
@@ -422,6 +439,10 @@ def main():
         err, t = mcp.tool("sync_pcb")
         check("warning: R77 is already on the board" in t and "undo takes all of it back" in t,
               "the sync warns too, and is undoable")
+        err, t = mcp.tool("set_rules")
+        check(re.search(r"Power: track 0\.5\S* \[1 net", t) and t.count("GND") == 1,
+              "after a second sync (the schematic changed) GND is still in Power, one rule: "
+              + next((l.strip() for l in t.splitlines() if "Power" in l), t[:80]))
         err, s = mcp.tool("board_summary")
         check(int(re.search(r"footprints=(\d+)", s).group(1)) == 7, "two R77 on the board now")
         err, t = mcp.tool("run_drc")

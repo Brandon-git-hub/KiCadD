@@ -244,6 +244,18 @@ def main():
         check("C25804" not in mod and '(property "Value" "R0603"' in mod,
               "R0603.kicad_mod names no part (no LCSC number, value R0603): fetching another 0603 resistor leaves it as it is")
 
+        print("[no EasyEDA data for a part]")
+        # S3-9: EasyEDA's answer for a part it has no CAD data for (LCSC may still sell it)
+        fake = os.path.join(a.cache, "C999999901.json")
+        with open(fake, "w", encoding="utf-8") as f:
+            json.dump({"success": False, "code": 404, "message": "Component not found"}, f)
+        try:
+            err, text = m.tool("lcsc_fetch", {"lcsc": "C999999901"})
+            check(err and "EasyEDA has no symbol / footprint" in text and "not stock" in text and "lib_create_symbol" in text,
+                  "no CAD data, said as such (not 'out of stock'): " + text.strip()[:140])
+        finally:
+            os.remove(fake)
+
         print("[pin types from the names]")
         # EasyEDA leaves IC and connector pins unspecified: typed from their names, conservatively
         for part, want in (("C6186", ("power_out", "power_in")), ("C441824", ("power_out", "power_in")),

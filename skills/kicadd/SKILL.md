@@ -79,8 +79,10 @@ jobs.
    PicoBlade, pin headers) are taken as on-board and not checked. When one takes an outside
    cable (a port at the board edge), check its TVS yourself.
    ICs are found by their pins' electrical types; a U / IC part with no power_in pin counts too,
-   its passive or unspecified pins named like a supply (V…, +…, not …OUT) on a supply net taken
-   as power pins (the finding says so). LCSC symbols come with most pins
+   its passive or unspecified pins named like a supply (V…, +…, AVDD, PVIN; not …OUT, VSYNC,
+   VSENSE) on a supply net (a power symbol's, or named like 3V3, VOUT_3V3, PVDD) taken as power
+   pins (the finding ends "taken by pin name and net"). Typing the symbol's supply pins power_in
+   ends the guess; a pin taken wrongly is a finding to judge, not to fix. LCSC symbols come with most pins
    "unspecified"; fetching types them from their names, conservatively (`lcsc_fetch` says so):
    GND / VSS / VCC / VDD / VIN power_in, a regulator's or switch's output and an IC's own
    regulator outputs (VD33_O, 3V3_OUT) power_out, connectors and everything else passive.
@@ -606,7 +608,9 @@ length matching, dense escapes).
 
 - `set_rules` with no arguments first: the rules as they are. With arguments it adds/changes net classes, assigns nets by pattern
   (`{"+5V": "Power", "/USB_D*": "USB"}`) and sets board minimums; it reports the DRC error
-  count before and after. Existing tracks keep their width. A class for a current:
+  count before and after. An assignment stays in the project and is matched whenever a net's
+  class is read (nets added by `sync_pcb` later included); the same pattern again replaces it,
+  an empty netclass (`{"NOPE*": ""}`) removes it. Existing tracks keep their width. A class for a current:
   `{"classes": {"VIN_2A": {"current": 2}}, "assign": {"VIN": "VIN_2A"}}` sets the IPC-2221 width
   for the board's outer copper (the note says what inner layers would need).
 - Controlled impedance: set the fab's stackup first (`board_setup stackup="JLC04161H-7628"`),
