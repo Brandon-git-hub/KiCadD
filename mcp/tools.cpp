@@ -797,14 +797,17 @@ std::string renderRoute( const kb::RouteResult& r, bool aDryRun )
     const bool viaStops = r.ends() > 0 && r.direct() > r.ends() + 1000;
     const std::string straight = ratio( r.length(), r.ends() > 0 ? r.ends() : r.direct() );
     s += std::string( aDryRun ? "would route" : "routed" ) + " on " + r.layer() + ", " + mm( r.length() ) + " mm"
-         + ( straight.empty() || r.length() == 0 ? std::string()
+         + ( straight.empty() || r.length() == 0 || r.along() > 0 ? std::string()
                                                 : " (" + straight + " the straight line"
                                                           + ( viaStops ? ", " + ratio( r.length(), r.direct() ) + " the path through the waypoints" : "" )
                                                           + ")" )
          + ", " + std::to_string( r.segments() ) + " segment(s), "
          + std::to_string( r.vias() ) + " via(s), width " + mm( r.width() )
          + ( r.width_from().empty() || r.width_from() == "asked" ? std::string() : " (" + r.width_from() + ")" )
-         + ( r.neck().empty() ? std::string() : ", necked to " + r.neck() );
+         + ( r.neck().empty() ? std::string() : ", necked to " + r.neck() )
+         + ( r.along() > 0 ? ", joined to the net's track there (" + mm( r.along() ) + " mm of the router's way ran along it: "
+                             "copper there already, not drawn again)"
+                           : std::string() );
 
     if( r.min_gap() >= 0 )
         s += ", min gap " + mm( r.min_gap() ) + " to " + r.gap_to();

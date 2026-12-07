@@ -390,18 +390,36 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
     // JLCPCB's part classes from the parts index: an extended part type costs a setup (feeder
     // loading) fee each; basic and preferred ones do not
     {
-        std::map<std::string, std::vector<std::string>> byKind;   // kind -> "C123 (R5 R6)"
-        std::string                                      date;
-        int                                              known = 0, unknown = 0;
+        // one part type per LCSC number (two BOM lines can share one: banana sockets of two colours
+        // whose values differ); a type is through-hole when all its parts are
+        struct TYPE
+        {
+            std::vector<std::string> refs;
+            bool                     tht = true;
+        };
+
+        std::map<std::string, TYPE> types;
 
         for( const LINE& line : lines )
         {
             if( line.lcsc.empty() )
                 continue;
 
+            TYPE& ty = types[line.lcsc];
+            ty.refs.insert( ty.refs.end(), line.refs.begin(), line.refs.end() );
+            ty.tht = ty.tht && line.tht;
+        }
+
+        std::map<std::string, std::vector<std::string>> byKind;      // SMT: kind -> "C123 (R5 R6)"
+        std::vector<std::string>                         thtExtended;
+        std::string                                      date;
+        int                                              known = 0, unknown = 0;
+
+        for( auto& [lcsc, ty] : types )
+        {
             kicadd::lcsc::INDEX_ENTRY e;
 
-            if( !kicadd::lcsc::IndexEntry( line.lcsc, e ) )
+            if( !kicadd::lcsc::IndexEntry( lcsc, e ) )
             {
                 unknown++;
                 continue;
@@ -409,17 +427,28 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
 
             known++;
             date = e.date;
+            std::sort( ty.refs.begin(), ty.refs.end(), refLess );
             std::string refs;
 
-            for( size_t i = 0; i < line.refs.size() && i < 3; ++i )
-                refs += ( i ? " " : "" ) + line.refs[i];
+            for( size_t i = 0; i < ty.refs.size() && i < 3; ++i )
+                refs += ( i ? " " : "" ) + ty.refs[i];
 
-            byKind[e.kind].push_back( line.lcsc + " (" + refs + ( line.refs.size() > 3 ? " ..." : "" ) + ")" );
+            const std::string item = lcsc + " (" + refs + ( ty.refs.size() > 3 ? " ..." : "" ) + ")";
+
+            if( ty.tht )
+            {
+                if( e.kind == "extended" )
+                    thtExtended.push_back( item );
+            }
+            else
+            {
+                byKind[e.kind].push_back( item );
+            }
         }
 
         if( known )
         {
-            std::string t = "JLCPCB part classes (parts index " + date + "): "
+            std::string t = "JLCPCB part classes (parts index " + date + "), SMT part types: "
                             + std::to_string( byKind["basic"].size() ) + " basic, "
                             + std::to_string( byKind["preferred"].size() ) + " preferred, "
                             + std::to_string( byKind["extended"].size() ) + " extended";
@@ -438,6 +467,17 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
 
                 if( byKind["extended"].size() > 12 )
                     t += " ... (" + std::to_string( byKind["extended"].size() - 12 ) + " more)";
+            }
+
+            if( !thtExtended.empty() )
+            {
+                t += ". Through-hole extended types, not counted (a fee only if JLCPCB solders them too):";
+
+                for( size_t i = 0; i < thtExtended.size() && i < 8; ++i )
+                    t += " " + thtExtended[i];
+
+                if( thtExtended.size() > 8 )
+                    t += " ...";
             }
 
             aOut.add_notes( t );

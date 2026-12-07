@@ -2763,6 +2763,7 @@ void fillResult( RouteResult& aOut, const kicadd::route::RESULT& aRes )
     aOut.set_width_from( aRes.widthFrom );
     aOut.set_neck( aRes.neck );
     aOut.set_length( aRes.length );
+    aOut.set_along( aRes.along );
     aOut.set_direct( aRes.direct );
     aOut.set_ends( aRes.ends );
     aOut.set_segments( aRes.segments );

@@ -1159,6 +1159,7 @@ message RouteResult
   Point  stray_at   = 21;   // where it goes furthest
   string width_from = 22;   // where the width came from: "netclass 'Power'", "board minimum track width", "asked"
   string neck       = 23;   // a narrower stretch out of / into a fine-pitch pad: "0.3 mm out of U1.10"
+  int64  along      = 24;   // nm the route ran over the net's existing track (left out: copper there already)
 }
 
 message RouteResponse

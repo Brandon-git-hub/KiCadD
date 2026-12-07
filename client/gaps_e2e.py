@@ -123,6 +123,25 @@ def main():
         err, t = m.tool("delete_tracks", {"ids": ["ffffffff"]})
         check(err and "no track or via" in t, "an unknown id refused: " + t.strip()[:80])
 
+        print("[route from the middle of a track]")
+        # D3: from a point on a track of the net, the router laid a second copy over the track
+        # (from its end to the point) and counted it: 2.6x / 5x the straight line
+        err, t = m.tool("route", {"from": "R1.1", "to": [110, 120]})
+        check(not err, "GND: R1.1 down to 110,120: " + t.strip()[:80])
+        err, t = m.tool("query_net", {"net": "GND"})
+        before = re.findall(r"TRK (\S+) ", t)
+        err, t = m.tool("route", {"from": [108.99, 115], "to": [114.99, 115]})
+        check(not err and "routed on F.Cu, 6 mm," in t and "joined to the net's track there" in t,
+              "from the track's middle: only the 6 mm new, the way along it said: " + t.strip()[:200])
+        err, t = m.tool("query_net", {"net": "GND"})
+        segs = re.findall(r"TRK (\S+) \[GND\] \S+ (\S+)>(\S+) ", t)
+        check(len(segs) == len(before) + 1 and all(i in [x[0] for x in segs] for i in before),
+              f"one track more, the old ones kept as they were: {segs}")
+        m.tool("undo", {})
+        err, t = m.tool("query_net", {"net": "GND"})
+        check(re.findall(r"TRK (\S+) ", t) == before, "undo: as before")
+        m.tool("undo", {})
+
         print("[sch_move a sheet]")
         err, t = m.tool("sch_add_sheet", {"name": "Power", "x": 25.4, "y": 25.4})
         check(not err, t.splitlines()[0][:80])
@@ -170,13 +189,22 @@ def main():
         err, t = m.tool("add_footprint", {"footprint": hdr.group(1) if hdr else "", "ref": "J1", "x": 140, "y": 120,
                                           "nets": {"1": "SIG", "2": "GND"}})
         check(not err, "J1 placed (no LCSC number)")
-        m.tool("pcb_set_fields", {"parts": {"R1": {"LCSC": "C25804"}, "R2": {"LCSC": "C25804"}}})
+        # R1 and R2: one LCSC number on two BOM lines (their values differ); J1 a through-hole extended part
+        m.tool("pcb_set_fields", {"parts": {"R1": {"LCSC": "C25804", "Value": "10k"}, "R2": {"LCSC": "C25804", "Value": "10k 1%"},
+                                            "R3": {"LCSC": "C1525"}}})
         err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
         j1 = next((ln.strip() for ln in t.splitlines() if "J1" in ln), "")
         check(not err and "through-hole: soldered by hand?" in j1, "J1 without a number: maybe hand-soldered: " + j1[:160])
         if a.index:
             cls = next((ln.strip() for ln in t.splitlines() if "JLCPCB part classes" in ln), "")
-            check("1 basic" in cls, "the BOM's classes counted: " + (cls or t[-300:])[:200])
+            check("2 basic" in cls and "0 extended" in cls,
+                  "the BOM's classes counted per LCSC number (C25804 on two lines once): " + (cls or t[-300:])[:200])
+            m.tool("pcb_set_fields", {"parts": {"J1": {"LCSC": "C492401"}}})
+            err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
+            cls = next((ln.strip() for ln in t.splitlines() if "JLCPCB part classes" in ln), "")
+            check("0 extended" in cls and "Through-hole extended types, not counted" in cls and "C492401 (J1)" in cls,
+                  "J1's extended header: through-hole, apart from the SMT fee: " + cls[:240])
+            m.tool("pcb_set_fields", {"parts": {"J1": {"LCSC": ""}}})
         err, t = m.tool("pcb_set_fields", {"parts": {"J1": {"exclude_from_bom": True, "exclude_from_pos": True}}})
         err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
         check(not err and "nobody buys" not in t and "J1" in t, "J1 excluded: left out, no 'mark them DNP' check: "

@@ -791,6 +791,56 @@ RESULT SESSION::Route( const REQUEST& aReq )
         }
     }
 
+    // A route that starts or ends on a track's middle: the router can lay a new segment over the
+    // existing one (from its end to the point) and leave the old one too. Copper over copper of
+    // the net on the layer adds nothing: out, and said as "along the existing track"
+    {
+        // the board's track of the net on the layer under all of t (one the router took out counts:
+        // it was there before), or nothing
+        auto coveredBy = [&]( const PCB_TRACK* t ) -> PCB_TRACK*
+        {
+            if( t->Type() != PCB_TRACE_T )
+                return nullptr;
+
+            const SEG s( t->GetStart(), t->GetEnd() );
+
+            for( PCB_TRACK* o : m.board->Tracks() )
+            {
+                if( o->Type() != PCB_TRACE_T || o->GetNetCode() != t->GetNetCode() || o->GetLayer() != t->GetLayer() )
+                    continue;
+
+                const SEG os( o->GetStart(), o->GetEnd() );
+
+                // both ends on the old one's axis (within 1 um), as wide or narrower
+                if( os.Distance( s.A ) <= 1000 && os.Distance( s.B ) <= 1000 && t->GetWidth() <= o->GetWidth() )
+                    return o;
+            }
+
+            return nullptr;
+        };
+
+        std::set<PCB_TRACK*> keepOld;   // taken out by the router, but its copper is what it laid again
+
+        std::erase_if( mine, [&]( PCB_TRACK* t )
+                       {
+                           PCB_TRACK* old = coveredBy( t );
+
+                           if( !old )
+                               return false;
+
+                           out.along += t->GetLength();
+                           keepOld.insert( old );
+
+                           if( PNS::ITEM* item = router.GetWorld()->FindItemByParent( t ) )
+                               router.GetWorld()->Remove( item );
+
+                           std::erase_if( m.iface.added, [&]( const std::unique_ptr<PCB_TRACK>& a ) { return a.get() == t; } );
+                           return true;
+                       } );
+
+        std::erase_if( m.iface.replaced, [&]( PCB_TRACK* o ) { return keepOld.count( o ) > 0; } );
+    }
+
     // How far the track goes outside the box between two consecutive points of its path (an
     // obstacle gone round between waypoints): said, and refused when strict. Inside the end
     // items (a pad's breakout) does not count.
