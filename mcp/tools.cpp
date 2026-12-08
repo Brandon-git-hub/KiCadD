@@ -894,8 +894,8 @@ std::string renderRoute( const kb::RouteResult& r, bool aDryRun )
          + std::to_string( r.vias() ) + " via(s), width " + mm( r.width() )
          + ( r.width_from().empty() || r.width_from() == "asked" ? std::string() : " (" + r.width_from() + ")" )
          + ( r.neck().empty() ? std::string() : ", necked to " + r.neck() )
-         + ( r.along() > 0 ? ", joined to the net's track there (" + mm( r.along() ) + " mm of the router's way ran along it: "
-                             "copper there already, not drawn again)"
+         + ( r.along() > 0 ? ", joined to the net's track there (" + mm( r.along() ) + " mm of its way is on that track: "
+                             "copper there already, not drawn again, not in the length)"
                            : std::string() );
 
     if( r.min_gap() >= 0 )
@@ -3167,9 +3167,55 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
             took( buf );
         }
 
+        // an IC's key parameters, those the index has for it: no worse than its (a part with no
+        // value for one is kept, after, marked); the agent's own where for a key wins
+        std::set<std::string> used;
+        std::string           notHere;
+        auto                  num = []( double v )
+        {
+            char buf[32];
+            std::snprintf( buf, sizeof( buf ), "%g", v );
+            return std::string( buf );
+        };
+        auto soft = [&]( const char* aKey, const std::string& aCond, const std::string& aSaid )
+        {
+            if( !h.values().count( aKey ) || aArgs.value( "where", json::object() ).contains( aKey ) )
+                return;
+
+            ( *req.mutable_where_known() )[aKey] = aCond;
+            used.insert( aKey );
+            took( aSaid );
+        };
+
+        if( req.value().empty() && h.values().count( "vout" ) )   // an LDO
+        {
+            soft( "vout", "=" + num( h.values().at( "vout" ) ), "Vout " + num( h.values().at( "vout" ) ) + " V" );
+            soft( "vin_max", ">=" + num( h.values().count( "vin_max" ) ? h.values().at( "vin_max" ) : 0 ),
+                  "Vin max >= " + num( h.values().count( "vin_max" ) ? h.values().at( "vin_max" ) : 0 ) + " V" );
+            soft( "iout", ">=" + num( h.values().count( "iout" ) ? h.values().at( "iout" ) : 0 ),
+                  "Iout >= " + num( h.values().count( "iout" ) ? h.values().at( "iout" ) : 0 ) + " A" );
+        }
+        else if( req.value().empty() && ( h.values().count( "gbw" ) || h.values().count( "supply_min" ) ) )   // an op-amp
+        {
+            auto v = [&]( const char* k ) { return h.values().count( k ) ? h.values().at( k ) : 0.0; };
+            soft( "supply_min", "<=" + num( v( "supply_min" ) ), "supply min <= " + num( v( "supply_min" ) ) + " V" );
+            soft( "supply_max", ">=" + num( v( "supply_max" ) ), "supply max >= " + num( v( "supply_max" ) ) + " V" );
+
+            if( v( "rr_in" ) > 0.5 )
+                soft( "rr_in", ">=1", "rail-to-rail in" );
+
+            if( v( "rr_out" ) > 0.5 )
+                soft( "rr_out", ">=1", "rail-to-rail out" );
+
+            notHere = "; channels: not in the index, not compared";
+        }
+
+        const bool others = std::any_of( h.values().begin(), h.values().end(), [&]( const auto& kv ) { return !used.count( kv.first ); } );
+
         likeLine = "like " + h.lcsc() + " (" + ( h.basic() ? "basic" : h.preferred() ? "preferred" : "extended" ) + ", " + h.mfr() + "): "
                    + ( got.empty() ? "nothing taken (the index has no value, package or rating for it)" : got )
-                   + ( h.values_size() ? "; its other parameters are not compared: add where" : "" ) + "\n";
+                   + ( used.empty() ? "" : " (a part with no data for one of these: kept, after, marked)" ) + notHere
+                   + ( others ? "; its other parameters are not compared: add where" : "" ) + "\n";
     }
     req.set_basic_only( aArgs.value( "basic_only", false ) );
     req.set_min_stock( (int64_t) d( "min_stock" ) );
@@ -3338,7 +3384,8 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
         out += "\n  " + relaxed;
 
     if( r.total() > r.hits_size() )
-        out += "; the first " + std::to_string( r.hits_size() ) + ": basic, preferred, then by stock";
+        out += "; the first " + std::to_string( r.hits_size() ) + ": " + ( req.where_known_size() ? "those with data for every compared parameter, then " : "" )
+               + "basic, preferred, then by stock";
 
     if( !r.note().empty() )
         out += "\n  " + r.note();
@@ -3358,9 +3405,14 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
                                 : h.preferred()          ? "preferred"
                                                          : "extended";
 
+        std::string unknown;
+
+        for( const std::string& u : h.unknown() )
+            unknown += ( unknown.empty() ? "" : ", " ) + u;
+
         out += "\n" + h.lcsc() + " " + cls + " "
                + h.mfr() + " (" + h.manufacturer() + ") " + h.package() + ", JLC stock " + std::to_string( h.stock() )
-               + price;
+               + price + ( unknown.empty() ? "" : " [no data: " + unknown + "]" );
 
         if( h.live_stock() >= 0 || !h.live_class().empty() )
         {
@@ -4346,7 +4398,10 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
     tools.push_back( { "cleanup_tracks",
                        "KiCad's Cleanup Tracks & Vias as one undoable edit, for boards edited by hand, imported "
                        "or old: duplicate tracks (always), merge_collinear (default true: collinear segments of one "
-                       "width joined, zero-length ones removed), redundant_vias (default true: a via on top of another). "
+                       "width joined, zero-length ones removed), redundant_vias (default true: a via on top of another), "
+                       "overlaps (default true: collinear tracks of one net partly over each other, which KiCad's cleaner "
+                       "misses: the narrower trimmed to the other's end, or removed when wholly inside; done first, so "
+                       "merge_collinear can join them). detail: each item with its id, layer, ends (and the pad it is in). "
                        "Off unless asked: remove_dangling (tracks with an open end: a route half done goes too), "
                        "dangling_vias (connecting one layer only), tracks_in_pads, remove_shorts (segments joining "
                        "two nets). nets: only these. dry_run counts per kind without changing anything. Locked "
@@ -4362,6 +4417,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            req.set_dangling_vias( a.value( "dangling_vias", false ) );
                            req.set_tracks_in_pads( a.value( "tracks_in_pads", false ) );
                            req.set_remove_shorts( a.value( "remove_shorts", false ) );
+                           req.set_overlaps( a.value( "overlaps", true ) );
+                           req.set_detail( a.value( "detail", false ) );
 
                            for( const json& n : a.value( "nets", json::array() ) )
                            {
@@ -4742,7 +4799,10 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "basic / preferred one: with where i_sat leave basic_only off (or filter on i_rated). "
                        "like \"C85973\": that part's spec as the conditions you do not give (its value, "
                        "package, dielectric, a voltage rating at least its, a tolerance at most its; else its "
-                       "subcategory), said first: with basic_only, a cheaper part of the same spec. "
+                       "subcategory and package; an LDO also Vout, Vin max and Iout no lower, an op-amp a supply range "
+                       "covering its and rail-to-rail in / out no worse: a part with no data for one of those is kept, after "
+                       "the others, marked [no data: ...]; channels are not in the data), said first: with basic_only, a "
+                       "cheaper part of the same spec. "
                        "Then sch_add_part lcsc=... places one.", json::object(),
                        [&aIpc]( const json& a ) { return lcscSearch( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "basic_only" ),
@@ -4887,7 +4947,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "its own costs more, and a row of like parts gets its texts on one side. Also counts "
                        "the texts nearer another part than their own (a reader takes them for that part's). refs: only these parts (default all); "
                        "all=true places them all, not just the ones with a problem; values=true does visible "
-                       "values too; gap mm between texts (0.1); dry_run=true only says what would move. One "
+                       "values too; gap mm between texts (0.1); max_distance mm: no spot farther from the part than "
+                       "that (a text far off reads as nobody's); hide_stuck=true hides the texts that keep a problem "
+                       "and find no spot (listed; default: left as is and listed); dry_run=true only says what would move. One "
                        "undoable edit. Look at it with board_render layers=[\"silk\"].", json::object(),
                        [&aIpc]( const json& a ) -> TOOL_RESULT
                        {
@@ -4900,6 +4962,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            req.set_values( a.value( "values", false ) );
                            req.set_gap( a.value( "gap", 0.0 ) );
                            req.set_dry_run( a.value( "dry_run", false ) );
+                           req.set_max_distance( a.value( "max_distance", 0.0 ) );
+                           req.set_hide_stuck( a.value( "hide_stuck", false ) );
 
                            kb::SilkTidyResponse r;
                            std::string          err;
@@ -4932,6 +4996,13 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            for( const std::string& s : r.stuck() )
                                t += "\nleft as is: " + s;
 
+                           if( r.hidden_size() )
+                               t += std::string( "\n" ) + ( req.dry_run() ? "would hide " : "hidden " ) + std::to_string( r.hidden_size() )
+                                    + " (no free spot; the fab drawing still names them: export_assembly):";
+
+                           for( int i = 0; i < r.hidden_size() && i < ( detail ? 1000 : 15 ); i++ )
+                               t += "\n  " + r.hidden( i );
+
                            if( r.nearer_before() || r.nearer_after() )
                            {
                                t += "\nnearer another part than their own: " + std::to_string( r.nearer_before() )
@@ -4951,6 +5022,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "detail", "every move (default: 15)" ),
                              params::Boolean( "dry_run" ),
                              params::Number( "gap" ).Unit( "mm" ).Range( 0 ),
+                             params::Boolean( "hide_stuck", "hide the texts with no free spot (default false)" ),
+                             params::Number( "max_distance", "mm from the part's body at most (default: no limit)" ).Unit( "mm" ).Range( 0 ),
                              params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Boolean( "values" ) }} );
 

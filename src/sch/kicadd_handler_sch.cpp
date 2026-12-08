@@ -2386,7 +2386,7 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
     SchConnectResponse out;
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     bool               sheetsGone = false;
-    int                wires = 0;
+    int                wires = 0, labels = 0;
 
     if( !aCtx.Request.wires().empty() || aCtx.Request.dangling() )
     {
@@ -2525,12 +2525,45 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
                     wires++;
                 }
             }
+
+            // labels on nothing (ERC's label_dangling: left by an edit by hand, or by a part
+            // moved off its stub): no wire, pin, sheet pin or bus entry where they connect
+            for( SCH_ITEM* item : screen->Items() )
+            {
+                auto* label = dynamic_cast<SCH_LABEL_BASE*>( item );
+
+                if( !label || gone.count( item ) || item->Type() == SCH_DIRECTIVE_LABEL_T )
+                    continue;
+
+                const VECTOR2I at = label->GetPosition();
+                bool           on = screen->GetPin( at, nullptr, true ) || screen->GetSheetPin( at );
+
+                for( SCH_ITEM* other : screen->Items().Overlapping( at ) )
+                {
+                    if( on )
+                        break;
+
+                    if( other == item || gone.count( other ) )
+                        continue;
+
+                    if( other->Type() == SCH_LINE_T )
+                        on = static_cast<SCH_LINE*>( other )->HitTest( at, 0 ) && !static_cast<SCH_LINE*>( other )->IsGraphicLine();
+                    else if( other->Type() == SCH_BUS_WIRE_ENTRY_T || other->Type() == SCH_BUS_BUS_ENTRY_T )
+                        on = other->HitTest( at, 0 );
+                }
+
+                if( !on )
+                {
+                    gone.insert( item );
+                    labels++;
+                }
+            }
         }
 
         for( SCH_ITEM* item : gone )
             commit.Remove( item, screen );
 
-        out.set_done( out.done() + wires );
+        out.set_done( out.done() + wires + labels );
     }
 
     for( const std::string& ref : aCtx.Request.refs() )
@@ -2590,10 +2623,16 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
 
     if( out.done() )
     {
-        int parts = out.done() - wires;
-        out.set_history_label( "delete " + ( parts ? std::to_string( parts ) + " part(s)" : std::string() )
-                               + ( parts && wires ? ", " : "" )
-                               + ( wires ? std::to_string( wires ) + " wire(s)" : std::string() ) );
+        int         parts = out.done() - wires - labels;
+        std::string what;
+
+        for( const auto& [n, w] : { std::pair<int, const char*>{ parts, " part(s)" }, { wires, " wire(s)" }, { labels, " label(s) on nothing" } } )
+        {
+            if( n )
+                what += ( what.empty() ? "" : ", " ) + std::to_string( n ) + w;
+        }
+
+        out.set_history_label( "delete " + what );
         pushRecorded( commit, wx( out.history_label() ) );
 
         if( sheetsGone )

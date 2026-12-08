@@ -978,7 +978,7 @@ KICADD_HANDLER_PCB::FP_STATE KICADD_HANDLER_PCB::stateOf( const FOOTPRINT* aFp, 
             // every field: a rotation keeps upright texts readable (their angle is not just
             // turned with the part), so turning back does not bring them back
             if( field )
-                st.texts.push_back( { field->GetName(), field->GetPosition(), field->GetTextAngle() } );
+                st.texts.push_back( { field->GetName(), field->GetPosition(), field->GetTextAngle(), field->IsVisible() } );
         }
 
         // the footprint's own text items, by id ("#" + KIID: no field name starts with it)
@@ -986,7 +986,8 @@ KICADD_HANDLER_PCB::FP_STATE KICADD_HANDLER_PCB::stateOf( const FOOTPRINT* aFp, 
         {
             if( item->Type() == PCB_TEXT_T )
                 st.texts.push_back( { wxS( "#" ) + item->m_Uuid.AsString(), item->GetPosition(),
-                                      static_cast<const PCB_TEXT*>( item )->GetTextAngle() } );
+                                      static_cast<const PCB_TEXT*>( item )->GetTextAngle(),
+                                      static_cast<const PCB_TEXT*>( item )->IsVisible() } );
         }
     }
 
@@ -1043,6 +1044,9 @@ void KICADD_HANDLER_PCB::setState( FOOTPRINT* aFp, const FP_STATE& aState, KIGFX
             {
                 text->SetTextAngle( t.angle );
                 text->SetPosition( t.pos );
+
+                if( text->IsVisible() != t.visible )
+                    text->SetVisible( t.visible );
             }
         }
 
@@ -1218,6 +1222,29 @@ NETINFO_ITEM* KICADD_HANDLER_PCB::netFor( const wxString& aName, BOARD_COMMIT& a
     m_pendingNets.push_back( net );
     aOut.add_created_nets( aName.ToStdString() );
     return net;
+}
+
+
+void KICADD_HANDLER_PCB::settleNewNets()
+{
+    BOARD* b = board();
+
+    // A net matched by a class pattern gets a composite net class, made when it is first asked
+    // for; the DRC engine compiles the classes it knows when it starts, so the router (which
+    // takes its widths from the engine) gave the new net the board's minimum width: compile again
+    if( !m_pendingNets.empty() && b && b->GetDesignSettings().m_DRCEngine )
+    {
+        try
+        {
+            b->GetDesignSettings().m_DRCEngine->InitEngine( wxFileName( b->GetDesignRulesPath() ) );
+        }
+        catch( ... )
+        {
+            // a .kicad_dru that does not parse: run_drc reports it
+        }
+    }
+
+    m_pendingNets.clear();
 }
 
 
@@ -2274,10 +2301,16 @@ KICADD_HANDLER_PCB::handleSilkTidy( const HANDLER_CONTEXT<SilkTidy>& aCtx )
         out.add_nearer( s );
 
     for( const kicadd::SILK_MOVE& m : plan.moves )
-        out.add_moved( m.text );
+    {
+        if( !m.hide )
+            out.add_moved( m.text );
+    }
 
     for( const std::string& s : plan.stuck )
         out.add_stuck( s );
+
+    for( const std::string& s : plan.hidden )
+        out.add_hidden( s );
 
     if( aCtx.Request.dry_run() || plan.moves.empty() )
         return out;
@@ -2297,7 +2330,8 @@ KICADD_HANDLER_PCB::handleSilkTidy( const HANDLER_CONTEXT<SilkTidy>& aCtx )
         targets.push_back( fp );
     }
 
-    entry.label = "silk tidy: " + std::to_string( plan.moves.size() ) + " text(s) moved";
+    entry.label = "silk tidy: " + std::to_string( plan.moves.size() - plan.hidden.size() ) + " text(s) moved"
+                  + ( plan.hidden.empty() ? "" : ", " + std::to_string( plan.hidden.size() ) + " hidden" );
 
     MoveResponse ignored;
     applyFootprintEdit( targets,
@@ -2305,6 +2339,12 @@ KICADD_HANDLER_PCB::handleSilkTidy( const HANDLER_CONTEXT<SilkTidy>& aCtx )
                         {
                             for( const kicadd::SILK_MOVE* m : byFp[fp] )
                             {
+                                if( m->hide )
+                                {
+                                    m->field->SetVisible( false );
+                                    continue;
+                                }
+
                                 m->field->SetTextAngle( m->angle );
                                 m->field->SetPosition( m->pos );
                             }
@@ -2669,9 +2709,138 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
     std::vector<std::shared_ptr<CLEANUP_ITEM>> items;
     MoveResponse                               out;
     const int                                  unconnectedBefore = unconnectedNow( b, m_deferMinPads ).count;
+    std::vector<std::string>                   detail;   // "<kind>: <id> <layer> x,y>x,y ..." (req.detail)
+    std::set<PCB_TRACK*>                       overlapTrimmed;
+    int                                        overlapRemoved = 0;
+
+    auto pt = []( const VECTOR2I& p )
+    {
+        char buf[64];
+        std::snprintf( buf, sizeof( buf ), "%.4g,%.4g", p.x / 1e6, p.y / 1e6 );
+        return std::string( buf );
+    };
+    auto describe = [&]( const PCB_TRACK* t )
+    {
+        std::string s = t->m_Uuid.AsStdString().substr( 0, 8 ) + " " + LSET::Name( t->GetLayer() ).ToStdString();
+
+        if( t->Type() == PCB_VIA_T )
+            return s + " via @" + pt( t->GetPosition() ) + " [" + t->GetNetname().ToStdString() + "]";
+
+        return s + " " + pt( t->GetStart() ) + ">" + pt( t->GetEnd() ) + " [" + t->GetNetname().ToStdString() + "]";
+    };
+
+    // Collinear tracks of one net on one layer partly over each other (a route laid from a track's
+    // middle by an older KiCadD, an edit by hand): KiCad's cleaner joins only tracks that share an
+    // end. The narrower (the shorter at one width) is trimmed to the other's end, or removed when
+    // wholly inside it: the copper and what touches it stay as they were.
+    auto overlapPass = [&]( BOARD_COMMIT* aCommit )
+    {
+        std::map<std::pair<int, int>, std::vector<PCB_TRACK*>> groups;   // (net, layer)
+
+        for( PCB_TRACK* t : b->Tracks() )
+        {
+            if( t->Type() == PCB_TRACE_T && t->GetNetCode() > 0 && ( nets.empty() || nets.count( t->GetNetname() ) )
+                && t->GetStart() != t->GetEnd() )
+                groups[{ t->GetNetCode(), (int) t->GetLayer() }].push_back( t );
+        }
+
+        constexpr int TOL = 1000;   // 1 um
+
+        for( auto& [key, ts] : groups )
+        {
+            std::set<PCB_TRACK*> gone;
+
+            for( size_t i = 0; i < ts.size(); ++i )
+            {
+                for( size_t j = 0; j < ts.size(); ++j )
+                {
+                    PCB_TRACK* n = ts[i];   // the one trimmed
+                    PCB_TRACK* w = ts[j];
+
+                    if( i == j || gone.count( n ) || gone.count( w ) || n->IsLocked() )
+                        continue;
+
+                    if( n->GetWidth() > w->GetWidth() || ( n->GetWidth() == w->GetWidth() && n->GetLength() > w->GetLength() )
+                        || ( n->GetWidth() == w->GetWidth() && n->GetLength() == w->GetLength() && i > j ) )
+                        continue;
+
+                    const SEG ws( w->GetStart(), w->GetEnd() );
+
+                    // the same ends: KiCad's duplicate, counted there
+                    if( ( n->GetStart() == w->GetStart() && n->GetEnd() == w->GetEnd() )
+                        || ( n->GetStart() == w->GetEnd() && n->GetEnd() == w->GetStart() ) )
+                        continue;
+
+                    if( ws.LineDistance( n->GetStart() ) > TOL || ws.LineDistance( n->GetEnd() ) > TOL )
+                        continue;
+
+                    const VECTOR2D d( ws.B - ws.A );
+                    const double   len = d.EuclideanNorm();
+                    auto           along = [&]( const VECTOR2I& p ) { return VECTOR2D( p - ws.A ).Dot( d ) / len; };
+                    const double   a = along( n->GetStart() ), e = along( n->GetEnd() );
+                    const double   lo = std::max( std::min( a, e ), 0.0 ), hi = std::min( std::max( a, e ), len );
+
+                    if( hi - lo <= TOL )
+                        continue;   // end to end, or apart
+
+                    const bool aIn = a >= -TOL && a <= len + TOL, eIn = e >= -TOL && e <= len + TOL;
+
+                    if( !aIn && !eIn )
+                        continue;   // a wider one inside a narrower, longer one: the narrower's copper is not all covered
+                    const std::string was = describe( n );
+
+                    if( aIn && eIn )
+                    {
+                        detail.push_back( "overlap, inside " + w->m_Uuid.AsStdString().substr( 0, 8 ) + ": " + was );
+                        overlapRemoved++;
+                        gone.insert( n );
+
+                        if( aCommit )
+                        {
+                            b->Remove( n );
+                            aCommit->Removed( n );
+                        }
+
+                        continue;
+                    }
+
+                    // the end inside w goes to w's end inside n
+                    const bool     startIn = aIn;
+                    const VECTOR2I outer = startIn ? n->GetEnd() : n->GetStart();
+                    const double   o = along( outer );
+                    const VECTOR2I to = o > len ? ws.B : ws.A;
+
+                    detail.push_back( "overlap with " + w->m_Uuid.AsStdString().substr( 0, 8 ) + ", trimmed to " + pt( to ) + ": " + was );
+
+                    if( aCommit )
+                    {
+                        if( overlapTrimmed.insert( n ).second )
+                            aCommit->Modify( n );
+
+                        if( startIn )
+                            n->SetStart( to );
+                        else
+                            n->SetEnd( to );
+
+                        // shorter now: against every other one again (it may run over the next
+                        // piece of a split track too); each trim shortens it, so this ends
+                        j = (size_t) -1;
+                    }
+                    else
+                    {
+                        overlapTrimmed.insert( n );
+                        gone.insert( n );   // a dry run: once per track
+                    }
+                }
+            }
+        }
+    };
 
     auto clean = [&]( BOARD_COMMIT& aCommit, bool aDryRun )
     {
+        if( req.overlaps() )
+            overlapPass( aDryRun ? nullptr : &aCommit );
+
         TRACKS_CLEANER cleaner( b, aCommit );
 
         if( !nets.empty() )
@@ -2680,6 +2849,51 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
         // (the definition's order: misconnected, vias, merge, unconnected, in pads, dangling vias)
         cleaner.CleanupBoard( aDryRun, &items, req.remove_shorts(), req.redundant_vias(), req.merge_collinear(),
                               req.remove_dangling(), req.tracks_in_pads(), req.dangling_vias() );
+
+        // each one said (before the commit: the removed tracks still there to describe)
+        if( req.detail() )
+        {
+            static const std::map<int, const char*> kind = {
+                { CLEANUP_DUPLICATE_TRACK, "duplicate" }, { CLEANUP_MERGE_TRACKS, "merged" },
+                { CLEANUP_ZERO_LENGTH_TRACK, "zero length" }, { CLEANUP_REDUNDANT_VIA, "via on a via" },
+                { CLEANUP_DANGLING_TRACK, "dangling" }, { CLEANUP_DANGLING_VIA, "via on one layer" },
+                { CLEANUP_TRACK_IN_PAD, "inside a pad" }, { CLEANUP_SHORTING_TRACK, "joins two nets" },
+                { CLEANUP_SHORTING_VIA, "via joining two nets" } };
+
+            for( const std::shared_ptr<CLEANUP_ITEM>& it : items )
+            {
+                auto        k = kind.find( it->GetErrorCode() );
+                std::string l = std::string( k != kind.end() ? k->second : "other" ) + ": ";
+                auto        r = raw.find( it->GetMainItemID() );
+
+                if( r == raw.end() )
+                    continue;
+
+                PCB_TRACK* t = r->second;
+                l += describe( t );
+
+                if( auto aux = raw.find( it->GetAuxItemID() ); aux != raw.end() && aux->second != t )
+                    l += " + " + aux->second->m_Uuid.AsStdString().substr( 0, 8 );
+
+                // the pad it is in
+                if( it->GetErrorCode() == CLEANUP_TRACK_IN_PAD )
+                {
+                    for( FOOTPRINT* fp : b->Footprints() )
+                    {
+                        for( PAD* pad : fp->Pads() )
+                        {
+                            if( pad->IsOnLayer( t->GetLayer() ) && pad->HitTest( t->GetStart(), 0 ) && pad->HitTest( t->GetEnd(), 0 ) )
+                            {
+                                l += " in " + fp->GetReference().ToStdString() + "." + pad->GetNumber().ToStdString();
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                detail.push_back( l );
+            }
+        }
     };
 
     if( req.dry_run() )
@@ -2722,7 +2936,21 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
         found += ( found.empty() ? "" : ", " ) + std::to_string( n ) + " " + ( it != what.end() ? it->second : "other" );
     }
 
+    if( !overlapTrimmed.empty() )
+        found += ( found.empty() ? "" : ", " ) + std::to_string( overlapTrimmed.size() ) + " overlapping track(s) trimmed";
+
+    if( overlapRemoved )
+        found += ( found.empty() ? "" : ", " ) + std::to_string( overlapRemoved ) + " track(s) inside another removed";
+
     out.add_notes( ( req.dry_run() ? "would clean: " : "cleaned: " ) + ( found.empty() ? std::string( "nothing" ) : found ) );
+
+    constexpr size_t SHOWN = 30;
+
+    for( size_t i = 0; req.detail() && i < detail.size() && i < SHOWN; ++i )
+        out.add_notes( "  " + detail[i] );
+
+    if( req.detail() && detail.size() > SHOWN )
+        out.add_notes( "  " + std::to_string( detail.size() - SHOWN ) + " more" );
 
     if( req.dry_run() )
     {
@@ -5506,7 +5734,7 @@ KICADD_HANDLER_PCB::handleAddFootprint( const HANDLER_CONTEXT<AddFootprint>& aCt
             },
             wxString::FromUTF8( "Agent: " + label ), out );
 
-    m_pendingNets.clear();
+    settleNewNets();
 
     // Redo puts this exact footprint back; keep a detached copy of it.
     HISTORY_ENTRY entry;
@@ -6225,7 +6453,7 @@ bool KICADD_HANDLER_PCB::applyHistory( const HISTORY_ENTRY& aEntry, bool aUndo, 
             wxString::FromUTF8( std::string( "Agent: " ) + ( aUndo ? "undo " : "redo " ) + aEntry.label ),
             aOut );
 
-    m_pendingNets.clear();
+    settleNewNets();
 
     aOut.set_changed( aOut.changed() + (int) swapping.size() );
 
@@ -7216,6 +7444,7 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
             }
 
             old.push_back( was );
+            out.add_drc_tried( comp->GetReference().ToStdString() );
             trial.push_back( std::move( now ) );
         }
 

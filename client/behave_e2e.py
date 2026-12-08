@@ -304,13 +304,19 @@ def main():
         under_label = (152.4, 152.4, 162.56, 152.4)
         on_nothing = (152.4, 165.1, 162.56, 165.1)
         text = open(sch, encoding="utf-8").read().rstrip()
-        text = text[:-1] + w(*through_pin) + w(*under_label) + w(*on_nothing) + lbl + ")\n"
+        # and a label on nothing (ERC label_dangling: deleted, beta.19 R-13)
+        orphan = (f'\t(label "ORPHAN_LBL" (at 177.8 177.8 0) (effects (font (size 1.27 1.27)) (justify left bottom)) '
+                  f'(uuid "{uuid.uuid4()}"))\n')
+        text = text[:-1] + w(*through_pin) + w(*under_label) + w(*on_nothing) + lbl + orphan + ")\n"
         open(sch, "w", encoding="utf-8").write(text)
         err, t = m.tool("project", {"reload": True})
         nets = netlist(m)
         err, t = m.tool("sch_delete", {"dangling": True})
-        check(not err and "1 wire(s)" in t and netlist(m) == nets, "dangling: one run deleted, nets unchanged (" + t.strip()[:60] + ")")
+        check(not err and "1 wire(s)" in t and "1 label(s) on nothing" in t and netlist(m) == nets,
+              "dangling: one run and the label on nothing deleted, nets unchanged (" + t.strip()[:80] + ")")
         m.tool("sch_save", {})
+        saved = open(sch, encoding="utf-8").read()
+        check("ORPHAN_LBL" not in saved and "TEE_LBL" in saved, "the label on nothing gone, the one on a wire kept")
         left = wires(sch)
         check(through_pin in left, f"the run through {rd}.1 in its middle kept")
         check(under_label in left, "the run with a label on its middle kept")

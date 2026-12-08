@@ -1,7 +1,7 @@
 # KiCadD 使用說明（Beta）
 
 KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent 透過 MCP 一起設計電路圖和 PCB 的服務。
-這份文件是 beta 的固定說明；每一版的改動寫在 release notes，開發紀錄在 [README](../README.md)，接下來要做的事在 [ROADMAP](../ROADMAP.md)。
+這份文件是 beta 的固定說明（[English](GUIDE.en.md)）；每一版的改動寫在 release notes，開發紀錄在 [DEVLOG](DEVLOG.md)，接下來要做的事在 [ROADMAP](../ROADMAP.md)。
 
 ## 1. 安裝
 
@@ -21,7 +21,7 @@ KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent �
 5. `simulate` 和 `reflection` 用的 ngspice 已經包在 app 裡（`Contents/SharedSupport/ngspice`），不必另外安裝。
 6. 只有 Intel Mac 的機器不支援。
 
-**Linux：** 沒有預先編好的版本，請從原始碼編譯，步驟見 README 的「Build」。
+**Linux：** 沒有預先編好的版本，請從原始碼編譯，步驟見 [README](../README.md) 的「Build from source」。
 
 ## 2. 接上 Agent（MCP）
 
@@ -71,7 +71,7 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 
 ## 3. Skill：讓 Agent 知道怎麼用這些工具
 
-61 個工具的搭配方式寫成一份 skill，內容包括先查再改、新板設定、審查、擺件、佈線、找料、出廠流程、undo、批次和常見陷阱。
+62 個工具的搭配方式寫成一份 skill，內容包括先查再改、新板設定、審查、擺件、佈線、找料、出廠流程、undo、批次和常見陷阱。
 
 - **Claude Code：** 把 `share\kicadd\skills\kicadd`（macOS 在 dmg 的 `skills/kicadd`）整個資料夾複製到 `%USERPROFILE%\.claude\skills\`（macOS：`~/.claude/skills/`；所有專案都能用）或專案的 `.claude\skills\`。
 - **Claude Desktop：** 在設定的 Skills 頁面上傳 release 附的 `kicadd-skill.zip`。
@@ -113,14 +113,13 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 
 | 項目 | 狀態 |
 |---|---|
-| 全板自動佈線、差分對 / 等長的自動佈線（meander） | **不做。** `route` 只代替重複的手動佈線。差分對和等長之後會做成**檢查**（ROADMAP 階段二）。你可以照常用 KiCad 自己的差分對和等長工具手動佈線。 |
+| 全板自動佈線、差分對 / 等長的自動佈線（meander） | **不做。** `route` 只代替重複的手動佈線。差分對和等長只做**檢查**（`audit` 的 skew、耦合間距、等長群組）。你可以照常用 KiCad 自己的差分對和等長工具手動佈線。 |
 | 編輯器裡的模擬視窗 | 沒有（精簡 build 不含）；Agent 用 `simulate` 跑 ngspice（`plot=true` 回傳圖）。`simulate` 不含 PCB 寄生；電源的安裝電感在 `pdn`，走線的傳輸線效應在 `reflection` |
 | STEP / GLB / STL 匯出 | 沒有 OpenCASCADE，3D 模型只讀 VRML（`.wrl`） |
-| ODB++ / IPC-2581 / DXF、組裝圖 | 未支援（組裝圖在階段五） |
-| 同一個圖紙檔重複使用（多實例） | 未支援（階段五） |
+| ODB++ / IPC-2581 / DXF | 未支援（組裝圖已有：`export_assembly`） |
+| 同一個圖紙檔重複使用（多實例） | 還沒做（正式版前加入） |
 | Python 外掛、外掛與內容管理器（PCM）、首次啟動精靈、更新檢查 | 已拿掉 |
 | KiCad 官方元件庫 | 沒有附。請用立創編號、自建，或專案自己的庫。範例專案可以試（封裝已內嵌在板子裡）：Windows 在 `share\kicad\demos\`，macOS 在 dmg 的 `demos/`（先拷到可寫的資料夾再開）。 |
-| MCP resources / prompts | 只有 tools（階段五） |
 | macOS Intel 版、Apple 簽章與公證 | 沒有（只有 Apple silicon，未簽章） |
 
 ## 6. 問題回報

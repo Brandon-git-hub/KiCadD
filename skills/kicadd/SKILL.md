@@ -575,7 +575,13 @@ length matching, dense escapes).
    them again in smaller groups. On a dense board run it per
    block (`refs` of one IC and its passives) rather than for everything at once, so the long
    ones don't take the channels the short ones need.
+   A whole net (or several): `route_short {nets: ["+3V3"]}` without `max_length`. Its pairs are
+   the ratsnest's (a minimum spanning tree to the nearest copper of the net: pads, tracks, vias),
+   routed shortest first, each failure with how far it got. Don't plan the pairs yourself and
+   call `route` once per pair: that is the same work, slower, and easy to get in the wrong order.
 3. One connection: `route from="U1.5"` (to the nearest unrouted connection) or `to="C3.1"`.
+   Use `route` where the path matters (waypoints, a layer change at a chosen spot) or where
+   `route_short` failed; a point on a track of the net (`from: [x, y]`) starts on its centreline.
    Steer it with `waypoints: [[x, y], ...]`; change layer with `[x, y, "B.Cu"]` among them, or
    `via: [x, y]`. Pick via spots with `query_area x=.. y=.. radius=2 via_net="NET"`: free
    spots for that net's via (clear of other-net copper on every layer, off pads), nearest
@@ -723,7 +729,11 @@ user asks to cut the assembly cost:
 2. For each, `lcsc_search {like: "C85973", basic_only: true, live: 0}`. It searches with that part's
    value, package and dielectric, a voltage rating at least as high and a tolerance at most as wide
    (its first line says what it took). For an IC or another part without a value it uses the subcategory
-   and package; add `where` for the parameters that matter (`{"vout": "3.3", "iout": ">=300m"}`).
+   and package; for an LDO also Vout, Vin max and Iout, for an op-amp the supply range and
+   rail-to-rail in / out, from the data. A hit marked `[no data: supply_min, ...]` has no value for
+   those in the data: check its datasheet before using it. The channel count is not in the data:
+   check it yourself. Add `where` for anything else that matters (`{"gbw": ">=1M"}`); your own
+   `where` for a key replaces like's condition.
    Nothing found means no basic part of that exact spec. Loosen one condition yourself
    (`dielectric`, `tolerance`, `package`) and say why the loosened part still does the job
    (a C0G filter capacitor going X7R does not).

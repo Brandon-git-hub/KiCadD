@@ -424,9 +424,21 @@ def main():
         line = next((ln for ln in t.splitlines() if "no rating in the data" in ln), "")
         check(not err and r6 in line and c2 in line, f"no rating: {line.strip()[:120]}")
         print("[ratings: an op-amp input past its rail]")
+        # beta.18 report 2: which pin, past which rail, and the current into it (the datasheets'
+        # limit); a finding only over a limit given
+        past = lambda t: next((ln for ln in t.splitlines() if " past /A_VCC" in ln), "")
         err, t = sim({"refs": [u2], "models": OPA, "sources": {"A_VCC": 5, "A_IN": 5.3}, "loads": {"A_OUT": "10k ohm"}})
-        line = next((ln for ln in t.splitlines() if "past its supply rail" in ln), "")
-        check(not err and line.strip().startswith(u2) and "300 mV" in line, f"+IN 5.3 V on a 5 V supply: {line.strip()}")
+        line = past(t)
+        check(not err and re.match(rf"\s*{u2}\.\d+ \(/A_IN\) 300 mV past /A_VCC, .* into it \(its limit not in the data", line) and "[" not in line,
+              f"+IN 5.3 V on a 5 V supply: the pin, the rail, the current, no limit known: {line.strip()}")
+        lim = {u2: dict(OPA[u2], iin_clamp="10m")}
+        err, t = sim({"refs": [u2], "models": lim, "sources": {"A_VCC": 5, "A_IN": 5.3}, "loads": {"A_OUT": "10k ohm"}})
+        line = past(t)
+        check(not err and "/ 10 mA (" in line and "[over" not in line, f"under a 10 mA limit: not flagged: {line.strip()}")
+        err, t = sim({"refs": [u2], "models": lim, "sources": {"A_VCC": 5, "A_IN": 7}, "loads": {"A_OUT": "10k ohm"}},
+                     expect=["A_VCC absorbs"])
+        line = past(t)
+        check(not err and "/ 10 mA (" in line and "[over its rating]" in line, f"+IN 7 V straight from a source: over 10 mA: {line.strip()}")
 
         print("[rail pumping: a clamp diode into a lightly loaded LDO rail]")
         pump = {"refs": [u1, c1, d5, r14], "models": dict(LDO, **{d5: {"kind": "d", "vf": 0.7, "if": "10m"}})}

@@ -175,6 +175,7 @@ def tests(a):
         ("sch_edit", "headless", [], lambda w: py + [c("sch_edit_e2e.py")] + b + k + ["--work", w]),
         ("swap", "headless", [], lambda w: py + [c("swap_e2e.py")] + b + k + ["--work", w]),
         ("cleanup", "headless", [], lambda w: py + [c("cleanup_e2e.py")] + b + d + ["--work", w]),
+        ("pns", "headless", [], lambda w: py + [c("pns_e2e.py")] + b + k + ["--work", w]),
         ("gaps", "headless", [], lambda w: py + [c("gaps_e2e.py")] + b + k + ["--work", w]
          + (["--index", a.index] if os.path.isfile(a.index) else [])),
         ("sch_doc", "headless", [], lambda w: py + [c("sch_doc_e2e.py")] + b + d + ["--work", w]),
@@ -217,7 +218,7 @@ def missing(a, needs):
         "index": (os.path.isfile(a.index), "no parts index at " + a.index),
         "index_gz": (os.path.isfile(a.index_gz), "no packed parts index at " + a.index_gz),
         "lcsc_cache": (os.path.isdir(a.lcsc_cache) and bool(os.listdir(a.lcsc_cache)), "no LCSC cache at " + a.lcsc_cache),
-        "venv": (os.path.isfile(a.venv), "no venv Python at " + a.venv + " (README: Python client)"),
+        "venv": (os.path.isfile(a.venv), "no venv Python at " + a.venv + " (docs/DEVLOG.md: Python client)"),
         "ngspice": (os.path.isfile(a.ngspice), "no ngspice at " + a.ngspice + " (--ngspice, $KICADD_NGSPICE)"),
         "xvfb": (shutil.which("Xvfb") is not None and shutil.which("xdotool") is not None, "Xvfb / xdotool not installed"),
         "chromium": (shutil.which("chromium") is not None, "chromium not installed (the page test drives it with Playwright)"),

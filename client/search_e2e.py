@@ -130,6 +130,25 @@ try:
         check(not err and "few basic parts have these parameters in the data (inductor Isat: none" in t,
               "Isat with basic_only: nothing, and why (no basic inductor has Isat in the data)")
 
+        print("[like: an IC's key parameters]")
+        # beta.18 report 3: like OPA2333 (dual, 1.8-5.5 V, rail to rail in and out) listed OPA189
+        # (4.5 V min, not rail-to-rail in) and OP07 (no supply data) among the first
+        err, t = m.tool("lcsc_search", {"like": "C38732", "live": 0, "limit": 50})
+        first = t.splitlines()[0] if t else ""
+        rows = re.findall(r"^(C\d+) (?:BASIC|preferred|extended) .*$", t, re.M)
+        lines = {r: next(ln for ln in t.splitlines() if ln.startswith(r + " ")) for r in rows}
+        check(not err and "supply min <= 1.8 V" in first and "supply max >= 5.5 V" in first and "rail-to-rail in" in first
+              and "channels: not in the index" in first, "the conditions taken said: " + first[:200])
+        check("C781811" not in rows, "OPA189 (supply min 4.5 V, not rail-to-rail in) left out")
+        marked = [r for r in rows if "[no data:" in lines[r]]
+        check(all(rows.index(r) > rows.index(k) for r in marked for k in rows if k not in marked),
+              f"the parts without the data after the others: {len(rows) - len(marked)} known, {len(marked)} marked")
+        check("C18212281" not in rows or "[no data: " in lines["C18212281"] and "supply_min" in lines["C18212281"],
+              "OP07 (no supply data), if listed, marked: " + lines.get("C18212281", "(not in the first 50)")[:120])
+        err, t = m.tool("lcsc_search", {"like": "C38732", "where": {"supply_max": ">=30"}, "live": 0})
+        check(not err and "supply max >=" not in t.splitlines()[0] and not re.search(r"^C38732 ", t, re.M),
+              "the agent's own where for a key wins: " + t.splitlines()[0][:120])
+
     if not a.no_live:
         print("[live check]")
         err, t = m.tool("lcsc_search", {"value": "10k", "package": "0603", "tolerance": 1, "limit": 2, "live": 1})

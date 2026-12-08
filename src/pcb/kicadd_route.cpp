@@ -674,8 +674,19 @@ RESULT SESSION::Route( const REQUEST& aReq )
 
     router.Move( aReq.to, endItem );
     auto [end, via] = m.head( aReq.from );
+    VECTOR2I to = aReq.to;
 
-    if( end != aReq.to )
+    // To a point on a track's middle, along the track: the router stops where the net's copper
+    // starts (the track's end). That is the track reached: the route ends there, the rest of
+    // the way is on the track already
+    if( end != to && aReq.toItem && aReq.toItem->Type() == PCB_TRACE_T && aReq.endViaTo == UNDEFINED_LAYER
+        && aReq.toItem->HitTest( end, 0 ) )
+    {
+        out.along += (long long) std::llround( VECTOR2D( to - end ).EuclideanNorm() );
+        to = end;
+    }
+
+    if( end != to )
         return fail( end, aReq.to, curLayer,
                      "blocked on the way to " + ( aReq.toItem ? Describe( aReq.toItem ) : mm( aReq.to.x ) + "," + mm( aReq.to.y ) ) );
 
@@ -697,7 +708,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
 
     m.iface.current.clear();
 
-    if( !router.FixRoute( aReq.to, endItem, true, false ) )
+    if( !router.FixRoute( to, endItem, true, false ) )
         return fail( end, aReq.to, curLayer, "the last segment collides" );
 
     router.CommitRouting();
@@ -724,7 +735,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
     // kept. The request's own points (ends, waypoints) are the ones kept.
     {
         constexpr int         TINY = 10000;
-        std::vector<VECTOR2I> keep = { aReq.from, aReq.to };
+        std::vector<VECTOR2I> keep = { aReq.from, aReq.to, to };
 
         for( const STOP& st : stops )
             keep.push_back( st.pos );
@@ -791,6 +802,71 @@ RESULT SESSION::Route( const REQUEST& aReq )
         }
     }
 
+    // The new pieces on the way from the start to the end. Started on a track's middle, the router
+    // also lays the track again in two halves either side of the point (branches off the way):
+    // those are dropped below too, but they are no part of the route's way along the track.
+    std::set<PCB_TRACK*> onPath;
+    {
+        auto at = [&]( const PCB_TRACK* x, const VECTOR2I& p )
+        {
+            return x->Type() == PCB_VIA_T ? x->GetPosition() == p : x->GetStart() == p || x->GetEnd() == p;
+        };
+        auto ends = [&]( const VECTOR2I& aPos, const BOARD_CONNECTED_ITEM* aItem, PCB_TRACK* x )
+        {
+            return at( x, aPos )
+                   || ( aItem && aItem->Type() == PCB_PAD_T
+                        && ( x->Type() == PCB_VIA_T ? aItem->HitTest( x->GetPosition(), 0 )
+                                                    : aItem->HitTest( x->GetStart(), 0 ) || aItem->HitTest( x->GetEnd(), 0 ) ) );
+        };
+
+        // breadth first over the pieces joined end to end (a via joins whatever ends at it)
+        std::map<PCB_TRACK*, PCB_TRACK*> prev;
+        std::vector<PCB_TRACK*>          queue;
+
+        for( PCB_TRACK* x : mine )
+        {
+            if( ends( aReq.from, aReq.fromItem, x ) )
+            {
+                prev[x] = nullptr;
+                queue.push_back( x );
+            }
+        }
+
+        PCB_TRACK* last = nullptr;
+
+        for( size_t q = 0; q < queue.size() && !last; ++q )
+        {
+            PCB_TRACK* x = queue[q];
+
+            if( ends( to, aReq.toItem, x ) )
+            {
+                last = x;
+                break;
+            }
+
+            std::vector<VECTOR2I> pts = x->Type() == PCB_VIA_T ? std::vector<VECTOR2I>{ x->GetPosition() }
+                                                               : std::vector<VECTOR2I>{ x->GetStart(), x->GetEnd() };
+
+            for( PCB_TRACK* y : mine )
+            {
+                if( prev.count( y ) )
+                    continue;
+
+                if( std::any_of( pts.begin(), pts.end(), [&]( const VECTOR2I& p ) { return at( y, p ); } ) )
+                {
+                    prev[y] = x;
+                    queue.push_back( y );
+                }
+            }
+        }
+
+        for( PCB_TRACK* x = last; x; x = prev[x] )
+            onPath.insert( x );
+
+        if( !last )   // no way found through them (not expected): every piece counts, as before
+            onPath.insert( mine.begin(), mine.end() );
+    }
+
     // A route that starts or ends on a track's middle: the router can lay a new segment over the
     // existing one (from its end to the point) and leave the old one too. Copper over copper of
     // the net on the layer adds nothing: out, and said as "along the existing track"
@@ -828,7 +904,9 @@ RESULT SESSION::Route( const REQUEST& aReq )
                            if( !old )
                                return false;
 
-                           out.along += t->GetLength();
+                           if( onPath.count( t ) )
+                               out.along += t->GetLength();
+
                            keepOld.insert( old );
 
                            if( PNS::ITEM* item = router.GetWorld()->FindItemByParent( t ) )
@@ -837,6 +915,60 @@ RESULT SESSION::Route( const REQUEST& aReq )
                            std::erase_if( m.iface.added, [&]( const std::unique_ptr<PCB_TRACK>& a ) { return a.get() == t; } );
                            return true;
                        } );
+
+        // Partly over one (the route starting on a track's middle and running on past its end):
+        // the new segment's end on the old track moved to the old track's end, so the two meet
+        // end to end. Only an end no other new segment is joined to (the route's own end).
+        for( PCB_TRACK* t : mine )
+        {
+            if( t->Type() != PCB_TRACE_T )
+                continue;
+
+            for( PCB_TRACK* o : m.board->Tracks() )
+            {
+                if( o->Type() != PCB_TRACE_T || o == t || o->GetNetCode() != t->GetNetCode()
+                    || o->GetLayer() != t->GetLayer() || t->GetWidth() > o->GetWidth() )
+                    continue;
+
+                const SEG       s( t->GetStart(), t->GetEnd() );
+                const SEG       os( o->GetStart(), o->GetEnd() );
+                const VECTOR2D  d( s.B - s.A );
+                const double    len = d.EuclideanNorm();
+
+                if( len < 1 || s.LineDistance( os.A ) > 1000 || s.LineDistance( os.B ) > 1000 )
+                    continue;
+
+                // the old one's ends along the new one (0 its start, len its end)
+                const double pa = VECTOR2D( os.A - s.A ).Dot( d ) / len;
+                const double pb = VECTOR2D( os.B - s.A ).Dot( d ) / len;
+                const double lo = std::min( pa, pb ), hi = std::max( pa, pb );
+                const VECTOR2I loEnd = pa < pb ? os.A : os.B, hiEnd = pa < pb ? os.B : os.A;
+
+                auto alone = [&]( const VECTOR2I& p )
+                {
+                    return std::none_of( mine.begin(), mine.end(), [&]( PCB_TRACK* x )
+                                         {
+                                             return x != t && ( x->Type() == PCB_VIA_T ? x->GetPosition() == p
+                                                                                       : x->GetStart() == p || x->GetEnd() == p );
+                                         } );
+                };
+
+                // over its start only (the old end inside the new segment)
+                if( lo <= 1000 && hi > 1000 && hi < len - 1000 && alone( s.A ) )
+                {
+                    out.along += (long long) std::llround( hi );
+                    t->SetStart( hiEnd );
+                    keepOld.insert( o );
+                }
+                // over its end only
+                else if( hi >= len - 1000 && lo < len - 1000 && lo > 1000 && alone( s.B ) )
+                {
+                    out.along += (long long) std::llround( len - lo );
+                    t->SetEnd( loEnd );
+                    keepOld.insert( o );
+                }
+            }
+        }
 
         std::erase_if( m.iface.replaced, [&]( PCB_TRACK* o ) { return keepOld.count( o ) > 0; } );
     }

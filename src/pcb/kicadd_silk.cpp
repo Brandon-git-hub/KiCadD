@@ -599,6 +599,16 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
             {
                 BOX2I box( aCentre - VECTOR2I( tw / 2, th / 2 ), VECTOR2I( tw, th ) );
 
+                // max_distance: the gap between the text and the part's body no more than that
+                if( aReq.max_distance() > 0 )
+                {
+                    const double dx = std::max( { 0.0, (double) body.GetLeft() - box.GetRight(), (double) box.GetLeft() - body.GetRight() } );
+                    const double dy = std::max( { 0.0, (double) body.GetTop() - box.GetBottom(), (double) box.GetTop() - body.GetBottom() } );
+
+                    if( std::hypot( dx, dy ) > aReq.max_distance() * 1e6 )
+                        return;
+                }
+
                 if( problemsAt( w, texts, i, box, t.layer, w.padGap, w.gap ).count() > 0 )
                     return;
 
@@ -665,9 +675,23 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
 
         if( !best )
         {
-            if( problemsNow( w, texts, i ).count() > 0 )
+            const PROBLEMS now = problemsNow( w, texts, i );
+
+            if( now.count() > 0 && aReq.hide_stuck() )
+            {
+                // hidden: out of the texts the others are judged against, and not counted
+                plan.hidden.push_back( t.what + " at " + at( t.field->GetPosition() ) + " (" + describeProblems( now ) + ")" );
+                plan.moves.push_back( { fp, t.field, t.field->GetPosition(), t.field->GetTextAngle(),
+                                        t.what + " hidden: no free spot (" + describeProblems( now ) + ")", true } );
+                t.movable = false;
+                t.layer = UNDEFINED_LAYER;
+            }
+            else if( now.count() > 0 )
+            {
                 plan.stuck.push_back( t.what + " at " + at( t.field->GetPosition() ) + ": no free spot near the part ("
-                                      + describeProblems( problemsNow( w, texts, i ) ) + ")" );
+                                      + describeProblems( now ) + ")"
+                                      + ( aReq.max_distance() > 0 ? " within " + mm( aReq.max_distance() ) + " mm" : "" ) );
+            }
 
             continue;
         }

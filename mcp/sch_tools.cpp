@@ -1266,7 +1266,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "name deletes the sheet with everything on it, its file stays on disk), wires (a point "
             "[x, y] on a wire deletes that wire: its segments through bends, up to where it meets a "
             "pin, junction, label or another wire; labels and junctions left on nothing go with it), "
-            "dangling=true (every wire with an end on nothing). sheet: for wires / dangling.", json::object(),
+            "dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling.", json::object(),
             [&aIpc]( const json& a )
             {
                 ks::SchDeleteParts req;
@@ -1418,8 +1418,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     }
                 }
 
-                // a dry run: the new footprints tried in the old ones' places (nothing changed)
-                if( req.dry_run() && r.drc_size() )
+                // a dry run: the new footprints tried in the old ones' places (nothing changed);
+                // said when clean too (silence would not say it ran)
+                if( req.dry_run() && ( r.drc_size() || r.drc_tried_size() ) )
                 {
                     std::string drc = RenderDrc( r.drc(), a.value( "detail", false ) );
 
@@ -1429,7 +1430,13 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     for( size_t i = 0; ( i = drc.find( '\n', i ) ) != std::string::npos; i += 5 )
                         drc.replace( i, 1, "\n    " );
 
-                    t += "\n  after the footprint swaps (tried in place, not applied): " + drc;
+                    std::string refs;
+
+                    for( const std::string& ref : r.drc_tried() )
+                        refs += ( refs.empty() ? "" : " " ) + ref;
+
+                    t += "\n  after the footprint swaps (" + ( refs.empty() ? std::string() : refs + " " )
+                         + "tried in place, not applied): " + drc;
                 }
 
                 t += std::string( req.dry_run() ? "; board has " : "; board now " ) + std::to_string( r.footprints() )
@@ -2232,7 +2239,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "those nets' lengths). Limits by glob in mm: skew {\"*USB*\": 0.15}, uncoupled "
             "{\"*\": 5}, pair_gap (tolerance) {\"*\": 0.02}; length_match {\"*DDR_DQ*\": 0.5} "
             "(each glob a group, a pair as its mean; says what each short net needs), max_length / "
-            "min_length {glob: mm}. Checks only: the human tunes on the desktop. DC IR drop (ir_drop) per "
+            "min_length {glob: mm}. A dead-end branch to a TVS / ESD part (by value, footprint, description; D* that are "
+            "not LEDs) is left out of the lengths and named; stub_parts [ref globs] names those parts instead, "
+            "keep_stubs=true counts them (as KiCad's net inspector). Checks only: the human tunes on the desktop. DC IR drop (ir_drop) per "
             "supply rail (not ground unless in ir_nets): the zone fills, tracks and via barrels as a "
             "resistor network from the source pads to the loads; the drop at the worst load (per A "
             "unless currents gives the rail's A), where the loss is (tracks / planes / vias), the "
@@ -2303,6 +2312,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 globs( "z_nets", boardReq.mutable_z_nets() );
                 globs( "plane_nets", boardReq.mutable_plane_nets() );
                 globs( "two_sided", boardReq.mutable_two_sided() );
+                globs( "stub_parts", boardReq.mutable_stub_parts() );
+                boardReq.set_keep_stubs( a.value( "keep_stubs", false ) );
 
                 if( a.contains( "temp_rise" ) )
                     boardReq.set_temp_rise( a["temp_rise"].get<double>() );
@@ -2602,6 +2613,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Map( "return_via", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Strings( "sections", "only these, e.g. [\"drc\", \"unrouted\", \"impedance\"]" ),
                               params::Map( "skew", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
+                              params::Strings( "stub_parts", "ref globs: protection parts (default: TVS / ESD)" ),
+                              params::Boolean( "keep_stubs", "count branches to protection parts too" ),
                               params::Number( "temp_rise", "C over ambient (10)" ).Unit( "°C" ).Positive().Default( 10 ),
                               params::Strings( "two_sided" ),
                               params::Map( "uncoupled", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),

@@ -2,10 +2,10 @@
      {{UPSTREAM}} is filled from patches/UPSTREAM_BASE; build info and SHA-256 are appended. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；50 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；51 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
 
 ## 使用前須知
-完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)。
+完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)（English: [docs/GUIDE.en.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.en.md)）。
 
 - **存檔格式：** KiCadD 以 KiCad nightly（10.99）為基礎。用 KiCadD 存過的 `.kicad_pcb`、`.kicad_sch` 會寫成新格式，**KiCad 9 / 10 正式版可能打不開**。請用專案副本試用；要知道這次改了什麼，存檔前先用 `board_diff`。
 - **平台：** Windows x64（`kicadd-windows-x64.zip`）與 macOS 15 以上的 Apple silicon（`kicadd-macos-arm64.dmg`，含範例專案與 skill、內附 ngspice；未簽章，第一次開啟前請照 GUIDE 解除隔離）。Linux 可以自行從原始碼編譯，沒有 Intel Mac 版。
@@ -13,7 +13,21 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、多實例重複圖紙、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.18）
+## 這一版（beta.19）
+- **網路類別的線寬套用到後來加的零件：** `set_rules` 指定 `PWR*` → Fat（0.6 mm）之後，再用 `add_footprint` 建立的 PWR 網路之前會用 0.25 mm 佈線（板子最小線寬），現在會用 0.6 mm（netclass 'Fat'）。
+- **`route` 接到走線中段：** 終點在既有走線的中段、而路徑剛好沿著那條線走時，之前會回報 blocked，現在接受。回應裡「沿既有走線的長度」只算真正在路徑上的部分（之前會把旁邊不相干的線段也算進去）。
+- **`cleanup_tracks` 處理部分重疊：** 同網路、同層、共線而部分重疊的走線，較窄（或較短）的那條會修到對方的端點為止；完全被另一條蓋住的會刪掉（`overlaps`，預設開）。`detail=true` 逐條列出清掉了什麼、在哪裡。
+- **`audit` 的差分對長度不算 ESD 支線：** USB 差分線分出去接 TVS／ESD 的死路支線，不再算進長度和 skew，回應會寫「branch(es) to protection left out: D3.1 1.2 mm」。保護元件依 value、封裝、描述判斷（不是 LED 的 D* 也算）；用 `stub_parts` 自己指定，或用 `keep_stubs` 照 KiCad 網路檢視器的算法全部計入。
+- **`silk_tidy`：** `max_distance`（mm）限制文字最多離零件多遠；`hide_stuck=true` 把找不到空位、仍有問題的文字隱藏並列出（預設不隱藏）。undo 會恢復。
+- **`sch_delete {dangling: true}` 也刪孤立 label：** 什麼都沒接的 label（ERC 的 label_dangling）一起刪掉，回應寫「N label(s) on nothing」。
+- **模擬：** op-amp 輸入超過電源軌時，寫出腳位、網路、超過多少、流進鉗位二極體的電流，並和 `models.iin_clamp`（輸入鉗位電流上限）比較，超過時標「over its rating」。
+- **`lcsc_search {like}` 支援 IC：** LDO 比較輸出電壓、最大輸入電壓、輸出電流；op-amp 比較供電範圍和 rail-to-rail。索引裡沒有某項資料的零件不會被濾掉，排在後面並標 `[no data: ...]`。
+- **換封裝：** dry run 換完沒有問題時會明確寫「drc: clean」和試過哪些零件。換成庫裡沒有的封裝時，零件不會再被標成 DNP。
+- **skill：** 整條網路的佈線先用 `route_short {nets}`，`route` 留給需要指定路徑的連線。
+- **文件：** README 改成英文的簡介首頁，開發紀錄移到 `docs/DEVLOG.md`；新增英文版使用說明 `docs/GUIDE.en.md`，中文版 GUIDE 更新過時的項目。
+- **測試：** 新增佈線邊界情境測試（T 形接點、接到走線中段、沿線、窄通道、轉角、換層過孔、鋪銅），每個情境都檢查重疊、DRC、過孔、長度、沒有刪掉既有走線、沒有銳角，以及 undo 能還原。
+
+## beta.18
 - **`route` 從走線中段出發或接到走線中段：** 之前 router 會沿著既有走線再鋪一段完全重疊的線，長度也一起算進去，所以回報成 2.6～5 倍。現在重疊的部分不再畫，回應只算新增的走線長度，並註明有接到既有走線、沿著它走了多少。
 - **出廠檔的 JLCPCB 零件統計：** 改依 LCSC 料號計算，同一料號出現在 BOM 兩行（例如不同顏色、值不一樣的香蕉座）只算一種。費用只計 SMT 零件；通孔的 extended 零件另外列出，只有請 JLCPCB 代焊時才收費。
 - **手焊採購清單：** `export {fab}` 另外輸出 `<板名>-hand-solder.csv`（位號、值、封裝、數量），收錄沒有 LCSC 料號的零件，以及標了 exclude_from_bom 的通孔零件（排針、香蕉座等），DNP 不收。回應會註明這個檔案。

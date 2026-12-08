@@ -29,12 +29,14 @@ struct SILK_MOVE
     VECTOR2I    pos;
     EDA_ANGLE   angle;
     std::string text;   // "R5 reference (88.9, 112.3) -> (88.9, 109.9), above"
+    bool        hide = false;   // hide_stuck: hidden where it is (no free spot)
 };
 
 struct SILK_PLAN
 {
     std::vector<SILK_MOVE>   moves;
     std::vector<std::string> stuck;   // no free place found
+    std::vector<std::string> hidden;  // hide_stuck: hidden instead
     int                      checked = 0;
     int                      problemsBefore = 0;
     int                      problemsAfter = 0;   // as planned

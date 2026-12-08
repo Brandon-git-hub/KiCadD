@@ -922,6 +922,52 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
         return false;
     }
 
+    // where_known: the parameter's condition, or no value for it (sorted after; said per hit)
+    std::vector<std::string> knownNames;
+
+    if( !aReq.where_known().empty() && names.empty() )
+    {
+        aError = "this parts index has no part parameters yet (it predates them): try update=true";
+        return false;
+    }
+
+    for( const auto& [name, condition] : aReq.where_known() )
+    {
+        auto it = names.find( name );
+
+        if( it == names.end() )
+        {
+            aError = "no parameter " + name + "; the index has " + paramList( names );
+            return false;
+        }
+
+        double      lo = 0, hi = 0;
+        std::string op, why;
+
+        if( !parseCondition( condition, it->second.unit, op, lo, hi, why ) )
+        {
+            aError = name + ": \"" + condition + "\" " + why;
+            return false;
+        }
+
+        const std::string n = bindText( name );
+        std::string       sub = "(p.lcsc NOT IN (SELECT lcsc FROM params WHERE name = " + n + ") OR p.lcsc IN (SELECT lcsc FROM params WHERE name = ";
+        sub += bindText( name ) + " AND value ";
+
+        if( op == ".." )
+        {
+            sub += "BETWEEN " + bindNum( lo ) + " AND ";
+            sub += bindNum( hi );
+        }
+        else
+        {
+            sub += op + " " + bindNum( lo );
+        }
+
+        where.push_back( sub + "))" );
+        knownNames.push_back( name );   // one of the index's own names (checked above)
+    }
+
     for( const auto& [name, condition] : aReq.where() )
     {
         auto it = names.find( name );
@@ -1063,8 +1109,21 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
     const int limit = numbers.empty() ? ( aReq.limit() > 0 ? std::min( aReq.limit(), 50 ) : 8 )
                                       : std::min<int>( 50, (int) numbers.size() );
     STMT      s;
+    // where_known: the parts with every one of those values first (the names are the index's own)
+    std::string known;
+
+    if( !knownNames.empty() )
+    {
+        std::string in;
+
+        for( const std::string& n : knownNames )
+            in += ( in.empty() ? "'" : ", '" ) + n + "'";
+
+        known = "(SELECT count(*) FROM params WHERE params.lcsc = p.lcsc AND params.name IN (" + in + ")) DESC, ";
+    }
+
     sql = "SELECT p.lcsc, p.mfr, p.manufacturer, p.package, p.description, p.basic, p.preferred, p.stock, p.price FROM "
-          + from + cond + " ORDER BY p.basic DESC, p.preferred DESC, p.stock DESC LIMIT " + std::to_string( limit );
+          + from + cond + " ORDER BY " + known + "p.basic DESC, p.preferred DESC, p.stock DESC LIMIT " + std::to_string( limit );
 
     if( sqlite3_prepare_v2( db->db, sql.c_str(), -1, &s.st, nullptr ) != SQLITE_OK )
     {
@@ -1093,6 +1152,25 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
     {
         for( kicadd::board::LcscHit& h : *aOut.mutable_hits() )
             h.set_params( partParams( db->db, std::stoll( h.lcsc().substr( 1 ) ), names ) );
+
+        STMT has;
+
+        if( !knownNames.empty()
+            && sqlite3_prepare_v2( db->db, "SELECT 1 FROM params WHERE lcsc = ? AND name = ?", -1, &has.st, nullptr ) == SQLITE_OK )
+        {
+            for( kicadd::board::LcscHit& h : *aOut.mutable_hits() )
+            {
+                for( const std::string& n : knownNames )
+                {
+                    sqlite3_reset( has.st );
+                    sqlite3_bind_int64( has.st, 1, std::stoll( h.lcsc().substr( 1 ) ) );
+                    sqlite3_bind_text( has.st, 2, n.c_str(), -1, SQLITE_TRANSIENT );
+
+                    if( sqlite3_step( has.st ) != SQLITE_ROW )
+                        h.add_unknown( n );
+                }
+            }
+        }
     }
 
     // --- stage 2: today's stock and assembly for the first few

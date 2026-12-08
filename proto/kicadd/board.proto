@@ -230,6 +230,8 @@ message CleanupTracks
   bool            tracks_in_pads   = 6;   // segments wholly inside a pad
   bool            remove_shorts    = 7;   // segments joining two nets
   repeated string nets             = 8;   // only these nets ("" all)
+  bool            overlaps         = 9;   // collinear tracks of one net partly over each other: the narrower trimmed (or removed when inside)
+  bool            detail           = 10;  // each item: id, layer, ends (and the pad it is in)
 }
 
 // Place a new footprint in memory.
@@ -291,6 +293,7 @@ message SyncFromSchematicResponse
   repeated string updated = 11; // update_changed: "R1 LCSC:R0603: <what differs>"
   repeated string not_updated = 12;   // differ but left: "U1 (locked)", "J1 (not in any library)"
   repeated DrcViolation drc = 13;     // local DRC on the swapped footprints (a track now across a smaller part's pads)
+  repeated string drc_tried = 14;    // dry run: the refs whose new footprint was tried in place for drc
 }
 
 // M5c: automatic placement (src/pcb/kicadd_autoplace.h). Moves the chosen parts inside the
@@ -783,6 +786,9 @@ message LcscSearch
   // these parts by number ("C25804"), whatever their stock; the other filters are not used.
   // Hits carry the structured fields below (for the simulator's models)
   repeated string lcsc = 14;
+  // as where, but a part without the parameter in the data matches too: after the ones that have
+  // them all, its LcscHit.unknown naming what it lacks (like's comparison of a part's spec)
+  map<string, string> where_known = 15;
 }
 
 message LcscHit
@@ -812,6 +818,7 @@ message LcscHit
   double tolerance    = 22;  // %, 0 none
   double power        = 23;  // rating, W; 0 none (resistors, Zeners: Pd)
   double current      = 24;  // rating, A; 0 none (inductors, fuses, MOSFETs' Id)
+  repeated string unknown = 25;   // where_known's parameters this part has no value for
 }
 
 message LcscSearchResponse
@@ -1331,6 +1338,10 @@ message BoardAudit
                                           // group; longest minus shortest over it is a warning
   map<string, double> max_length   = 16;  // glob -> mm
   map<string, double> min_length   = 18;  // glob -> mm
+  repeated string     stub_parts   = 39;  // ref globs: dead-end branches to these parts' pads are left out of
+                                          // lengths (default: TVS / ESD parts, by value, footprint, description;
+                                          // diodes D* that are not LEDs)
+  bool                keep_stubs   = 40;  // count those branches too (as KiCad's net inspector)
   int32               length_limit = 17;  // rows (default: header only; 10 with length_nets); per rule with limits
   // DC IR drop per rail (a resistor network of the zone fills, tracks and via barrels). Without
   // limits: an overview, no verdicts. The current per rail comes from currents (else per A).
@@ -1437,6 +1448,8 @@ message SilkTidy
   bool            values  = 3;   // visible values on the silkscreen too
   double          gap     = 4;   // mm between texts and around the part (default 0.1)
   bool            dry_run = 5;   // say what would move, change nothing
+  double          max_distance = 6;   // mm: no spot farther than this from the part's body (0: no limit)
+  bool            hide_stuck   = 7;   // a text with a problem and no free spot: hidden (default: left as is)
 }
 
 message SilkTidyResponse
@@ -1450,6 +1463,7 @@ message SilkTidyResponse
   int32           nearer_before   = 7;   // texts nearer another part's courtyard than their own
   int32           nearer_after    = 8;
   repeated string nearer          = 9;   // "C3 reference: 0.2 mm from C4, 0.6 mm from its own" (after)
+  repeated string hidden          = 10;  // hide_stuck: the texts hidden, and why
 }
 
 // ---------------------------------------------------------------------------

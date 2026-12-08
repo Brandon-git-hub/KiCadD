@@ -314,8 +314,12 @@ private:
             wxString  name;
             VECTOR2I  pos;
             EDA_ANGLE angle;
+            bool      visible = true;   // silk_tidy hide_stuck
 
-            bool operator==( const TEXT_PLACE& o ) const { return name == o.name && pos == o.pos && angle == o.angle; }
+            bool operator==( const TEXT_PLACE& o ) const
+            {
+                return name == o.name && pos == o.pos && angle == o.angle && visible == o.visible;
+            }
         };
 
         bool                    withText = false;
@@ -455,6 +459,8 @@ private:
                             kicadd::board::MoveResponse& aOut );
 
     NETINFO_ITEM* netFor( const wxString& aName, BOARD_COMMIT& aCommit, kicadd::board::MoveResponse& aOut );
+    /// after the commit that netFor's nets went in: their net classes into the DRC engine
+    void settleNewNets();
 
     void record( HISTORY_ENTRY&& aEntry );
 

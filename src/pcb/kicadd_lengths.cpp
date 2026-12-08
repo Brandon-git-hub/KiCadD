@@ -25,6 +25,8 @@
 #include <geometry/seg.h>
 #include <geometry/shape_arc.h>
 
+#include <wx/regex.h>
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -98,6 +100,16 @@ void line( BoardAuditResponse& aOut, const char* aCat, const char* aSeverity, co
     }
 }
 
+std::string join( const std::vector<std::string>& aList )
+{
+    std::string s;
+
+    for( const std::string& e : aList )
+        s += ( s.empty() ? "" : ", " ) + e;
+
+    return s;
+}
+
 struct PIECE
 {
     SEG          seg;
@@ -115,6 +127,8 @@ struct NETLEN
     std::vector<PIECE>     pieces;
     int                    wMin = INT_MAX, wMax = 0;
     std::vector<const BOARD_CONNECTED_ITEM*> ends;   // its pads and vias
+    double                   stubLen = 0;   // nm, branches to protection parts left out of total
+    std::vector<std::string> stubs;         // "D3.1 1.2 mm"
 };
 
 struct SAMPLE
@@ -720,6 +734,155 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
     if( wanted.empty() )
         return;
 
+    // A part on a pair's or net's branch that is not on its way: ESD / TVS protection (a branch off
+    // a USB pair to the TVS made the skew look off; beta.10). stub_parts names them instead.
+    GLOBS stubGlobs;
+
+    for( const std::string& g : aReq.stub_parts() )
+        stubGlobs.add( g, 0 );
+
+    wxRegEx protectionWords( wxS( "TVS|ESD|USBLC|PRTR|SP05|SRV05|TPD[0-9]+E|PESD|IP42|RCLAMP|SMAJ|SMBJ|SMF[0-9]|"
+                                  "transient|suppress" ), wxRE_ICASE | wxRE_ADVANCED );
+    std::map<const FOOTPRINT*, bool> protectionOf;
+
+    auto protection = [&]( const FOOTPRINT* aFp )
+    {
+        if( !aFp )
+            return false;
+
+        auto it = protectionOf.find( aFp );
+
+        if( it != protectionOf.end() )
+            return it->second;
+
+        const std::string ref = str( aFp->GetReference() );
+        bool              yes;
+
+        if( !stubGlobs.empty() )
+        {
+            yes = stubGlobs.match( ref ) != nullptr;
+        }
+        else
+        {
+            const wxString text = aFp->GetValue() + wxS( " " ) + aFp->GetFPID().GetUniStringLibItemName() + wxS( " " )
+                                  + aFp->GetLibDescription() + wxS( " " ) + aFp->GetKeywords();
+            const bool led = text.Upper().Contains( wxS( "LED" ) );
+            yes = protectionWords.Matches( text ) || ( ref.size() > 1 && ref[0] == 'D' && isdigit( (unsigned char) ref[1] ) && !led );
+        }
+
+        protectionOf[aFp] = yes;
+        return yes;
+    };
+
+    // A dead-end branch from the pad: one track leaves it and runs on, one piece after another,
+    // to where it meets the net's other track (a tee, a fork). Its length from its start in the pad
+    // to there; none when it runs into another pad or a via (it is the net's way, not a branch).
+    auto stubFrom = [&]( const NETLEN& aNet, const PAD* aPad ) -> std::optional<double>
+    {
+        constexpr int TOL = 1000;   // 1 um
+        const std::vector<PIECE>& pc = aNet.pieces;
+        auto inPad = [&]( const PIECE& p, const VECTOR2I& pt ) { return aPad->IsOnLayer( p.layer ) && aPad->HitTest( pt, 0 ); };
+        auto same = []( const VECTOR2I& a, const VECTOR2I& b ) { return ( a - b ).EuclideanNorm() <= TOL; };
+
+        int      cur = -1;
+        VECTOR2I a, b;
+
+        for( size_t i = 0; i < pc.size(); i++ )
+        {
+            for( bool startIn : { true, false } )
+            {
+                const VECTOR2I& near = startIn ? pc[i].seg.A : pc[i].seg.B;
+                const VECTOR2I& far = startIn ? pc[i].seg.B : pc[i].seg.A;
+
+                if( inPad( pc[i], near ) && !inPad( pc[i], far ) )
+                {
+                    if( cur >= 0 )
+                        return std::nullopt;   // two tracks leave it: it is on the way
+
+                    cur = (int) i;
+                    a = near;
+                    b = far;
+                }
+            }
+        }
+
+        if( cur < 0 )
+            return std::nullopt;
+
+        // from where it starts in the pad (as the net inspector counts it)
+        std::set<int> seen{ cur };
+        double        len = 0;
+
+        auto otherEnd = [&]( const VECTOR2I& at ) -> bool
+        {
+            for( const BOARD_CONNECTED_ITEM* e : aNet.ends )
+            {
+                if( e == aPad || !e->IsOnLayer( pc[cur].layer ) )
+                    continue;
+
+                if( e->Type() == PCB_VIA_T ? same( e->GetPosition(), at ) : static_cast<const PAD*>( e )->HitTest( at, 0 ) )
+                    return true;
+            }
+
+            return false;
+        };
+
+        for( size_t guard = 0; guard < pc.size() + 1; guard++ )
+        {
+            const SEG run( a, b );
+
+            // the net's track meeting this one part way: the branch ends there
+            double nearest = HUGE_VAL;
+
+            for( size_t j = 0; j < pc.size(); j++ )
+            {
+                if( seen.count( (int) j ) || pc[j].layer != pc[cur].layer )
+                    continue;
+
+                for( const VECTOR2I& e : { pc[j].seg.A, pc[j].seg.B } )
+                {
+                    if( !same( e, a ) && !same( e, b ) && run.Distance( e ) <= TOL )
+                        nearest = std::min( nearest, (double) ( e - a ).EuclideanNorm() );
+                }
+            }
+
+            if( nearest < HUGE_VAL )
+                return len + nearest;
+
+            if( otherEnd( b ) )
+                return std::nullopt;
+
+            std::vector<int> next;
+            bool             tee = false;
+
+            for( size_t j = 0; j < pc.size(); j++ )
+            {
+                if( seen.count( (int) j ) || pc[j].layer != pc[cur].layer )
+                    continue;
+
+                if( same( pc[j].seg.A, b ) || same( pc[j].seg.B, b ) )
+                    next.push_back( (int) j );
+                else if( pc[j].seg.Distance( b ) <= TOL )
+                    tee = true;
+            }
+
+            len += (double) ( b - a ).EuclideanNorm();
+
+            if( tee || next.size() >= 2 )
+                return len;
+
+            if( next.empty() )
+                return std::nullopt;   // a loose end: nothing to leave out
+
+            cur = next[0];
+            seen.insert( cur );
+            a = b;
+            b = same( pc[cur].seg.A, a ) ? pc[cur].seg.B : pc[cur].seg.A;
+        }
+
+        return std::nullopt;
+    };
+
     // ---- lengths, as the net inspector measures them
     LENGTH_DELAY_CALCULATION*                                   calc = aBoard.GetLengthCalculation();
     std::map<int, std::vector<LENGTH_DELAY_CALCULATION_ITEM>>   items;
@@ -796,6 +959,26 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
         n.via = s.ViaLength;
         n.die = s.PadToDieLength;
         n.total = (double) s.TotalLength();
+
+        if( !aReq.keep_stubs() )
+        {
+            for( const BOARD_CONNECTED_ITEM* e : n.ends )
+            {
+                if( e->Type() != PCB_PAD_T || !protection( static_cast<const PAD*>( e )->GetParentFootprint() ) )
+                    continue;
+
+                const PAD* pad = static_cast<const PAD*>( e );
+
+                if( std::optional<double> len = stubFrom( n, pad ) )
+                {
+                    n.stubLen += *len;
+                    n.track -= *len;
+                    n.total -= *len;
+                    n.stubs.push_back( str( pad->GetParentFootprint()->GetReference() ) + "." + str( pad->GetNumber() ) + " "
+                                       + nm2mm( *len ) + " mm" );
+                }
+            }
+        }
     }
 
     auto routed = [&]( int aCode ) { return !nets[aCode].pieces.empty(); };
@@ -946,6 +1129,12 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
     {
         std::string t = pr.name + ": " + nm2mm( pr.p->total ) + " / " + nm2mm( pr.n->total ) + " mm, skew "
                         + nm2mm( pr.skew ) + " mm; ";
+
+        for( const NETLEN* m : { pr.p, pr.n } )
+        {
+            if( !m->stubs.empty() )
+                t += m->name + " branch(es) to protection left out: " + join( m->stubs ) + "; ";
+        }
 
         if( !pr.beside() )
         {
@@ -1209,6 +1398,9 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
         if( n.vias || n.die > 0 )
             t += " (track " + nm2mm( n.track ) + ", " + std::to_string( n.vias ) + " via(s) " + nm2mm( n.via ) + " mm"
                  + ( n.die > 0 ? ", pad-to-die " + nm2mm( n.die ) : "" ) + ")";
+
+        if( !n.stubs.empty() )
+            t += " (branch(es) to protection left out: " + join( n.stubs ) + ")";
 
         return t + "; " + layers( n ) + unrouted( n );
     };

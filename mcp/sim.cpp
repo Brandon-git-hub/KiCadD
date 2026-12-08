@@ -698,7 +698,7 @@ const std::vector<MODEL_DEF>& modelDefs()
             { "output current limit", "25 Ω output resistance only", "" },
             { "phase reversal", "", "" },
             { "second pole", "one pole: no phase margin, no ringing from it", "gbw" },
-            { "CMRR / PSRR, noise", "", "" } }, { "gbw", "slew", "vos", "ib", "iq", "iout", "rr_out", "input_clamp" } },
+            { "CMRR / PSRR, noise", "", "" } }, { "gbw", "slew", "vos", "ib", "iq", "iout", "rr_out", "input_clamp", "iin_clamp" } },
     };
 
     return defs;
@@ -1723,19 +1723,29 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             add( "B" + c + "_cl " + k + "1 0 I=max(V(" + k + "1)-" + hi + "-0.02,0)+min(V(" + k + "1)-" + lo + "+0.02,0)" );
             add( "B" + c + "_o " + k + "o 0 V=max(" + lo + ",min(" + hi + ",V(" + k + "1)))" );
             add( "R" + c + "_o " + k + "o " + no + " 25" );
-            aN.checks.push_back( { s.ref(), "OPAMP", { { "o", "v(" + k + "o)" }, { "vp", vx( nvp, "0" ) }, { "vn", vx( nvn, "0" ) },
-                                                      { "io", no == "0" ? "v(" + k + "o)/25" : "v(" + k + "o)/25-v(" + no + ")/25" },
-                                                      { "ip", vx( np, "0" ) }, { "in", vx( nn, "0" ) } },
-                                   { { "iout", hasParam( aP, "iout" ) ? param( aP, "iout" ) : 0.0 } }, { { "o", no } } } );
+            std::map<std::string, std::string> vecs = { { "o", "v(" + k + "o)" }, { "vp", vx( nvp, "0" ) }, { "vn", vx( nvn, "0" ) },
+                                                        { "io", no == "0" ? "v(" + k + "o)/25" : "v(" + k + "o)/25-v(" + no + ")/25" },
+                                                        { "ip", vx( np, "0" ) }, { "in", vx( nn, "0" ) } };
 
+            // the clamp diodes behind a 0 V source each input: the current into the pin (the
+            // datasheets' limit for an input past a rail is a current: "10 mA")
             if( clamp )
             {
                 for( const auto& [tag, n] : { std::pair<const char*, std::string>{ "p", np }, { "n", nn } } )
                 {
-                    add( "D" + c + "_" + tag + "h " + n + " " + nvp + " kd_dc_" + id );
-                    add( "D" + c + "_" + tag + "l " + nvn + " " + n + " kd_dc_" + id );
+                    const std::string at = k + tag + "c";
+                    add( "V" + c + "_" + tag + "c " + n + " " + at + " 0" );
+                    add( "D" + c + "_" + tag + "h " + at + " " + nvp + " kd_dc_" + id );
+                    add( "D" + c + "_" + tag + "l " + nvn + " " + at + " kd_dc_" + id );
+                    vecs[std::string( "ic" ) + tag] = "i(v" + c + "_" + tag + "c)";
                 }
             }
+
+            aN.checks.push_back( { s.ref(), "OPAMP", vecs, { { "iout", hasParam( aP, "iout" ) ? param( aP, "iout" ) : 0.0 } },
+                                   { { "o", no },
+                                     { "pin_p", ch.p->number() }, { "net_p", ch.p->net() },
+                                     { "pin_n", ch.n->number() }, { "net_n", ch.n->net() },
+                                     { "net_vp", vp->net() }, { "net_vn", vn->net() } } } );
 
             if( ib != 0 )
             {
@@ -2281,7 +2291,7 @@ std::string SimulateDescription()
            "MLCC DC bias comes from an op run first (for tran its average over the window): right for linear "
            "circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, "
            "l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, "
-           "vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part "
+           "vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp, iin_clamp (an op-amp input's current limit past a rail, A) ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part "
            "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
            "header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative "
            "to the project, or the \".subckt ... .ends\" text itself) + pins (the subckt's pin order as pin numbers or names)}} "
@@ -2296,8 +2306,9 @@ std::string SimulateDescription()
            "numbers and the fixed limit. It flags a result that may be the model's, not the design. Rail pumping is the "
            "circuit's: a regulator's output over its setpoint with its pass element off and its input there, with what drives "
            "current into the rail (an LDO does not sink). Ratings: after op / tran / dc, each part's stress against its rating "
-           "(resistor power, capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout; op-amp inputs past "
-           "a rail): from the data, models {ref: {power, voltage, if, vr, pd, vds, id, vin_max}} override; power and current "
+           "(resistor power, capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout; an op-amp input past "
+           "a rail: its pin, net, the rail and the current into it, against iin_clamp when given, else no verdict): from the data, "
+           "models {ref: {power, voltage, if, vr, pd, vds, id, vin_max, iin_clamp}} override; power and current "
            "steady (tran: the window's average), voltage the peak. derating {glob: %} lists the parts over their limit; "
            "without it the highest 5 and any over 100%. A part with no rating in the data is said, not passed." + unmodelledHelp();
 }
@@ -2314,7 +2325,7 @@ std::vector<params::PARAM> SimulateParams()
         { "vgs_th", "V" }, { "rds_on", "Ω" }, { "ciss", "F" }, { "coss", "F" }, { "crss", "F" }, { "vout", "V" }, { "vref", "V" },
         { "dropout", "V" }, { "iq", "A" }, { "iout", "A" }, { "psrr", "dB" }, { "psrr_f", "Hz" }, { "psrr_hf", "dB" }, { "loop_bw", "Hz" },
         { "rout", "Ω" }, { "ilim", "A" }, { "soft_start", "s" }, { "uvlo", "V" }, { "gbw", "Hz" }, { "slew", "V/µs" }, { "vos", "V" },
-        { "ib", "A" }, { "rr_out", "1 / 0" }, { "input_clamp", "1 / 0" }, { "power", "W" }, { "voltage", "V" }, { "vr", "V" },
+        { "ib", "A" }, { "rr_out", "1 / 0" }, { "input_clamp", "1 / 0" }, { "iin_clamp", "A" }, { "power", "W" }, { "voltage", "V" }, { "vr", "V" },
         { "pd", "W" }, { "vds", "V" }, { "id", "A" }, { "vin_max", "V" }
     };
     std::vector<PARAM> keys = { Boolean( "exclude", "leave the part out" ),
@@ -4043,7 +4054,12 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
         std::vector<RATE>             rates;
         std::vector<std::string>      noData, unread;
-        std::map<std::string, double> opPast;   // op-amp: its inputs' worst past a rail
+        struct PAST
+        {
+            double      v = -1e300, i = -1;   // the worst past a rail; the current into that pin (-1 unknown)
+            std::string pin, net, rail;
+        };
+        std::map<std::string, PAST>   opPast;   // op-amp: its inputs' worst past a rail
         std::set<std::string>         rated;
 
         auto partOf = [&]( const std::string& aRef ) -> const PART*
@@ -4158,13 +4174,31 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             }
             else if( c.kind == "OPAMP" )
             {
-                const auto *vp = vecOf( ci, "vp" ), *vn = vecOf( ci, "vn" ), *ip = vecOf( ci, "ip" ), *in = vecOf( ci, "in" );
-                const double past = peak( [&]( size_t k )
-                                          {
-                                              const double a = val( ip, k ), b = val( in, k ), hi = val( vp, k ), lo = val( vn, k );
-                                              return std::max( { a - hi, b - hi, lo - a, lo - b } );
-                                          } );
-                opPast[c.ref] = std::max( opPast.count( c.ref ) ? opPast[c.ref] : -1e300, past );
+                const auto *vp = vecOf( ci, "vp" ), *vn = vecOf( ci, "vn" );
+                auto nodeOf = [&]( const char* aKey )
+                {
+                    auto it = c.node.find( aKey );
+                    return it == c.node.end() ? std::string() : it->second;
+                };
+
+                for( const char* tag : { "p", "n" } )
+                {
+                    const auto*  x = vecOf( ci, tag[0] == 'p' ? "ip" : "in" );
+                    const auto*  ic = vecOf( ci, tag[0] == 'p' ? "icp" : "icn" );
+                    const double over = peak( [&]( size_t k ) { return val( x, k ) - val( vp, k ); } );
+                    const double under = peak( [&]( size_t k ) { return val( vn, k ) - val( x, k ); } );
+                    PAST&        w = opPast[c.ref];
+
+                    if( std::max( over, under ) <= w.v )
+                        continue;
+
+                    w.v = std::max( over, under );
+                    w.pin = nodeOf( ( std::string( "pin_" ) + tag ).c_str() );
+                    w.net = nodeOf( ( std::string( "net_" ) + tag ).c_str() );
+                    w.rail = nodeOf( over >= under ? "net_vp" : "net_vn" );
+                    w.i = ic ? peak( [&]( size_t k ) { return std::fabs( val( ic, k ) ); } ) : -1;
+                }
+
                 any = true;
             }
             else
@@ -4203,6 +4237,8 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         };
 
         std::sort( rates.begin(), rates.end(), []( const RATE& l, const RATE& r ) { return l.at / l.rated > r.at / r.rated; } );
+        // a percentage as people write it: 3 figures, no exponent ("<0.1", "1160")
+        auto pctOf = [&]( double aPct ) { return aPct < 0.1 ? std::string( "<0.1" ) : aPct >= 1000 ? std::to_string( (long long) std::llround( aPct ) ) : fmt( aPct, 3 ); };
         std::string rt;
         size_t      shown = 0, within = 0;
         double      nextPct = -1;
@@ -4223,17 +4259,34 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             }
 
             rt += "\n  " + r.ref + ( r.what.empty() ? "" : " " + r.what ) + " " + FormatSI( r.at, r.unit ) + " / " + FormatSI( r.rated, r.unit ) + " ("
-                  + fmt( pct, 3 ) + "%)" + ( pct > 100 ? " [over its rating]" : over ? " [over " + fmt( lim, 3 ) + "%]" : "" );
+                  + pctOf( pct ) + "%)" + ( pct > 100 ? " [over its rating]" : over ? " [over " + fmt( lim, 3 ) + "%]" : "" );
             shown++;
         }
 
         if( within )
-            rt += "\n  " + std::to_string( within ) + ( derate.empty() ? " more" : " within their limits" ) + ", the highest " + fmt( nextPct, 3 ) + "%";
+            rt += "\n  " + std::to_string( within ) + ( derate.empty() ? " more" : " within their limits" ) + ", the highest " + pctOf( nextPct ) + "%";
 
-        for( const auto& [ref, past] : opPast )
+        // an input past a rail: a fact; over its clamp current limit (iin_clamp, when known) a finding
+        for( const auto& [ref, w] : opPast )
         {
-            if( past > 0.05 )
-                rt += "\n  " + ref + " an input " + mv( past ) + " past its supply rail [past its rail]";
+            if( w.v <= 0.05 )
+                continue;
+
+            const PART*  p = partOf( ref );
+            const double lim = p && hasParam( *p, "iin_clamp" ) ? param( *p, "iin_clamp" ) : 0;
+            std::string  l = "\n  " + ref + ( w.pin.empty() ? std::string( " an input" ) : "." + w.pin )
+                             + ( w.net.empty() ? std::string() : " (" + w.net + ")" ) + " " + mv( w.v ) + " past "
+                             + ( w.rail.empty() ? std::string( "its supply rail" ) : w.rail );
+
+            if( w.i < 0 )
+                l += " (its inputs not clamped in the model: no current) [past its rail]";
+            else if( lim > 0 )
+                l += ", " + FormatSI( w.i, "A" ) + " into it / " + FormatSI( lim, "A" ) + " (" + pctOf( w.i / lim * 100 ) + "%)"
+                     + ( w.i > lim ? " [over its rating]" : "" );
+            else
+                l += ", " + FormatSI( w.i, "A" ) + " into it (its limit not in the data: models.iin_clamp, often 10 mA)";
+
+            rt += l;
         }
 
         if( !noData.empty() )

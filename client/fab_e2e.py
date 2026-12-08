@@ -318,6 +318,22 @@ try:
     plan = t
     check(not err and t.startswith("would move ") and re.search(r"P104 reference \(229\.87, 39\.2\) -> \(229\.87, [\d.]+\), below", t)
           and re.search(r"texts with a problem (\d+) -> 0", t), "dry run: the mounting holes' references off the board go below them")
+    # beta.19 R-11: max_distance, hide_stuck
+    err, t = m.tool("silk_tidy", {"refs": ["P104"], "max_distance": 0.05, "dry_run": True})
+    print("       max_distance:", " | ".join(t.splitlines())[:300])
+    check(not err and "P104 reference" in t and ("within 0.05 mm" in t or "inside the part" in t),
+          "max_distance 0.05: no spot farther, said (left as is) or inside the part")
+    if "within 0.05 mm" in t:
+        err, t = m.tool("silk_tidy", {"refs": ["P104"], "max_distance": 0.05, "hide_stuck": True, "dry_run": True})
+        print("       hide_stuck:", " | ".join(t.splitlines())[:300])
+        check(not err and "would hide 1" in t and "P104 reference at" in t and "left as is" not in t
+              and re.search(r"texts with a problem 1 -> 0", t) is not None, "hide_stuck: hidden instead, listed, the problem gone")
+        err, t = m.tool("silk_tidy", {"refs": ["P104"], "max_distance": 0.05, "hide_stuck": True})
+        check(not err and "hidden 1" in t, "hide_stuck applied")
+        err, t = m.tool("audit")
+        check("P104 reference at" not in t, "audit: the hidden reference no longer past the edge")
+        err, t = m.tool("undo")
+        check(not err and t.startswith("undid: silk tidy") and "hidden" in t, "undo: " + t.splitlines()[0])
     err, t = m.tool("silk_tidy", {"refs": ["P104", "ZZ9"], "dry_run": True})
     check(t.startswith("would move 1 text(s) of 1 checked") and "ZZ9: no part" in t, "refs: only those; an unknown one said")
     err, t = m.tool("silk_tidy")

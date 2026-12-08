@@ -2484,10 +2484,26 @@ index eda0f8cb..23621833 100644
      //-- Preferences menu ----------------------------------------------------
      //
 diff --git a/pcbnew/netlist_reader/board_netlist_updater.cpp b/pcbnew/netlist_reader/board_netlist_updater.cpp
-index 905d2c10..5db4cf00 100644
+index 905d2c10..3ed3691c 100644
 --- a/pcbnew/netlist_reader/board_netlist_updater.cpp
 +++ b/pcbnew/netlist_reader/board_netlist_updater.cpp
-@@ -416,6 +416,7 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
+@@ -380,6 +380,7 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
+                     aNewComponent->GetReference() );
+         m_reporter->Report( msg, RPT_SEVERITY_ERROR );
+         ++m_errorCount;
++        m_swapFailed.insert( aFootprint );
+         return nullptr;
+     }
+ 
+@@ -392,6 +393,7 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
+                     EscapeHTML( aNewComponent->GetFPID().Format().wx_str() ) );
+         m_reporter->Report( msg, RPT_SEVERITY_ERROR );
+         ++m_errorCount;
++        m_swapFailed.insert( aFootprint );
+         return nullptr;
+     }
+ 
+@@ -416,6 +418,7 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
                          EscapeHTML( aNewComponent->GetFPID().Format().wx_str() ) );
              m_reporter->Report( msg, RPT_SEVERITY_ACTION );
              ++m_newFootprintsCount;
@@ -2495,7 +2511,7 @@ index 905d2c10..5db4cf00 100644
              delete newFootprint;
              return nullptr;
          }
-@@ -438,8 +439,21 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
+@@ -438,8 +441,21 @@ FOOTPRINT* BOARD_NETLIST_UPDATER::replaceFootprint( NETLIST& aNetlist, FOOTPRINT
               // Expand the footprint pad layers
               newFootprint->FixUpPadsForBoard( m_board );
  
@@ -2519,18 +2535,18 @@ index 905d2c10..5db4cf00 100644
  
               msg.Printf( _( "Changed %s footprint from '%s' to '%s'."),
                           aFootprint->GetReference(),
-@@ -1532,7 +1546,8 @@ void BOARD_NETLIST_UPDATER::applyComponentVariants( COMPONENT* aComponent,
+@@ -1532,7 +1548,8 @@ void BOARD_NETLIST_UPDATER::applyComponentVariants( COMPONENT* aComponent,
                      }
                  };
  
 -        bool isBaseFootprint = fpidsEquivalent( footprint->GetFPID(), aBaseFpid );
 +        bool isBaseFootprint = fpidsEquivalent( footprint->GetFPID(), aBaseFpid )
-+                               || m_dryRunSwapped.count( footprint );
++                               || m_dryRunSwapped.count( footprint ) || m_swapFailed.count( footprint );
  
          // The footprint's own DNP flag before this pass forces the default-variant hiding below.
          // The per-variant target for a footprint that IS the active choice must fall back to this
 diff --git a/pcbnew/netlist_reader/board_netlist_updater.h b/pcbnew/netlist_reader/board_netlist_updater.h
-index dbbe69dd..85d79365 100644
+index dbbe69dd..c1dda4d3 100644
 --- a/pcbnew/netlist_reader/board_netlist_updater.h
 +++ b/pcbnew/netlist_reader/board_netlist_updater.h
 @@ -112,6 +112,10 @@ public:
@@ -2544,7 +2560,7 @@ index dbbe69dd..85d79365 100644
      void SetDeleteUnusedFootprints( bool aEnabled ) { m_deleteUnusedFootprints = aEnabled; }
  
      void SetLookupByTimestamp( bool aEnabled ) { m_lookupByTimestamp = aEnabled; }
-@@ -210,6 +214,11 @@ private:
+@@ -210,6 +214,14 @@ private:
      bool m_applyDesignBlockLayouts = false;
      bool m_lookupByTimestamp = false;
      bool m_overrideLocks = false;
@@ -2553,6 +2569,9 @@ index dbbe69dd..85d79365 100644
 +    // KiCadD: in a dry run, the footprints a swap would replace (still the old ones, with the
 +    // old FPID: the variant pass treats them as the base footprint, not as an extra one)
 +    std::set<FOOTPRINT*> m_dryRunSwapped;
++    // KiCadD: footprints a swap could not replace (no footprint assigned, not in the libraries):
++    // still the old ones, the base footprint too (not made 'Do not place' as an extra one)
++    std::set<FOOTPRINT*> m_swapFailed;
      bool m_updateFields = false;
      bool m_removeExtraFields = false;
  

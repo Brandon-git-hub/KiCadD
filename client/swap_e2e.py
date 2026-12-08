@@ -126,6 +126,33 @@ def main():
         r = re.search(r'\(property "Reference" "R1"(.*?)\n\t\t\)', r1, re.S)
         check(r and '(layer "F.SilkS")' not in r.group(1), "R1's reference still off the silkscreen")
 
+        print("[swap back: a clean dry run says so]")
+        # beta.18 report 4: a dry run without violations said nothing about the drc
+        m.tool("sch_set_fields", {"parts": {"R1": {"Footprint": names["1206"]}}})
+        err, t = m.tool("sync_pcb", {"update_footprints": True, "dry_run": True})
+        line = next((ln.strip() for ln in t.splitlines() if "after the footprint swaps" in ln), "")
+        check(not err and "R1 tried in place, not applied): drc: clean" in line,
+              "dry run, back to the 1206: drc clean, said: " + (line or "(not said)"))
+
+        print("[swap to a footprint not in the libraries]")
+        # beta.18 report 5b: the failed swap left R1 an 'extra' footprint, made 'Do not place'
+        # (said in the dry run, done in a real one)
+        m.tool("sch_set_fields", {"parts": {"R1": {"Footprint": "Nolib:R_none"}}})
+        err, t = m.tool("sync_pcb", {"update_footprints": True, "dry_run": True})
+        check("not found" in t and "Do not place" not in t,
+              "dry run: not found, no 'Do not place': " + " | ".join(ln.strip() for ln in t.splitlines()[:6])[:240])
+        err, t = m.tool("sync_pcb", {"update_footprints": True})
+        check("not found" in t and "Do not place" not in t,
+              "real run: not found, no 'Do not place': " + " | ".join(ln.strip() for ln in t.splitlines()[:6])[:240])
+        m.tool("save_board", {})
+        board = open(pcb, encoding="utf-8").read()
+        i = board.find('"Reference" "R1"')
+        r1 = board[board.rfind("(footprint ", 0, i):board.find("\n\t(footprint ", i)] if i >= 0 else ""
+        attr = re.search(r"\(attr [^)]*\)", r1)
+        check(r1 and "R_0805" in r1[:300] and (not attr or "dnp" not in attr.group(0)),
+              "the board: R1 still the 0805, not 'Do not place': " + (attr.group(0) if attr else "(no attr)"))
+        m.tool("sch_set_fields", {"parts": {"R1": {"Footprint": names["0805"]}}})
+
         print("[disk: the board edited outside]")
         with open(pcb, "a", encoding="utf-8") as f:
             f.write("\n")
