@@ -105,8 +105,6 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=kicad/api/proto
 protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto kicadd/board.proto
 ```
 
-Next steps: [ROADMAP.md](ROADMAP.md).
-
 ## Data and license
 
 - **Part data.** Footprints, symbols and 3D models come from the JLCEDA / EasyEDA component

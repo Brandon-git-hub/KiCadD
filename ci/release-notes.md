@@ -419,7 +419,7 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **`audit impedance` 的 breakout 從銅邊量：** 各網路自己的 pad 周圍 0.5 mm 不計時，改從 pad 的實際銅形往外量（以前從中心畫圓，長條 pad 窄邊外會多排除）。cm5 的 HDMI DDC 計入的長度因此多約 0.2–1.4 mm。
 
 ## beta.4
-ROADMAP 階段二（版圖感知檢查）的第二到第五項，階段二至此完成（規劃見 [ROADMAP](https://github.com/Brandon-git-hub/KiCadD/blob/main/ROADMAP.md)）。四項都併入 `audit`，工具數不變（59 個）；和 beta.3 一樣，不給門檻時每項只回一行總覽、不下判定，門檻由 Agent 依網路萬用字元指定。
+ROADMAP 階段二（版圖感知檢查）的第二到第五項，階段二至此完成。四項都併入 `audit`，工具數不變（59 個）；和 beta.3 一樣，不給門檻時每項只回一行總覽、不下判定，門檻由 Agent 依網路萬用字元指定。
 
 **新功能：`audit` 的四項檢查**
 - **`diff_pair` / `length`：差分對與等長（只檢查，不繞線）。** 長度用 KiCad 自己的長度計算（和網路檢視器相同：走線、過孔跨距、pad-to-die）。差分對每 0.1 mm 量一次到對方的間距，依層取目標，報 skew、未耦合長度、間距範圍與過孔數。門檻：`skew`（指出短的那條要補多少）、`uncoupled`、`pair_gap`、`length_match`（每個 glob 一組，列出每條要補的長度）、`max_length` / `min_length`。
@@ -433,7 +433,7 @@ ROADMAP 階段二（版圖感知檢查）的第二到第五項，階段二至此
 - **影響：** 依舊版算出線寬的板子，如果有兩層訊號層相鄰，請重跑 `impedance` 或 `set_rules impedance`。
 
 ## beta.3
-ROADMAP 階段二（版圖感知檢查）第一項（規劃見 [ROADMAP](https://github.com/Brandon-git-hub/KiCadD/blob/main/ROADMAP.md)）。
+ROADMAP 階段二（版圖感知檢查）第一項。
 
 **新功能：`audit` 的參考平面檢查（工具數不變，59 個）**
 - **`plane`：跨分割、平面缺口。** 沿每條訊號線找上下相鄰銅層的鋪銅網路，量出走線從一個平面網路跨到另一個（分割）、經過灌銅的缺口，或超出平面邊緣的長度。
@@ -447,7 +447,7 @@ ROADMAP 階段二（版圖感知檢查）第一項（規劃見 [ROADMAP](https:/
 - **電路圖 PDF：** 說明點零件的欄位選單需要 Adobe Acrobat / Reader。
 
 ## beta.2
-ROADMAP 階段一（交付閉環）的三項（規劃見 [ROADMAP](https://github.com/Brandon-git-hub/KiCadD/blob/main/ROADMAP.md)）。
+ROADMAP 階段一（交付閉環）的三項。
 
 **新功能（工具共 59 個）**
 - **`impedance`：控制阻抗線寬。** 依板子的疊層算出每個銅層的單端線寬（`z=50`）、差分線寬或間距（`z_diff=90`，指定 `gap` 或 `width`），也可以反算某個線寬的阻抗。外層當成微帶線（參考往內的下一層銅，含防焊層），內層當成帶狀線（參考上下兩層）；用的是 KiCad 自己的傳輸線計算（和 pcb_calculator 相同）。參考層還沒鋪銅時會提醒。先用 `board_setup stackup="JLC04161H-7628"` 套 JLCPCB 的阻抗疊層，例如 50 Ω 在 F.Cu 是 0.376 mm、內層 0.297 mm；下單前請用 JLCPCB 的阻抗計算器核對。
