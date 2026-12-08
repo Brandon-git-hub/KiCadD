@@ -159,6 +159,9 @@ private:
     HANDLER_RESULT<kicadd::board::MoveResponse>
     handleDeleteTracks( const HANDLER_CONTEXT<kicadd::board::DeleteTracks>& aCtx );
 
+    HANDLER_RESULT<kicadd::board::MoveResponse>
+    handleCleanupTracks( const HANDLER_CONTEXT<kicadd::board::CleanupTracks>& aCtx );
+
     HANDLER_RESULT<kicadd::board::RouteResponse>
     handleRoute( const HANDLER_CONTEXT<kicadd::board::RouteTrack>& aCtx );
 

@@ -7,6 +7,7 @@
 #include "tools.h"
 #include "drc.h"
 #include "ipc_client.h"
+#include "sim.h"
 
 #include <algorithm>
 #include <fstream>
@@ -143,6 +144,8 @@ std::string renderItem( const kb::CompactItem& aItem, int64_t aRadius = 0 )
 
     if( !aItem.layer().empty() )
         s += " " + aItem.layer();
+    else if( aItem.kind() == kb::IK_PAD )
+        s += " THT";   // (a pad on every copper layer: through-hole, reachable from both sides)
 
     if( aItem.kind() == kb::IK_TRACK || aItem.kind() == kb::IK_ARC )
         s += " " + pt( aItem.pos() ) + ">" + pt( aItem.end() ) + " w" + mm( aItem.width() );
@@ -518,6 +521,92 @@ std::string boardFileName( IPC_CLIENT& aIpc, std::string& aErr )
         file = file.substr( slash + 1 );
 
     return file;
+}
+
+
+/// board_diff {git: rev}: the board's file as it is in that revision of its git repository,
+/// written to a temporary file (aFile) for the file comparison; aShown names it ("HEAD~1:pcb/x.kicad_pcb").
+/// git runs without a shell, from the PATH (Windows: git.exe). "" or why not
+std::string boardFromGit( IPC_CLIENT& aIpc, const std::string& aRev, std::string& aFile, std::string& aShown )
+{
+    namespace fs = std::filesystem;
+    std::string              err;
+    kb::BoardSummaryResponse sum;
+
+    if( !aIpc.Call( kb::GetBoardSummary(), sum, err ) )
+        return err;
+
+    if( sum.file().empty() )
+        return "the board has no file yet (save_board first)";
+
+    if( aRev.empty() || aRev[0] == '-' )
+        return "git: a revision such as \"HEAD\", \"HEAD~1\", a tag or a commit";
+
+    std::error_code ec;
+    const fs::path  board = fs::path( sum.file() );
+    const fs::path  tmp = fs::temp_directory_path( ec ) / ( "kicadd-git-" + std::to_string( std::chrono::steady_clock::now().time_since_epoch().count() ) );
+    const std::string out = ( tmp.string() + ".out" ), errFile = ( tmp.string() + ".err" );
+
+    auto read = []( const std::string& aPath )
+    {
+        std::ifstream in( aPath, std::ios::binary );
+        std::string   t( ( std::istreambuf_iterator<char>( in ) ), std::istreambuf_iterator<char>() );
+
+        while( !t.empty() && ( t.back() == '\n' || t.back() == '\r' ) )
+            t.pop_back();
+
+        return t;
+    };
+    auto git = [&]( const std::vector<std::string>& aArgs, const std::string& aOut ) { return sim::RunProgram( "git", aArgs, 60, aOut, errFile ); };
+    auto cleanup = [&]() { fs::remove( out, ec ); fs::remove( errFile, ec ); };
+    auto firstLine = []( std::string t ) { return t.substr( 0, t.find( '\n' ) ); };
+
+    // the repository: the board's folder's top level
+    int code = git( { "-C", board.parent_path().string(), "rev-parse", "--show-toplevel" }, out );
+
+    if( code == -1 )
+    {
+        cleanup();
+        return "git could not be started (is git installed and on the PATH?)";
+    }
+
+    if( code != 0 )
+    {
+        std::string why = firstLine( read( errFile ) );
+        cleanup();
+        return "the board's folder " + board.parent_path().string() + " is not in a git repository" + ( why.empty() ? "" : " (" + why + ")" );
+    }
+
+    const fs::path top = fs::path( read( out ) );
+
+    if( git( { "-C", top.string(), "rev-parse", "--verify", "--quiet", aRev + "^{commit}" }, out ) != 0 )
+    {
+        cleanup();
+        return "no revision " + aRev + " in " + top.string();
+    }
+
+    std::string rel = fs::relative( fs::weakly_canonical( board, ec ), fs::weakly_canonical( top, ec ), ec ).generic_string();
+
+    if( rel.empty() || rel.rfind( "..", 0 ) == 0 )
+    {
+        cleanup();
+        return "the board " + board.string() + " is outside the repository " + top.string();
+    }
+
+    aFile = tmp.string() + ".kicad_pcb";
+
+    if( git( { "-C", top.string(), "show", aRev + ":" + rel }, aFile ) != 0 )
+    {
+        std::string why = firstLine( read( errFile ) );
+        cleanup();
+        fs::remove( aFile, ec );
+        aFile.clear();
+        return rel + " is not in " + aRev + ( why.empty() ? "" : " (" + why + ")" );
+    }
+
+    cleanup();
+    aShown = aRev + ":" + rel;
+    return {};
 }
 
 
@@ -2998,6 +3087,90 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
     req.set_dielectric( s( "dielectric" ) );
     req.set_tolerance( d( "tolerance" ) );
     req.set_voltage_min( d( "voltage_min" ) );
+
+    // like "C85973": that part's spec as the conditions not given: its subcategory, value,
+    // package, dielectric, a rating at least its, a tolerance at most its (said in the answer)
+    std::string likeLine;
+
+    if( !s( "like" ).empty() )
+    {
+        kb::LcscSearch         one;
+        kb::LcscSearchResponse lr;
+        std::string            e;
+        one.add_lcsc( s( "like" ) );
+
+        if( !aIpc.Call( one, lr, e ) )
+            return error( e );
+
+        if( lr.hits_size() == 0 )
+            return error( "like: " + s( "like" ) + " is not in the parts index" );
+
+        const kb::LcscHit& h = lr.hits( 0 );
+        std::string        got;
+        auto               took = [&]( const std::string& aWhat ) { got += ( got.empty() ? "" : ", " ) + aWhat; };
+
+        if( req.value().empty() && h.value() > 0 )
+        {
+            // 1e-8 F -> "10nF", 100000 Ω -> "100k" (the value parser's own forms)
+            static const std::vector<std::pair<double, const char*>> pre = { { 1e9, "G" }, { 1e6, "M" }, { 1e3, "k" }, { 1, "" },
+                                                                             { 1e-3, "m" }, { 1e-6, "u" }, { 1e-9, "n" }, { 1e-12, "p" } };
+            double      v = h.value();
+            std::string p = "p";
+            double      m = 1e-12;
+
+            for( const auto& [f, n] : pre )
+            {
+                if( v >= f * 0.9999 )
+                {
+                    m = f;
+                    p = n;
+                    break;
+                }
+            }
+
+            char buf[48];
+            std::snprintf( buf, sizeof( buf ), "%g", v / m );
+            req.set_value( std::string( buf ) + p + ( h.unit() == "Ω" ? "" : h.unit() ) );
+            took( "value " + req.value() );
+        }
+        else if( req.category().empty() && !h.subcategory().empty() )
+        {
+            req.set_category( h.subcategory() );
+            took( "category \"" + h.subcategory() + "\"" );
+        }
+
+        if( req.package().empty() && !h.package().empty() )
+        {
+            req.set_package( h.package() );
+            took( "package " + h.package() );
+        }
+
+        if( req.dielectric().empty() && !h.dielectric().empty() )
+        {
+            req.set_dielectric( h.dielectric() );
+            took( "dielectric " + h.dielectric() );
+        }
+
+        if( req.voltage_min() <= 0 && h.voltage() > 0 )
+        {
+            req.set_voltage_min( h.voltage() );
+            char buf[48];
+            std::snprintf( buf, sizeof( buf ), "voltage_min %g", h.voltage() );
+            took( buf );
+        }
+
+        if( req.tolerance() <= 0 && h.tolerance() > 0 )
+        {
+            req.set_tolerance( h.tolerance() );
+            char buf[48];
+            std::snprintf( buf, sizeof( buf ), "tolerance %g%%", h.tolerance() );
+            took( buf );
+        }
+
+        likeLine = "like " + h.lcsc() + " (" + ( h.basic() ? "basic" : h.preferred() ? "preferred" : "extended" ) + ", " + h.mfr() + "): "
+                   + ( got.empty() ? "nothing taken (the index has no value, package or rating for it)" : got )
+                   + ( h.values_size() ? "; its other parameters are not compared: add where" : "" ) + "\n";
+    }
     req.set_basic_only( aArgs.value( "basic_only", false ) );
     req.set_min_stock( (int64_t) d( "min_stock" ) );
     req.set_limit( (int) d( "limit" ) );
@@ -3158,7 +3331,7 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
         }
     }
 
-    std::string out = std::to_string( r.total() ) + " match(es) in stock at JLCPCB (parts index of " + r.index_date()
+    std::string out = likeLine + std::to_string( r.total() ) + " match(es) in stock at JLCPCB (parts index of " + r.index_date()
                       + ", jlcparts data; after the number its JLC assembly class)";
 
     if( !relaxed.empty() )
@@ -3478,6 +3651,10 @@ TOOL_RESULT exportFab( IPC_CLIENT& aIpc, const json& aArgs )
     s += "  BOM: " + r.bom() + " (" + std::to_string( r.bom_lines() ) + " lines, " + std::to_string( r.bom_parts() )
          + " parts)\n";
     s += "  CPL: " + r.cpl() + " (" + std::to_string( r.placed() ) + " placements)\n";
+
+    if( !r.hand_solder().empty() )
+        s += "  hand-solder list: " + r.hand_solder() + " (" + std::to_string( r.hand_parts() )
+             + " part(s) without an LCSC number or through-hole and out of the BOM: to buy and solder yourself)\n";
 
     if( !r.no_lcsc().empty() )
     {
@@ -4166,6 +4343,56 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Array( "region", params::Number( "" ) ) }} );
 
+    tools.push_back( { "cleanup_tracks",
+                       "KiCad's Cleanup Tracks & Vias as one undoable edit, for boards edited by hand, imported "
+                       "or old: duplicate tracks (always), merge_collinear (default true: collinear segments of one "
+                       "width joined, zero-length ones removed), redundant_vias (default true: a via on top of another). "
+                       "Off unless asked: remove_dangling (tracks with an open end: a route half done goes too), "
+                       "dangling_vias (connecting one layer only), tracks_in_pads, remove_shorts (segments joining "
+                       "two nets). nets: only these. dry_run counts per kind without changing anything. Locked "
+                       "tracks stay. refill_zones first when tracks changed since the last fill: a pour's old fill "
+                       "counts as connected (a stub inside it is not dangling). The answer gives the unrouted count, and the change when there is one.", json::object(),
+                       [&aIpc]( const json& a ) -> TOOL_RESULT
+                       {
+                           kb::CleanupTracks req;
+                           req.set_dry_run( a.value( "dry_run", false ) );
+                           req.set_merge_collinear( a.value( "merge_collinear", true ) );
+                           req.set_redundant_vias( a.value( "redundant_vias", true ) );
+                           req.set_remove_dangling( a.value( "remove_dangling", false ) );
+                           req.set_dangling_vias( a.value( "dangling_vias", false ) );
+                           req.set_tracks_in_pads( a.value( "tracks_in_pads", false ) );
+                           req.set_remove_shorts( a.value( "remove_shorts", false ) );
+
+                           for( const json& n : a.value( "nets", json::array() ) )
+                           {
+                               if( n.is_string() )
+                                   req.add_nets( n.get<std::string>() );
+                           }
+
+                           kb::MoveResponse r;
+                           std::string      err;
+
+                           if( !aIpc.Call( req, r, err ) )
+                               return error( err );
+
+                           std::string s = renderMoveResult( r, detailOf( a ) );
+
+                           if( !req.dry_run() && ( r.tracks_removed() || r.changed() ) )
+                               s += std::to_string( r.changed() ) + " lengthened (merged); undo: \"" + r.history_label()
+                                    + "\"; refill_zones before run_drc\n";
+
+                           return { s };
+                       }, "", std::vector<params::PARAM>{
+                             params::Boolean( "dry_run" ),
+                             params::Boolean( "merge_collinear", "default true" ),
+                             params::Boolean( "redundant_vias", "default true" ),
+                             params::Boolean( "remove_dangling", "default false: a route half done goes too" ),
+                             params::Boolean( "dangling_vias" ),
+                             params::Boolean( "tracks_in_pads" ),
+                             params::Boolean( "remove_shorts" ),
+                             params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
+                             params::Strings( "nets", "only these nets" ) }} );
+
     tools.push_back( { "route",
                        "Draw one connection the way the interactive router does (45-degree tracks around "
                        "obstacles; existing copper is never moved; the net class's width and via, the "
@@ -4513,12 +4740,16 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "SI units, prefixes allowed; a part without the parameter does not match (a bad name "
                        "lists them). Inductor Isat is in the data for about half the inductors and for no "
                        "basic / preferred one: with where i_sat leave basic_only off (or filter on i_rated). "
+                       "like \"C85973\": that part's spec as the conditions you do not give (its value, "
+                       "package, dielectric, a voltage rating at least its, a tolerance at most its; else its "
+                       "subcategory), said first: with basic_only, a cheaper part of the same spec. "
                        "Then sch_add_part lcsc=... places one.", json::object(),
                        [&aIpc]( const json& a ) { return lcscSearch( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "basic_only" ),
                              params::String( "category", "resistor, capacitor, inductor, or a JLCPCB category word (\"LDO\", \"MOSFET\")" ),
                              params::String( "dielectric" ),
                              params::String( "keyword", "words of the part, or LCSC numbers (C14289 C25804)" ),
+                             params::String( "like", "an LCSC number: its spec as the conditions not given" ),
                              params::Integer( "limit" ).Range( 0 ),
                              params::Integer( "live" ),
                              params::Integer( "min_stock" ).Range( 0 ),
@@ -4729,25 +4960,53 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "renumbered, value, footprint, fields, texts on the part (moved / turned / hidden), DNP / BOM, "
                        "pads that changed net; nets added and "
                        "removed; tracks per net (segments, length, vias); zones; outline, layers, graphics. "
-                       "Footprints are paired by UUID, else by reference. Read only. limit: lines per "
+                       "Footprints are paired by UUID, else by reference. git: a revision (\"HEAD\", "
+                       "\"HEAD~1\", a tag): against the board's file as committed there, in the board's git "
+                       "repository. Read only. limit: lines per "
                        "section (20). Zone fills and net classes are not compared.", json::object(),
                        [&aIpc]( const json& a ) -> TOOL_RESULT
                        {
                            kb::BoardDiff req;
-                           req.set_file( a.value( "file", std::string() ) );
+                           std::string   gitFile, shown;
+
+                           if( a.contains( "git" ) )
+                           {
+                               if( a.contains( "file" ) )
+                                   return error( "file or git, not both" );
+
+                               std::string why = boardFromGit( aIpc, a.value( "git", std::string() ), gitFile, shown );
+
+                               if( !why.empty() )
+                                   return error( "board_diff git: " + why );
+
+                               req.set_file( gitFile );
+                           }
+                           else
+                           {
+                               req.set_file( a.value( "file", std::string() ) );
+                           }
+
                            req.set_limit( a.value( "limit", 0 ) );
 
                            kb::BoardDiffResponse r;
                            std::string           err;
+                           const bool            called = aIpc.Call( req, r, err );
 
-                           if( !aIpc.Call( req, r, err ) )
+                           if( !gitFile.empty() )
+                           {
+                               std::error_code ec;
+                               std::filesystem::remove( gitFile, ec );
+                           }
+
+                           if( !called )
                                return error( err );
 
+                           const std::string against = shown.empty() ? r.file() : shown;
                            std::string t = r.changes() == 0
-                                                   ? "no changes against " + r.file()
-                                                   : std::to_string( r.changes() ) + " change(s) against " + r.file();
+                                                   ? "no changes against " + against
+                                                   : std::to_string( r.changes() ) + " change(s) against " + against;
 
-                           if( !r.file_time().empty() )
+                           if( !r.file_time().empty() && shown.empty() )
                                t += " (saved " + r.file_time() + ")";
 
                            for( const kb::BoardDiffSection& sec : r.sections() )
@@ -4764,6 +5023,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            return { t + "\n" };
                        }, "", std::vector<params::PARAM>{
                              params::String( "file" ),
+                             params::String( "git", "a revision: \"HEAD\", \"HEAD~1\", a tag or commit" ),
                              params::Integer( "limit" ).Range( 0 ) }} );
 
     AddSchematicTools( tools, aIpc );     // M5a, sch_tools.cpp

@@ -102,9 +102,10 @@ public:
 
     bool Ready() const { return m_engine != nullptr; }
 
-    void Run( const std::vector<FOOTPRINT*>& aFootprints )
+    void Run( const std::vector<FOOTPRINT*>& aFootprints, const std::vector<const FOOTPRINT*>& aIgnore )
     {
         std::unordered_set<const FOOTPRINT*> moved( aFootprints.begin(), aFootprints.end() );
+        std::unordered_set<const FOOTPRINT*> ignore( aIgnore.begin(), aIgnore.end() );
         const bool prof = std::getenv( "KICADD_DRC_PROFILE" ) != nullptr;
         using clk = std::chrono::steady_clock;
         double tPads = 0, tTracks = 0, tQuery = 0;
@@ -123,7 +124,7 @@ public:
 
             for( FOOTPRINT* other : m_board->Footprints() )
             {
-                if( other == fp )
+                if( other == fp || ignore.count( other ) )
                     continue;
 
                 // Each moved/moved pair once.
@@ -884,7 +885,8 @@ private:
 } // namespace
 
 
-std::vector<DrcViolation> kicadd::RunLocalDrc( BOARD* aBoard, const std::vector<FOOTPRINT*>& aFootprints )
+std::vector<DrcViolation> kicadd::RunLocalDrc( BOARD* aBoard, const std::vector<FOOTPRINT*>& aFootprints,
+                                               const std::vector<const FOOTPRINT*>& aIgnore )
 {
     LOCAL_DRC drc( aBoard );
 
@@ -903,6 +905,6 @@ std::vector<DrcViolation> kicadd::RunLocalDrc( BOARD* aBoard, const std::vector<
         tried = { aBoard, aBoard->GetBoardOutlineGeneration() };
     }
 
-    drc.Run( aFootprints );
+    drc.Run( aFootprints, aIgnore );
     return drc.TakeResults();
 }

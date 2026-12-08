@@ -102,6 +102,11 @@ def main():
         print("   ", "\n    ".join(t.splitlines()[:8]))
         check(not err and "R1" in t and ("R_0805" in t or names["0805"] in t), "dry run: R1 would change footprint")
         check("Do not place" not in t, "dry run: no 'Do not place' line (R1 is not DNP)")
+        line = next((ln.strip() for ln in t.splitlines() if "after the footprint swaps" in ln), "")
+        check("tried in place, not applied" in line and ("SHORT" in t or "CLEARANCE" in t),
+              "dry run: the track would hit R1's smaller pads, said before the swap: " + (line or "(not said)"))
+        err, t = m.tool("board_diff", {})
+        check(not err and t.startswith("no changes against "), "dry run: the board unchanged: " + t.strip()[:120])
         err, t = m.tool("sync_pcb", {"update_footprints": True})
         print("   ", "\n    ".join(t.splitlines()[:12]))
         check(not err and "footprint(s) changed:" in t, "R1 swapped")

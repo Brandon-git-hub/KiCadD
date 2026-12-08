@@ -1418,6 +1418,20 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     }
                 }
 
+                // a dry run: the new footprints tried in the old ones' places (nothing changed)
+                if( req.dry_run() && r.drc_size() )
+                {
+                    std::string drc = RenderDrc( r.drc(), a.value( "detail", false ) );
+
+                    while( !drc.empty() && drc.back() == '\n' )
+                        drc.pop_back();
+
+                    for( size_t i = 0; ( i = drc.find( '\n', i ) ) != std::string::npos; i += 5 )
+                        drc.replace( i, 1, "\n    " );
+
+                    t += "\n  after the footprint swaps (tried in place, not applied): " + drc;
+                }
+
                 t += std::string( req.dry_run() ? "; board has " : "; board now " ) + std::to_string( r.footprints() )
                      + " footprints, " + std::to_string( r.nets() ) + " nets"
                      + ( req.dry_run() ? " (unchanged: dry run)" : "" ) + "; " + std::to_string( r.errors() )

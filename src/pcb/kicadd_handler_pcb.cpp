@@ -41,6 +41,9 @@
 #include <wx/regex.h>
 #include <board_commit.h>
 #include <footprint.h>
+#include <footprint_utils.h>
+#include <tracks_cleaner.h>
+#include <cleanup_item.h>
 #include <view/view.h>
 #include <pad.h>
 #include <pcb_track.h>
@@ -389,6 +392,7 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
     registerHandler<NetTopology, NetTopologyResponse>( &KICADD_HANDLER_PCB::handleNetTopology );
     registerHandler<DeleteFootprints, MoveResponse>( &KICADD_HANDLER_PCB::handleDeleteFootprints );
     registerHandler<DeleteTracks, MoveResponse>( &KICADD_HANDLER_PCB::handleDeleteTracks );
+    registerHandler<CleanupTracks, MoveResponse>( &KICADD_HANDLER_PCB::handleCleanupTracks );
     registerHandler<RouteTrack, RouteResponse>( &KICADD_HANDLER_PCB::handleRoute );
     registerHandler<RouteShort, RouteResponse>( &KICADD_HANDLER_PCB::handleRouteShort );
     registerHandler<Fanout, FanoutResponse>( &KICADD_HANDLER_PCB::handleFanout );
@@ -2624,6 +2628,152 @@ KICADD_HANDLER_PCB::handleDeleteTracks( const HANDLER_CONTEXT<DeleteTracks>& aCt
     out.set_tracks_removed( (int) targets.size() );
     out.set_history_label( entry.label );
     record( std::move( entry ) );
+    return out;
+}
+
+
+HANDLER_RESULT<MoveResponse>
+KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& aCtx )
+{
+    if( std::optional<ApiResponseStatus> wait = busy() )
+        return tl::unexpected( *wait );
+
+    BOARD* b = board();
+
+    if( !b )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no board loaded" ) );
+
+    const CleanupTracks& req = aCtx.Request;
+    std::set<wxString>   nets;
+
+    for( const std::string& n : req.nets() )
+    {
+        wxString name = wxString::FromUTF8( n );
+
+        if( !b->FindNet( name ) )
+            return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no net " + n + " on the board" ) );
+
+        nets.insert( name );
+    }
+
+    // the tracks before (by id): a removed one goes back on undo, a lengthened one is put back as it was
+    std::map<KIID, PCB_TRACK*>                 raw;
+    std::map<KIID, std::unique_ptr<PCB_TRACK>> before;
+
+    for( PCB_TRACK* t : b->Tracks() )
+    {
+        raw[t->m_Uuid] = t;
+        before[t->m_Uuid].reset( static_cast<PCB_TRACK*>( t->Clone() ) );
+    }
+
+    std::vector<std::shared_ptr<CLEANUP_ITEM>> items;
+    MoveResponse                               out;
+    const int                                  unconnectedBefore = unconnectedNow( b, m_deferMinPads ).count;
+
+    auto clean = [&]( BOARD_COMMIT& aCommit, bool aDryRun )
+    {
+        TRACKS_CLEANER cleaner( b, aCommit );
+
+        if( !nets.empty() )
+            cleaner.SetFilter( [&]( BOARD_CONNECTED_ITEM* aItem ) { return !nets.count( aItem->GetNetname() ); } );
+
+        // (the definition's order: misconnected, vias, merge, unconnected, in pads, dangling vias)
+        cleaner.CleanupBoard( aDryRun, &items, req.remove_shorts(), req.redundant_vias(), req.merge_collinear(),
+                              req.remove_dangling(), req.tracks_in_pads(), req.dangling_vias() );
+    };
+
+    if( req.dry_run() )
+    {
+        BOARD_COMMIT commit( m_context->GetToolManager(), true, false );
+        clean( commit, true );
+
+        // a dry run marks what it would delete: unmarked again
+        for( PCB_TRACK* t : b->Tracks() )
+            t->ClearFlags( IS_DELETED );
+    }
+    else
+    {
+        runCommit(
+                [&]( BOARD_COMMIT& aCommit )
+                {
+                    clean( aCommit, false );
+                    return std::vector<KIID>();
+                },
+                wxS( "Agent: cleanup tracks" ), out );
+    }
+
+    // what it found, per kind
+    std::map<int, int> byCode;
+
+    for( const std::shared_ptr<CLEANUP_ITEM>& it : items )
+        byCode[it->GetErrorCode()]++;
+
+    static const std::map<int, const char*> what = {
+        { CLEANUP_DUPLICATE_TRACK, "duplicate track(s)" }, { CLEANUP_MERGE_TRACKS, "collinear pair(s) merged" },
+        { CLEANUP_ZERO_LENGTH_TRACK, "zero-length track(s)" }, { CLEANUP_REDUNDANT_VIA, "via(s) on another via" },
+        { CLEANUP_DANGLING_TRACK, "dangling track(s)" }, { CLEANUP_DANGLING_VIA, "via(s) connecting one layer" },
+        { CLEANUP_TRACK_IN_PAD, "track(s) inside a pad" }, { CLEANUP_SHORTING_TRACK, "track(s) joining two nets" },
+        { CLEANUP_SHORTING_VIA, "via(s) joining two nets" } };
+    std::string found;
+
+    for( const auto& [code, n] : byCode )
+    {
+        auto it = what.find( code );
+        found += ( found.empty() ? "" : ", " ) + std::to_string( n ) + " " + ( it != what.end() ? it->second : "other" );
+    }
+
+    out.add_notes( ( req.dry_run() ? "would clean: " : "cleaned: " ) + ( found.empty() ? std::string( "nothing" ) : found ) );
+
+    if( req.dry_run() )
+    {
+        fillUnconnected( out, unconnectedNow( b, m_deferMinPads ) );
+        return out;
+    }
+
+    // the history: removed tracks back on undo; lengthened ones (a merge) swapped back whole
+    HISTORY_ENTRY entry;
+    entry.label = "cleanup tracks";
+    int removed = 0, changed = 0;
+
+    for( auto& [id, was] : before )
+    {
+        const wxString net = was->GetNetCode() > 0 ? was->GetNetname() : wxString();
+        BOARD_ITEM*    now = b->ResolveItem( id, true );
+
+        if( !now )
+        {
+            PCB_TRACK* t = editorOwnsUndo() ? was.release() : raw[id];
+            t->SetNet( NETINFO_LIST::OrphanedItem() );
+            t->SetParent( nullptr );
+            entry.tracksRemoved.push_back( { std::shared_ptr<PCB_TRACK>( t ), net } );
+            removed++;
+        }
+        else if( PCB_TRACK* t = static_cast<PCB_TRACK*>( now ); t->GetStart() != was->GetStart() || t->GetEnd() != was->GetEnd()
+                                                                 || t->GetWidth() != was->GetWidth() )
+        {
+            PCB_TRACK* is = static_cast<PCB_TRACK*>( t->Clone() );
+            was->SetNet( NETINFO_LIST::OrphanedItem() );
+            was->SetParent( nullptr );
+            is->SetNet( NETINFO_LIST::OrphanedItem() );
+            is->SetParent( nullptr );
+            entry.itemsChanged.emplace_back( HISTORY_ENTRY::ITEM_SNAPSHOT{ std::shared_ptr<BOARD_ITEM>( was.release() ), net },
+                                             HISTORY_ENTRY::ITEM_SNAPSHOT{ std::shared_ptr<BOARD_ITEM>( is ), net } );
+            changed++;
+        }
+    }
+
+    out.set_tracks_removed( removed );
+    out.set_changed( changed );
+
+    if( out.unconnected() != unconnectedBefore )
+        out.add_notes( "unconnected " + std::to_string( unconnectedBefore ) + " -> " + std::to_string( out.unconnected() ) );
+
+    if( removed || changed )
+    {
+        out.set_history_label( entry.label );
+        record( std::move( entry ) );
+    }
+
     return out;
 }
 
@@ -6996,6 +7146,105 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
     // place, side, lock, the fields (text and layout), attributes and pad nets
     if( ok && aCtx.Request.update_changed() && aCtx.Request.dry_run() )
         updateChangedFootprints( true, out );
+
+    // a dry run of a footprint swap: the new footprint in the old one's place (as the swap puts
+    // it: pads matched, side, nets from the netlist), parented to the board but not on it, against
+    // the copper around it with the old one left out. Nothing on the board, its undo or the
+    // editor's view changes; a short shows here, before the swap
+    if( ok && aCtx.Request.dry_run() && aCtx.Request.update_footprints() )
+    {
+        std::vector<std::unique_ptr<FOOTPRINT>> trial;
+        std::vector<const FOOTPRINT*>           old;
+
+        for( unsigned i = 0; i < netlist.GetCount(); ++i )
+        {
+            COMPONENT* comp = netlist.GetComponent( i );
+
+            if( comp->GetFPID().empty() || comp->GetProperties().count( wxT( "exclude_from_board" ) ) )
+                continue;
+
+            FOOTPRINT* was = nullptr;
+
+            for( FOOTPRINT* fp : b->Footprints() )
+            {
+                for( const KIID& uuid : comp->GetKIIDs() )
+                {
+                    KIID_PATH path = comp->GetPath();
+                    path.push_back( uuid );
+
+                    if( fp->GetPath() == path )
+                        was = fp;
+                }
+            }
+
+            if( !was || was->IsLocked() || was->GetFPID() == comp->GetFPID() )
+                continue;
+
+            std::unique_ptr<FOOTPRINT> now( LoadFootprintFromProject( b, comp->GetFPID() ) );
+
+            if( !now )
+                continue;
+
+            now->FixUpPadsForBoard( b );
+            now->SetParent( b );
+            now->SetReference( comp->GetReference() );
+
+            VECTOR2I  pos = was->GetPosition();
+            EDA_ANGLE angle = was->GetOrientation();
+            VECTOR2I  shift( 0, 0 );
+            EDA_ANGLE turn = ANGLE_0;
+
+            if( ComputeFootprintShift( *was, *now, shift, turn ) )
+            {
+                pos += shift;
+                angle += turn;
+            }
+
+            now->SetPosition( pos );
+
+            if( now->GetLayer() != was->GetLayer() )
+                now->Flip( now->GetPosition(), FLIP_DIRECTION::LEFT_RIGHT );
+
+            if( now->GetOrientation() != angle )
+                now->SetOrientation( angle );
+
+            for( PAD* pad : now->Pads() )
+            {
+                const COMPONENT_NET& net = comp->GetNet( pad->GetNumber() );
+                NETINFO_ITEM*        ni = net.IsValid() ? b->FindNet( net.GetNetName() ) : nullptr;
+                pad->SetNetCode( ni ? ni->GetNetCode() : 0, true );
+            }
+
+            old.push_back( was );
+            trial.push_back( std::move( now ) );
+        }
+
+        if( !trial.empty() )
+        {
+            std::vector<FOOTPRINT*> fps;
+            std::set<std::string>   trialIds;   // the trial's ids name nothing on the board
+
+            for( const std::unique_ptr<FOOTPRINT>& fp : trial )
+            {
+                fps.push_back( fp.get() );
+                trialIds.insert( fp->m_Uuid.AsStdString() );
+
+                for( const PAD* pad : fp->Pads() )
+                    trialIds.insert( pad->m_Uuid.AsStdString() );
+            }
+
+            for( DrcViolation& v : kicadd::RunLocalDrc( b, fps, old ) )
+            {
+                if( trialIds.count( v.a_id() ) )
+                    v.clear_a_id();
+
+                if( trialIds.count( v.b_id() ) )
+                    v.clear_b_id();
+
+                *out.add_drc() = std::move( v );
+            }
+        }
+    }
 
     if( !aCtx.Request.dry_run() && ok )
     {

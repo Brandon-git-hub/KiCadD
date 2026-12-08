@@ -62,6 +62,11 @@ CAP_MODEL CapModel( const std::string& aValue, const std::string& aText, const s
 /// a supply's voltage from its name: "+3V3" 3.3, "VCC_1V8" 1.8, "-12V" -12
 std::optional<double> VoltageFromName( const std::string& aNet );
 
+/// run a program (no shell; a bare name from the PATH), its stdout / stderr into files ("": none);
+/// the exit code, -1 not started, -2 timed out
+int RunProgram( const std::string& aExe, const std::vector<std::string>& aArgs, int aTimeoutS, const std::string& aOut = "",
+                const std::string& aErr = "" );
+
 /// ngspice's output: cols[0] the scale (time / frequency / swept value), then each vector
 struct TABLE
 {

@@ -152,8 +152,11 @@ def main():
         c4 = part("Device:C", "100uF")
         mcp.tool("sch_set_fields", {"parts": {c4: {"Footprint": "Capacitor_SMD:CP_Elec_6.3x5.4"}}})
         r9 = part("Device:R", "10")
+        d5 = part("kicadd:DIOX", "DIODE")
+        r14 = part("Device:R", "10k")
         nets = {
-            "L_VIN": [f"{u1}.1"], "L_EN": [f"{u1}.3"], "L_OUT": [f"{u1}.4", f"{c1}.1"],
+            "L_VIN": [f"{u1}.1"], "L_EN": [f"{u1}.3"], "L_OUT": [f"{u1}.4", f"{c1}.1", f"{d5}.1"],
+            "PU_HV": [f"{r14}.1"], "PU_A": [f"{r14}.2", f"{d5}.2"],
             "A_VCC": [f"{u2}.8"], "A_IN": [f"{u2}.3"], "A_OUT": [f"{u2}.1", f"{u2}.2"],
             "M_VDD": [f"{r2}.1"], "M_D": [f"{r2}.2", f"{q1}.3"], "M_G": [f"{q1}.1"],
             "P_VIN": [f"{q2}.2"], "P_G": [f"{q2}.1"], "P_OUT": [f"{q2}.3", f"{r3}.1"],
@@ -402,6 +405,41 @@ def main():
         line = next((ln for ln in t.splitlines() if ln.strip().startswith(c4 + " ")), "")
         check(not err and "reverse" not in line, f"{c4} forward biased: nothing said")
 
+        # ---------------------------------------------------------------- ratings (N-2)
+        print("[ratings: a resistor over its power]")
+        err, t = sim({"refs": [d1, r4], "models": {d1: DIO[d1], r4: {"power": "10m"}}, "sources": {"D_IN": 5}})
+        line = next((ln for ln in t.splitlines() if ln.strip().startswith(r4 + " ") and "mW /" in ln), "")
+        check(not err and "ratings (" in t and "[over its rating]" in line, f"{r4} ~18 mW / 10 mW: {line.strip()}")
+        line = next((ln for ln in t.splitlines() if ln.strip().startswith(d1 + " If")), "")
+        check("/ 10 mA" in line and "[over" not in line, f"{d1} If under its 10 mA: {line.strip()}")
+        print("[ratings: derating given]")
+        m = {d1: DIO[d1], r4: {"power": "40m"}}
+        err, t = sim({"refs": [d1, r4], "models": m, "sources": {"D_IN": 5}, "derating": {"R*": 40}})
+        line = next((ln for ln in t.splitlines() if ln.strip().startswith(r4 + " ")  and "mW /" in ln), "")
+        check(not err and "[over 40%]" in line, f"{r4} ~46% over a 40% limit: {line.strip()}")
+        err, t = sim({"refs": [d1, r4], "models": m, "sources": {"D_IN": 5}, "derating": {"R*": 60, "D*": 80}})
+        check(not err and "[over" not in t and "within their limits" in t, "under every limit: none listed, counted")
+        print("[ratings: no data is said, not passed]")
+        err, t = sim({"refs": [r6, c2], "models": only(PAS, c2), "sources": {"RC_IN": 5}})
+        line = next((ln for ln in t.splitlines() if "no rating in the data" in ln), "")
+        check(not err and r6 in line and c2 in line, f"no rating: {line.strip()[:120]}")
+        print("[ratings: an op-amp input past its rail]")
+        err, t = sim({"refs": [u2], "models": OPA, "sources": {"A_VCC": 5, "A_IN": 5.3}, "loads": {"A_OUT": "10k ohm"}})
+        line = next((ln for ln in t.splitlines() if "past its supply rail" in ln), "")
+        check(not err and line.strip().startswith(u2) and "300 mV" in line, f"+IN 5.3 V on a 5 V supply: {line.strip()}")
+
+        print("[rail pumping: a clamp diode into a lightly loaded LDO rail]")
+        pump = {"refs": [u1, c1, d5, r14], "models": dict(LDO, **{d5: {"kind": "d", "vf": 0.7, "if": "10m"}})}
+        err, t = sim(dict(pump, sources={"L_VIN": 5, "L_EN": 5, "PU_HV": 24}, loads={"L_OUT": "10k ohm"}, probes=["L_OUT"]),
+                     expect=[f"{u1}'s output pushed up", f"({d5} ", "rail pumping"])
+        v = op_v(t, "L_OUT")
+        check(not err and v is not None and v > 3.3 * 1.05, f"the rail pushed over 3.3 V: {v} V")
+        err, t = sim(dict(pump, sources={"L_VIN": 5, "L_EN": 5, "PU_HV": 24}, loads={"L_OUT": 0.05}, probes=["L_OUT"]))
+        v = op_v(t, "L_OUT")
+        check(not err and v is not None and abs(v - 3.3) < 0.05, f"a 50 mA load takes the 2 mA: the rail at {v} V, nothing said")
+        err, t = sim(dict(pump, sources={"L_VIN": 5, "L_EN": 5, "PU_HV": 24}, loads={"L_OUT": "10k ohm"},
+                          tran={"stop": "5m", "step": "1u", "window": "1m"}, probes=["L_OUT"]), expect=f"{u1}'s output pushed up")
+
         # ---------------------------------------------------------------- the data path
         if a.index:
             print("[from the parts index]")
@@ -453,6 +491,8 @@ def main():
             err, t = sim({"refs": [d3, r12], "sources": {"XD_IN": -5}, "probes": ["XD_OUT"]})
             v = op_v(t, "XD_OUT")
             check(not err and v is not None and abs(v) < 1e-3, f"C81598 reverse: {v} V")
+            line = next((ln for ln in t.splitlines() if ln.strip().startswith(d3 + " Vr")), "")
+            check(re.search(r"Vr 5(\.0+)? V / \d", line) is not None, f"C81598 Vr from the index: {line.strip()}")
             err, t = sim({"refs": [d4, r13], "sources": {"XZ_IN": 12}, "probes": ["XZ_K"]})
             v = op_v(t, "XZ_K")
             check(not err and v is not None and 4.8 < v < 6.2, f"C173407 12 V through 1 kΩ: Vz {v} V")

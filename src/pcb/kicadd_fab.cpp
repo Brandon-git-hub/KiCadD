@@ -278,6 +278,7 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
     std::vector<std::pair<std::string, std::string>>                   cpl;   // ref, row
     int                                                                tht = 0, noBom = 0;
     std::vector<std::string>                                           dnp, excluded, fitted;
+    std::map<std::pair<std::string, std::string>, std::vector<std::string>> hand;   // (value, footprint) -> refs
 
     for( FOOTPRINT* fp : aBoard->Footprints() )
     {
@@ -307,6 +308,10 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
             line.footprint = footprint;
             line.lcsc = lcsc;
             line.tht = line.tht && throughHole( fp );
+
+            // no LCSC number: nobody at JLCPCB buys it, so it is bought and soldered by hand
+            if( lcsc.empty() )
+                hand[{ value, footprint }].push_back( ref );
         }
         else
         {
@@ -327,6 +332,19 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
             // through-hole ones (headers, sockets) are usually soldered by hand: left out on purpose
             if( nets.size() >= 2 && !fp->IsNetTie() && !throughHole( fp ) )
                 fitted.push_back( ref );
+
+            // a through-hole part left out of the BOM on purpose: bought and soldered by hand (two
+            // pin numbers at least: not a mounting hole or a test point)
+            std::set<wxString> pins;
+
+            for( PAD* pad : fp->Pads() )
+            {
+                if( !pad->GetNumber().IsEmpty() )
+                    pins.insert( pad->GetNumber() );
+            }
+
+            if( throughHole( fp ) && pins.size() >= 2 )
+                hand[{ value, footprint }].push_back( ref );
 
             continue;
         }
@@ -502,6 +520,48 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
     {
         aError = "cannot write the BOM / CPL in " + str( aDir );
         return false;
+    }
+
+    // what to buy and solder yourself: parts without an LCSC number, and through-hole parts left
+    // out of the BOM (DNP ones are not fitted at all)
+    if( !hand.empty() )
+    {
+        std::vector<std::pair<std::vector<std::string>, std::pair<std::string, std::string>>> rows;
+
+        for( auto& [key, refs] : hand )
+        {
+            std::sort( refs.begin(), refs.end(), refLess );
+            rows.emplace_back( refs, key );
+        }
+
+        std::sort( rows.begin(), rows.end(), []( const auto& a, const auto& b ) { return refLess( a.first[0], b.first[0] ); } );
+        std::string text = "Designator,Value,Footprint,Quantity\n";
+        int         n = 0;
+
+        for( const auto& [refs, key] : rows )
+        {
+            std::string list;
+
+            for( const std::string& r : refs )
+                list += ( list.empty() ? "" : "," ) + r;
+
+            text += csv( list ) + "," + csv( key.first ) + "," + csv( key.second ) + "," + std::to_string( refs.size() ) + "\n";
+            n += (int) refs.size();
+        }
+
+        wxFileName handFile = base;
+        handFile.SetPath( aDir );
+        handFile.SetName( base.GetName() + wxS( "-hand-solder" ) );
+        handFile.SetExt( wxS( "csv" ) );
+
+        if( !writeText( handFile.GetFullPath(), text ) )
+        {
+            aError = "cannot write the hand-solder list in " + str( aDir );
+            return false;
+        }
+
+        aOut.set_hand_solder( str( handFile.GetFullName() ) );
+        aOut.set_hand_parts( n );
     }
 
     aOut.set_bom( str( bomFile.GetFullName() ) );

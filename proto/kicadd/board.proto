@@ -217,6 +217,21 @@ message DeleteTracks
   repeated string ids            = 8;   // tracks / vias by id (the short ids query_* gives, or full KIIDs)
 }
 
+// KiCad's Cleanup Tracks & Vias (TRACKS_CLEANER) as one undoable edit: duplicate tracks always,
+// the rest as asked. dry_run counts. Returns MoveResponse (notes: per kind, tracks_removed,
+// changed: segments lengthened by a merge, unconnected).
+message CleanupTracks
+{
+  bool            dry_run          = 1;
+  bool            merge_collinear  = 2;   // collinear segments of one width joined (and zero-length ones)
+  bool            redundant_vias   = 3;   // a via on top of another
+  bool            remove_dangling  = 4;   // tracks with an open end (a route half done goes too)
+  bool            dangling_vias    = 5;   // vias that connect one layer only
+  bool            tracks_in_pads   = 6;   // segments wholly inside a pad
+  bool            remove_shorts    = 7;   // segments joining two nets
+  repeated string nets             = 8;   // only these nets ("" all)
+}
+
 // Place a new footprint in memory.
 //
 // The footprint is taken from, in order:
@@ -695,6 +710,8 @@ message ExportFabResponse
   repeated string notes   = 10;
   int32  layers     = 11;       // Gerber files
   repeated string problems = 12;   // what would go wrong at the assembler: a reference twice, parts off the board
+  string hand_solder = 13;      // <board>-hand-solder.csv: what to buy and solder yourself ("" none)
+  int32  hand_parts  = 14;      // parts in it
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -793,6 +810,8 @@ message LcscHit
   map<string, double> values = 20;   // param id -> SI value (the params table)
   map<string, string> conds  = 21;   // param id -> its test condition ("10V")
   double tolerance    = 22;  // %, 0 none
+  double power        = 23;  // rating, W; 0 none (resistors, Zeners: Pd)
+  double current      = 24;  // rating, A; 0 none (inductors, fuses, MOSFETs' Id)
 }
 
 message LcscSearchResponse

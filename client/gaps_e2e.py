@@ -195,6 +195,19 @@ def main():
         err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
         j1 = next((ln.strip() for ln in t.splitlines() if "J1" in ln), "")
         check(not err and "through-hole: soldered by hand?" in j1, "J1 without a number: maybe hand-soldered: " + j1[:160])
+
+        def hand_list(t):
+            """the hand-solder file's rows (None: not written)"""
+            d = re.search(r"fabrication files in (.+?):\n", t or "")
+            f = re.search(r"hand-solder list: (\S+) \((\d+) part", t or "")
+            if not d or not f:
+                return None
+            return open(os.path.join(d.group(1), f.group(1)), encoding="utf-8").read().splitlines()
+        rows = hand_list(t)
+        check(rows is not None and rows[0] == "Designator,Value,Footprint,Quantity" and any(r.startswith('"J1"') or r.startswith("J1,") for r in rows),
+              "hand-solder.csv lists J1 (no LCSC number): " + str(rows)[:160])
+        check(rows is not None and not any(r.split(",")[0].strip('"') in ("R1", "R2", "R3") for r in rows[1:]),
+              "the parts with an LCSC number are not in it")
         if a.index:
             cls = next((ln.strip() for ln in t.splitlines() if "JLCPCB part classes" in ln), "")
             check("2 basic" in cls and "0 extended" in cls,
@@ -209,6 +222,15 @@ def main():
         err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
         check(not err and "nobody buys" not in t and "J1" in t, "J1 excluded: left out, no 'mark them DNP' check: "
               + next((ln.strip() for ln in t.splitlines() if "J1" in ln), "")[:120])
+        rows = hand_list(t)
+        check(rows is not None and any(r.split(",")[0].strip('"') == "J1" for r in rows[1:]),
+              "J1 through-hole and out of the BOM: still in hand-solder.csv: " + str(rows)[:120])
+        m.tool("pcb_set_fields", {"parts": {"J1": {"dnp": True}}})
+        err, t = m.tool("export", {"fab": {"refill": False, "drc": False}})
+        rows = hand_list(t)
+        check(not err and (rows is None or not any(r.split(",")[0].strip('"') == "J1" for r in rows[1:])),
+              "J1 DNP: not in the hand-solder list: " + str(rows)[:120])
+        m.tool("pcb_set_fields", {"parts": {"J1": {"dnp": False}}})
     finally:
         m.close()
         server.stop()

@@ -323,6 +323,17 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
   for. Each gives its numbers and fixed limit. It means "this may be the model, not the
   circuit": check the stimulus you gave (a source holding a regulator's output, two sources on
   one net) and the part's data before you report it as a design finding.
+- `ratings (...)`: each part's stress against its rating from the data (resistor power,
+  capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout), e.g.
+  `R4 67 mW / 125 mW (54%)`; op-amp inputs past a rail are listed too. Pass your derating policy
+  as `derating: {"R*": 50, "C*": 80}` (% of the rating, longest glob wins) and only the parts over
+  it are listed; without it you get the highest 5 and anything over 100%. `no rating in the data`
+  means not checked, not fine: give the rating with `models {ref: {power | voltage | if, vr | pd |
+  vds, id | vin_max}}` from the datasheet, or report it as unchecked.
+- A `model check:` that says `rail pumping` is the circuit, not the model: an LDO cannot sink, so
+  current driven into its output (a clamp diode, a pull-up from a higher rail, an op-amp output)
+  that the rail's loads do not take pushes the rail up. Report it as a design finding with the
+  sources it names.
 - `not modelled:` lists, per model kind, what the built-in model leaves out (thermal shutdown,
   saturation, temperature ...); `tool_help simulate` says what each does to the result and which
   `models` key fills it in. Mention the ones that matter for your question when you report.
@@ -435,6 +446,11 @@ From a blank project, before placing parts:
    the pour that has none; `at: [[x, y], ...]` with `net`: vias just there, e.g. one a
    route's `via` waypoint can't make with no track to it) and `teardrops` (vias and through-hole pads; `smd=true` for SMD
    pads). Both are one `undo`, and both refill the zones.
+   Deleted stitching vias to make room for a route? Put the area back afterwards with
+   `stitch_vias {area: [x0, y0, x1, y1], spacing: <the spacing used the first time>, dry_run: true}`,
+   then without `dry_run`. The grid is fixed to the board, so the same spacing brings the vias back
+   where they were (a new track there blocks its point). Vias of the net nearby are kept clear of.
+   Without `spacing` the 5 mm default grid is used, which may add none in a small area.
 
 ## Schematic to board, placement
 
@@ -697,6 +713,50 @@ includes unsaved edits).
    and the bottom seen from below when parts are there; DNP parts crossed out). One `export`
    call can write all three: `{fab: {strict: true}, assembly: {}, schematic_pdf: {}}`. A
    `board_render {view: "3d"}` of each side shows the result to the user.
+
+## Fewer extended parts (JLCPCB setup fees)
+
+Each extended part type costs a setup fee at JLCPCB; basic and preferred types do not. When the
+user asks to cut the assembly cost:
+1. `export {fab: {}}`: its JLCPCB note lists the extended SMT types by LCSC number with their
+   refs (one type per number; through-hole ones are listed apart: a fee only if JLCPCB solders them).
+2. For each, `lcsc_search {like: "C85973", basic_only: true, live: 0}`. It searches with that part's
+   value, package and dielectric, a voltage rating at least as high and a tolerance at most as wide
+   (its first line says what it took). For an IC or another part without a value it uses the subcategory
+   and package; add `where` for the parameters that matter (`{"vout": "3.3", "iout": ">=300m"}`).
+   Nothing found means no basic part of that exact spec. Loosen one condition yourself
+   (`dielectric`, `tolerance`, `package`) and say why the loosened part still does the job
+   (a C0G filter capacitor going X7R does not).
+3. Merging types is a design decision: similar values in one role (pull-ups 4.7k and 10k,
+   decoupling 100 nF and 220 nF) could become one value. Propose it with the reason; do not do it
+   silently.
+4. Swap with `sch_set_fields {"C11": {"LCSC": "C1588", "Value": "..."}}` (or `lcsc_match pick`),
+   `sync_pcb`, then run `simulate` again on the circuits you touched, and run `audit`. Run `export {fab}`
+   again for the new count and fee.
+
+## A bring-up table (what to measure on the first board)
+
+When the user wants a power-on checklist, build it from facts the tools give and say where each
+number comes from:
+1. Nets to measure: the input supply, each regulator's output, the analog supplies (after a
+   bead), references, bias points, and key outputs (a buffer's output, a divider's tap).
+2. Expected value and range: `simulate` op on the circuit that sets each net (`around` the
+   regulators / references / buffers, `sources` for the input, `loads` for what the rail feeds).
+   A supply fed through a ferrite bead or resistor is `sources {net: null}`. `corners: true`
+   moves every R / C / L together, so a divider's ratio does not move. For a divider's range set the two
+   resistors to opposite ends with `models {R6: {r: ...}, R7: {r: ...}}`. A regulator's or reference's output
+   accuracy is not in the model: take its range from the datasheet (e.g. ±2%). A net with no
+   model (an ADC's internal reference, a part left out) is "unknown": say so, do not guess.
+3. Where to probe: `query_net {net}` lists each pad with its layer and position; `THT` marks a
+   through-hole pad (reachable from both sides). Prefer a test point (TP*), then a through-hole
+   pad, then a two-terminal part's pad on the top side (a capacitor or resistor on the net). Avoid
+   IC pins with fine pitch, the bottom side, and pads under a part body (QFN centre pads,
+   connectors' inner pins).
+   Give each point its ground reference: the nearest GND pad of the same kind (`query_area`
+   around the point).
+4. The table: net, probe point (ref.pin and x, y mm), expected, range, source of the number
+   (simulate / datasheet / unknown). Then `board_render {marks: [[x, y, "label"], ...]}` puts the
+   points on a picture for the user.
 
 ## Repeated work
 

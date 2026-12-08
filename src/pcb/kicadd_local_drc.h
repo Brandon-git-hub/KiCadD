@@ -23,8 +23,11 @@ namespace kicadd
 {
 
 /// Test aFootprints against their neighbourhood (and each other). Zone fills are not
-/// tested: they are stale until refilled and would report phantom shorts.
-std::vector<board::DrcViolation> RunLocalDrc( BOARD* aBoard, const std::vector<FOOTPRINT*>& aFootprints );
+/// tested: they are stale until refilled and would report phantom shorts. A footprint need not
+/// be on the board (a swap's dry run: the new one parented to it, in the old one's place);
+/// aIgnore are the board's footprints left out of the neighbourhood (the old one it replaces).
+std::vector<board::DrcViolation> RunLocalDrc( BOARD* aBoard, const std::vector<FOOTPRINT*>& aFootprints,
+                                              const std::vector<const FOOTPRINT*>& aIgnore = {} );
 
 } // namespace kicadd
 

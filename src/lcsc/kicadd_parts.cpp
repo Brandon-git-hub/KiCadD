@@ -692,7 +692,7 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
 
         if( sqlite3_prepare_v2( db->db,
                                 "SELECT lcsc, mfr, manufacturer, package, description, basic, preferred, stock, price, "
-                                "subcategory, value, unit, voltage, dielectric, tolerance FROM parts WHERE lcsc = ?",
+                                "subcategory, value, unit, voltage, dielectric, tolerance, power, current FROM parts WHERE lcsc = ?",
                                 -1, &one.st, nullptr ) != SQLITE_OK
             || ( !names.empty()
                  && sqlite3_prepare_v2( db->db, "SELECT name, value, cond FROM params WHERE lcsc = ?", -1, &par.st, nullptr ) != SQLITE_OK ) )
@@ -735,6 +735,8 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
             h->set_voltage( sqlite3_column_double( one.st, 12 ) );
             h->set_dielectric( text( one.st, 13 ) );
             h->set_tolerance( sqlite3_column_double( one.st, 14 ) );
+            h->set_power( sqlite3_column_double( one.st, 15 ) );
+            h->set_current( sqlite3_column_double( one.st, 16 ) );
 
             if( par.st )
             {

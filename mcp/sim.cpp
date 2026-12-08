@@ -659,13 +659,13 @@ const std::vector<MODEL_DEF>& modelDefs()
     static const std::vector<MODEL_DEF> defs = {
         { "R", "resistor",
           { { "tempco", "the value is the same at any temperature", "" },
-            { "parasitic L / C", "flat to any frequency", "" } }, { "r", "tol" } },
+            { "parasitic L / C", "flat to any frequency", "" } }, { "r", "tol", "power" } },
         { "C", "capacitor",
           { { "temperature", "C, ESR and the DC bias loss at 25 °C", "" },
             { "ageing", "class 2 MLCCs lose C over time (a few % per decade of hours)", "" },
             { "bias in tran / ac", "C_eff is set once from the op (or the window's average) and stays fixed while the voltage moves", "dc_bias" },
             { "ESR vs frequency", "one ESR at every frequency", "esr" },
-            { "leakage, reverse bias", "a polarised capacitor is a capacitor either way round (reverse bias is said)", "" } }, { "c", "esr", "esl", "dc_bias", "tol" } },
+            { "leakage, reverse bias", "a polarised capacitor is a capacitor either way round (reverse bias is said)", "" } }, { "c", "esr", "esl", "dc_bias", "tol", "voltage" } },
         { "L", "inductor",
           { { "saturation", "the inductance holds at any current (Isat is said with the peak)", "" },
             { "core loss", "only the DCR dissipates", "dcr" },
@@ -677,22 +677,22 @@ const std::vector<MODEL_DEF>& modelDefs()
           { { "junction capacitance", "switches instantly apart from trr", "" },
             { "reverse recovery shape", "trr (when given) as a transit time only", "trr" },
             { "reverse leakage", "no Ir: reverse current is the model's IS only", "" },
-            { "temperature", "Vf at 25 °C", "" } }, { "vf", "if", "rs", "trr" } },
+            { "temperature", "Vf at 25 °C", "" } }, { "vf", "if", "rs", "trr", "vr" } },
         { "Z", "Zener",
           { { "knee shape", "breakdown is exponential at Izt, then Zzt per amp", "izt, zzt" },
             { "junction capacitance", "", "" },
-            { "temperature", "Vz at 25 °C (its tempco not applied)", "" } }, { "vf", "if", "rs", "trr", "vz", "zzt", "izt" } },
+            { "temperature", "Vz at 25 °C (its tempco not applied)", "" } }, { "vf", "if", "rs", "trr", "vz", "zzt", "izt", "pd" } },
         { "M", "MOSFET",
           { { "level 1", "square law; no subthreshold conduction, Rds(on) set at one Vgs", "rds_on, vgs_th" },
             { "temperature", "Rds(on) at 25 °C (it rises about 1.5-2 x hot)", "" },
             { "avalanche", "no breakdown at Vds(max)", "" },
-            { "capacitance vs voltage", "Ciss / Coss / Crss fixed", "" } }, { "vgs_th", "rds_on", "ciss", "coss", "crss" } },
+            { "capacitance vs voltage", "Ciss / Coss / Crss fixed", "" } }, { "vgs_th", "rds_on", "ciss", "coss", "crss", "vds", "id" } },
         { "LDO", "LDO",
           { { "thermal shutdown", "an overload stays at the current limit indefinitely", "" },
             { "output discharge", "off, the output decays through the load only", "" },
             { "reverse current", "output above input: leakage only (a part without reverse protection conducts through its body diode)", "" },
             { "dropout vs load", "one dropout at every current", "dropout" },
-            { "noise", "", "" } }, { "vout", "vref", "dropout", "iq", "iout", "psrr", "psrr_f", "psrr_hf", "loop_bw", "rout", "ilim", "soft_start", "uvlo" } },
+            { "noise", "", "" } }, { "vout", "vref", "dropout", "iq", "iout", "psrr", "psrr_f", "psrr_hf", "loop_bw", "rout", "ilim", "soft_start", "uvlo", "vin_max" } },
         { "OPAMP", "op-amp",
           { { "input common-mode range", "the inputs work from rail to rail", "" },
             { "output current limit", "25 Ω output resistance only", "" },
@@ -758,6 +758,7 @@ struct NETLIST
         std::string                        ref, kind;
         std::map<std::string, std::string> vec;
         std::map<std::string, double>      num;
+        std::map<std::string, std::string> node;   ///< its nodes by role (the ratings, rail pumping)
     };
 
     std::vector<CHECK> checks;
@@ -915,7 +916,7 @@ void passiveValues( PART& aP, std::string& aNote )
         aP.capKind = m.kind;
         aP.package = m.package;
         aP.dielectric = m.dielectric;
-        aP.vrated = m.vrated;
+        aP.vrated = aP.over.contains( "voltage" ) ? param( aP, "voltage" ) : m.vrated;
         aP.esr = m.esr;
         aP.esl = m.esl;
         aP.biasOn = m.biasOn;
@@ -1087,6 +1088,11 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             aP.notes = "0 Ω jumper: 1 mΩ";
 
         add( "R" + id + " " + a + " " + b + " " + fmt( jumper ? 1e-3 : aP.r * aScale, 6 ) );
+
+        // (its power for the ratings; and the current it drives into a rail, for rail pumping)
+        if( !jumper )
+            aN.checks.push_back( { s.ref(), "R", { { "v", vx( a, b ) } }, { { "r", aP.r } }, { { "a", a }, { "b", b } } } );
+
         return true;
     }
 
@@ -1102,6 +1108,7 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         add( "C" + id + " " + a + " kd_" + id + "_1 " + fmt( c, 6 ) );
         add( "R" + id + "_esr kd_" + id + "_1 kd_" + id + "_2 " + fmt( aP.esr, 4 ) );
         add( "L" + id + "_esl kd_" + id + "_2 " + b + " " + fmt( aP.esl, 4 ) );
+        aN.checks.push_back( { s.ref(), "C", { { "v", vx( a, b ) } }, {}, { { "a", a }, { "b", b } } } );
         return true;
     }
 
@@ -1181,6 +1188,7 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         const double is = iff / std::exp( vj / ( n * 0.02585 ) );
         std::string  model = "D(IS=" + fmt( is ) + " N=" + fmt( n ) + " RS=" + fmt( rs );
         std::string  what;
+        std::string  iz;   // the breakdown branch's current, cathode to anode (its power, the ratings)
 
         if( aP.kind == "Z" && hasParam( aP, "vz" ) )
         {
@@ -1201,6 +1209,7 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             const double isz = 1e-14;
             const double off = vz - 0.02585 * std::log( izt / isz ) - zzt * izt;
             add( "R" + id + "_zz " + b + " kd_" + id + "_z1 " + fmt( zzt ) );
+            iz = b == "0" ? "v(kd_" + id + "_z1)*(-1)/" + fmt( zzt ) : "v(" + b + ")/" + fmt( zzt ) + "-v(kd_" + id + "_z1)/" + fmt( zzt );
             add( "V" + id + "_zv kd_" + id + "_z1 kd_" + id + "_z2 " + fmt( off, 6 ) );
             add( "D" + id + "_z kd_" + id + "_z2 " + a + " kd_dz_" + id );
             aN.models.push_back( ".model kd_dz_" + id + " D(IS=" + fmt( isz ) + " N=1)" );
@@ -1223,7 +1232,11 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             add( "V" + d + "_di " + an + " kd_" + d + "_da 0" );
             add( "D" + d + " kd_" + d + "_da " + ca + " kd_d_" + id );
             aN.checks.push_back( { s.ref(), "D", { { "i", "i(v" + d + "_di)" }, { "v", vx( an, ca ) } },
-                                   { { "vz", aP.kind == "Z" && hasParam( aP, "vz" ) ? param( aP, "vz" ) : 0.0 } } } );
+                                   { { "vz", aP.kind == "Z" && hasParam( aP, "vz" ) ? param( aP, "vz" ) : 0.0 } },
+                                   { { "a", an }, { "k", ca } } } );
+
+            if( k == 0 && !iz.empty() )
+                aN.checks.back().vec["iz"] = iz;
         }
 
         aN.models.push_back( ".model kd_d_" + id + " " + model + ")" );
@@ -1286,7 +1299,7 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         add( "V" + id + "_di " + nd + " kd_" + id + "_d 0" );
         add( "M" + id + " kd_" + id + "_d " + ng + " " + ns + " " + ns + " kd_m_" + id );
         aN.checks.push_back( { s.ref(), "M", { { "i", "i(v" + id + "_di)" }, { "vgs", vx( ng, ns ) }, { "vds", vx( nd, ns ) } },
-                               { { "vth", vth }, { "pch", pch ? 1.0 : 0.0 } } } );
+                               { { "vth", vth }, { "pch", pch ? 1.0 : 0.0 } }, { { "d", nd }, { "s", ns } } } );
         aN.models.push_back( ".model kd_m_" + id + ( pch ? " PMOS" : " NMOS" ) + "(LEVEL=1 VTO=" + fmt( pch ? -vth : vth ) + " KP=" + fmt( kp )
                              + " LAMBDA=0.01)" );
 
@@ -1455,7 +1468,8 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         aN.currents.push_back( { s.ref() + " out", "i(v" + id + "_i)" } );
         aN.checks.push_back( { s.ref(), "LDO", { { "in", vx( nin, ng ) }, { "out", vx( nout, ng ) }, { "i", "i(v" + id + "_i)" } },
                                { { "set", adjustable ? 0.0 : vref }, { "drop", drop }, { "ilim", ilim },
-                                 { "iout", hasParam( aP, "iout" ) ? param( aP, "iout" ) : 0.0 } } } );
+                                 { "iout", hasParam( aP, "iout" ) ? param( aP, "iout" ) : 0.0 } },
+                               { { "out", nout } } } );
 
         auto src = [&]( const char* aId ) { return hasParam( aP, aId ) ? "" : " assumed"; };
 
@@ -1710,8 +1724,9 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             add( "B" + c + "_o " + k + "o 0 V=max(" + lo + ",min(" + hi + ",V(" + k + "1)))" );
             add( "R" + c + "_o " + k + "o " + no + " 25" );
             aN.checks.push_back( { s.ref(), "OPAMP", { { "o", "v(" + k + "o)" }, { "vp", vx( nvp, "0" ) }, { "vn", vx( nvn, "0" ) },
-                                                      { "io", no == "0" ? "v(" + k + "o)/25" : "v(" + k + "o)/25-v(" + no + ")/25" } },
-                                   { { "iout", hasParam( aP, "iout" ) ? param( aP, "iout" ) : 0.0 } } } );
+                                                      { "io", no == "0" ? "v(" + k + "o)/25" : "v(" + k + "o)/25-v(" + no + ")/25" },
+                                                      { "ip", vx( np, "0" ) }, { "in", vx( nn, "0" ) } },
+                                   { { "iout", hasParam( aP, "iout" ) ? param( aP, "iout" ) : 0.0 } }, { { "o", no } } } );
 
             if( clamp )
             {
@@ -1841,8 +1856,11 @@ std::string findNgspice()
     return {};
 }
 
-/// run aExe with aArgs, at most aTimeoutS seconds; the exit code, -1 not started, -2 timed out
-int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, int aTimeoutS )
+/// run aExe with aArgs, at most aTimeoutS seconds; the exit code, -1 not started, -2 timed out.
+/// No shell. Its stdout / stderr into the files aOut / aErr ("": discarded); an aExe without a
+/// directory is looked up on the PATH
+int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, int aTimeoutS, const std::string& aOut = "",
+                const std::string& aErr = "" )
 {
 #ifdef _WIN32
     auto wide = []( const std::string& s )
@@ -1865,7 +1883,37 @@ int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, 
     PROCESS_INFORMATION pi = {};
     si.cb = sizeof( si );
 
-    if( !CreateProcessW( nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi ) )
+    // the output files, inherited as its stdout / stderr
+    SECURITY_ATTRIBUTES sa = { sizeof( sa ), nullptr, TRUE };
+    auto                openFile = [&]( const std::string& aPath, DWORD aAccess, DWORD aCreate )
+    {
+        return CreateFileW( aPath.empty() ? L"NUL" : wide( aPath ).c_str(), aAccess, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, aCreate,
+                            FILE_ATTRIBUTE_NORMAL, nullptr );
+    };
+    const bool redirect = !aOut.empty() || !aErr.empty();
+    HANDLE     hin = INVALID_HANDLE_VALUE, hout = INVALID_HANDLE_VALUE, herr = INVALID_HANDLE_VALUE;
+
+    if( redirect )
+    {
+        hin = openFile( "", GENERIC_READ, OPEN_EXISTING );
+        hout = openFile( aOut, GENERIC_WRITE, CREATE_ALWAYS );
+        herr = openFile( aErr, GENERIC_WRITE, CREATE_ALWAYS );
+        si.dwFlags |= STARTF_USESTDHANDLES;
+        si.hStdInput = hin;
+        si.hStdOutput = hout;
+        si.hStdError = herr;
+    }
+
+    const BOOL started = CreateProcessW( nullptr, cmd.data(), nullptr, nullptr, redirect ? TRUE : FALSE, CREATE_NO_WINDOW, nullptr,
+                                         nullptr, &si, &pi );
+
+    for( HANDLE h : { hin, hout, herr } )
+    {
+        if( h != INVALID_HANDLE_VALUE )
+            CloseHandle( h );
+    }
+
+    if( !started )
         return -1;
 
     DWORD w = WaitForSingleObject( pi.hProcess, (DWORD) aTimeoutS * 1000 );
@@ -1898,8 +1946,8 @@ int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, 
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init( &fa );
     posix_spawn_file_actions_addopen( &fa, 0, "/dev/null", O_RDONLY, 0 );
-    posix_spawn_file_actions_addopen( &fa, 1, "/dev/null", O_WRONLY, 0 );
-    posix_spawn_file_actions_addopen( &fa, 2, "/dev/null", O_WRONLY, 0 );
+    posix_spawn_file_actions_addopen( &fa, 1, aOut.empty() ? "/dev/null" : aOut.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600 );
+    posix_spawn_file_actions_addopen( &fa, 2, aErr.empty() ? "/dev/null" : aErr.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600 );
 
     // a relocated ngspice tree (macOS bundle: bin/ngspice, share/ngspice/scripts/spinit,
     // lib/ngspice/*.cm): SPICE_LIB_DIR tells it where spinit is, and that spinit names its code
@@ -1923,7 +1971,8 @@ int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, 
     envp.push_back( nullptr );
 
     pid_t pid = 0;
-    int   rc = posix_spawn( &pid, aExe.c_str(), &fa, nullptr, argv.data(), envp.data() );
+    int   rc = aExe.find( '/' ) == std::string::npos ? posix_spawnp( &pid, aExe.c_str(), &fa, nullptr, argv.data(), envp.data() )
+                                                     : posix_spawn( &pid, aExe.c_str(), &fa, nullptr, argv.data(), envp.data() );
     posix_spawn_file_actions_destroy( &fa );
 
     if( rc != 0 )
@@ -2244,7 +2293,13 @@ std::string SimulateDescription()
            "stuck at Vin - dropout over its setpoint, current backwards through a pass element / an off MOSFET / a diode outside "
            "breakdown, an op-amp output past its rails or driving with its supply at 0 V, an LDO delivering with its input at 0 V, a source "
            "absorbing, a source feeding only regulators / op-amps / capacitors that delivers over 3 x the loads and their rated outputs): a breach adds a \"model check:\" line with the "
-           "numbers and the fixed limit. It flags a result that may be the model's, not the design." + unmodelledHelp();
+           "numbers and the fixed limit. It flags a result that may be the model's, not the design. Rail pumping is the "
+           "circuit's: a regulator's output over its setpoint with its pass element off and its input there, with what drives "
+           "current into the rail (an LDO does not sink). Ratings: after op / tran / dc, each part's stress against its rating "
+           "(resistor power, capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout; op-amp inputs past "
+           "a rail): from the data, models {ref: {power, voltage, if, vr, pd, vds, id, vin_max}} override; power and current "
+           "steady (tran: the window's average), voltage the peak. derating {glob: %} lists the parts over their limit; "
+           "without it the highest 5 and any over 100%. A part with no rating in the data is said, not passed." + unmodelledHelp();
 }
 
 
@@ -2259,7 +2314,8 @@ std::vector<params::PARAM> SimulateParams()
         { "vgs_th", "V" }, { "rds_on", "Ω" }, { "ciss", "F" }, { "coss", "F" }, { "crss", "F" }, { "vout", "V" }, { "vref", "V" },
         { "dropout", "V" }, { "iq", "A" }, { "iout", "A" }, { "psrr", "dB" }, { "psrr_f", "Hz" }, { "psrr_hf", "dB" }, { "loop_bw", "Hz" },
         { "rout", "Ω" }, { "ilim", "A" }, { "soft_start", "s" }, { "uvlo", "V" }, { "gbw", "Hz" }, { "slew", "V/µs" }, { "vos", "V" },
-        { "ib", "A" }, { "rr_out", "1 / 0" }, { "input_clamp", "1 / 0" }
+        { "ib", "A" }, { "rr_out", "1 / 0" }, { "input_clamp", "1 / 0" }, { "power", "W" }, { "voltage", "V" }, { "vr", "V" },
+        { "pd", "W" }, { "vds", "V" }, { "id", "A" }, { "vin_max", "V" }
     };
     std::vector<PARAM> keys = { Boolean( "exclude", "leave the part out" ),
                                 String( "kind", "a built-in model: ldo, opamp, r, c, l, d, zener, mosfet, bead" ).Check( []( json& v )
@@ -2299,6 +2355,7 @@ std::vector<params::PARAM> SimulateParams()
                      "{source: \"VIN\", from: 0, to: 5, step: \"10m\"}" ).Flat(),
              Boolean( "plot" ), Strings( "probes" ), Number( "settle_pct" ).Range( 0.01, 50 ).Default( 2 ), Boolean( "corners" ),
              Boolean( "dc_bias" ), Map( "models", Object( "", keys ).Flat() ), Boolean( "netlist" ),
+             Map( "derating", Number( "" ).Range( 1, 1000 ) ).Doc( "ref glob -> % of its rating, e.g. {\"R*\": 50, \"C*\": 80}" ),
              Any( "rshunt", {} ).Doc( "each node's leak to ground: default 1T, \"off\": none" )
                      .Check( []( json& v )
                      {
@@ -2728,7 +2785,8 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 lo += ( lo.empty() ? "" : "; " ) + p.sch->ref() + " " + p.sch->value() + " (" + p.why + ")";
         }
 
-        return fail( "supplies with no source and no voltage in their name: " + l + " (sources {net: volts})"
+        return fail( "supplies with no source and no voltage in their name: " + l + " (sources {net: volts}; "
+                     "{net: null} when a part in the region feeds it, a ferrite bead or a resistor from another rail)"
                      + ( lo.empty() ? "" : "\nleft out (their pins open): " + lo ) );
     }
 
@@ -2926,6 +2984,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     bool biasPass = false;
     std::vector<NETLIST::CHECK> checks;   // the nominal run's (1c)
     std::string                 checksSkipped;
+    std::string                 ratingsSkipped;
 
     auto build = [&]( double aScale, std::vector<std::string>& aVectors, std::vector<std::string>& aLabels ) -> std::string
     {
@@ -3013,16 +3072,20 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             // then no checks, said
             if( !biasPass && aScale == 1.0 && analysis != "ac" )
             {
-                std::vector<std::string> cv, cl;
+                // (the resistors' and capacitors' voltages, for the ratings only, come last: they
+                // are the first left out when the run would read too many)
+                std::vector<std::string> cv, cl, rv, rl;
 
                 for( size_t ci = 0; ci < n.checks.size(); ++ci )
                 {
+                    const bool rating = n.checks[ci].kind == "R" || n.checks[ci].kind == "C";
+
                     for( const auto& [role, expr] : n.checks[ci].vec )
                     {
                         if( expr != "0" )
                         {
-                            cv.push_back( expr );
-                            cl.push_back( "chk:" + std::to_string( ci ) + ":" + role );
+                            ( rating ? rv : cv ).push_back( expr );
+                            ( rating ? rl : cl ).push_back( "chk:" + std::to_string( ci ) + ":" + role );
                         }
                     }
                 }
@@ -3047,6 +3110,16 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 {
                     aVectors.insert( aVectors.end(), cv.begin(), cv.end() );
                     aLabels.insert( aLabels.end(), cl.begin(), cl.end() );
+
+                    if( aVectors.size() + rv.size() > 160 )
+                    {
+                        ratingsSkipped = std::to_string( rv.size() ) + " resistors' and capacitors' voltages: more vectors than one run reads";
+                    }
+                    else
+                    {
+                        aVectors.insert( aVectors.end(), rv.begin(), rv.end() );
+                        aLabels.insert( aLabels.end(), rl.begin(), rl.end() );
+                    }
                 }
             }
 
@@ -3642,6 +3715,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         }
 
         auto col = [&]( const std::string& aLabel ) { return column( nom, lab, aLabel ); };
+        const bool anyModelCheck = std::any_of( checks.begin(), checks.end(), []( const NETLIST::CHECK& c ) { return c.kind != "R" && c.kind != "C"; } );
         auto val = [&]( const std::vector<double>* v, size_t i ) { return v && i < v->size() ? ( *v )[i] : 0.0; };
 
         // the share of the run (or of the window) where aPred holds, and the worst aMeasure there
@@ -3836,6 +3910,351 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             }
         }
 
+        // --- rail pumping (N-2): a regulator's output held up by current driven into its rail while
+        // its pass element is off, with its input there (not in dropout, not off): an LDO does not
+        // sink, so what flows in (a clamp diode, a resistor from a higher net, an op-amp output) and
+        // what the rail's loads do not take raises the rail. The circuit's, not the model's
+        // (steady: the window's average for tran, the sweep's worst for dc)
+        auto steady = [&]( auto aF )
+        {
+            double sum = 0, wt = 0, most = -1e300;
+
+            for( size_t i = 0; i < nx; ++i )
+            {
+                const double y = aF( i );
+                most = std::max( most, y );
+
+                if( analysis == "tran" && x[i] >= tstop - window )
+                {
+                    sum += y * w[i];
+                    wt += w[i];
+                }
+            }
+
+            return nx == 0 ? 0.0 : analysis == "tran" ? ( wt > 0 ? sum / wt : aF( nx - 1 ) ) : analysis == "dc" ? most : aF( nx - 1 );
+        };
+        auto peak = [&]( auto aF )
+        {
+            double most = nx ? -1e300 : 0.0;
+
+            for( size_t i = 0; i < nx; ++i )
+                most = std::max( most, aF( i ) );
+
+            return analysis == "op" && nx ? aF( nx - 1 ) : most;
+        };
+        auto vecOf = [&]( size_t aCi, const char* aRole ) { return col( "chk:" + std::to_string( aCi ) + ":" + aRole ); };
+
+        // the current each part drives into node aNode (steady, positive in), by ref
+        auto into = [&]( const std::string& aNode )
+        {
+            std::map<std::string, double> in;
+
+            for( size_t ci = 0; ci < checks.size(); ++ci )
+            {
+                const NETLIST::CHECK& c = checks[ci];
+                auto                  nd = [&]( const char* r ) { auto it = c.node.find( r ); return it == c.node.end() ? std::string() : it->second; };
+                double                i = 0;
+
+                if( c.kind == "R" && ( nd( "a" ) == aNode ) != ( nd( "b" ) == aNode ) )
+                {
+                    const auto*  v = vecOf( ci, "v" );
+                    const double sg = nd( "b" ) == aNode ? 1 : -1, r = c.num.at( "r" );
+
+                    if( v && r > 0 )
+                        i = steady( [&]( size_t k ) { return sg * val( v, k ) / r; } );
+                }
+                else if( c.kind == "D" && nd( "k" ) == aNode && nd( "a" ) != aNode )
+                {
+                    const auto* v = vecOf( ci, "i" );
+                    i = v ? steady( [&]( size_t k ) { return val( v, k ); } ) : 0;
+                }
+                else if( c.kind == "OPAMP" && nd( "o" ) == aNode )
+                {
+                    const auto* v = vecOf( ci, "io" );
+                    i = v ? steady( [&]( size_t k ) { return val( v, k ); } ) : 0;
+                }
+
+                if( i > 0 )
+                    in[c.ref] += i;
+            }
+
+            return in;
+        };
+
+        for( size_t ci = 0; ci < checks.size(); ++ci )
+        {
+            const NETLIST::CHECK& c = checks[ci];
+
+            if( c.kind != "LDO" || !c.node.count( "out" ) )
+                continue;
+
+            const auto *vin = vecOf( ci, "in" ), *vo = vecOf( ci, "out" ), *io = vecOf( ci, "i" );
+            const double set = c.num.at( "set" );
+            double       worst = 0;
+
+            // off with its input there: under 10 µA out, Vin over 0.5 V (the rail may be pushed past
+            // it), the output over 0.1 V (and over its setpoint by 2%, when it is known)
+            const double f = share( [&]( size_t i )
+                                    {
+                                        const double o = val( vo, i );
+                                        return val( io, i ) < 1e-5 && val( vin, i ) > 0.5 && o > 0.1 && ( set <= 0 || o > set * 1.02 );
+                                    },
+                                    [&]( size_t i ) { return val( vo, i ); }, true, worst );
+
+            if( f < 0.2 )
+                continue;
+
+            std::map<std::string, double> in = into( c.node.at( "out" ) );
+            double                        sum = 0;
+            std::vector<std::pair<double, std::string>> by;
+
+            for( const auto& [ref, i] : in )
+            {
+                sum += i;
+                by.emplace_back( i, ref );
+            }
+
+            if( sum < 1e-5 )
+                continue;
+
+            std::sort( by.rbegin(), by.rend() );
+            std::string who;
+
+            for( size_t k = 0; k < by.size() && k < 4; ++k )
+                who += ( who.empty() ? "" : ", " ) + by[k].second + " " + FormatSI( by[k].first, "A" );
+
+            if( by.size() > 4 )
+                who += ", +" + std::to_string( by.size() - 4 );
+
+            mc.insert( mc.begin(), c.ref + "'s output pushed up to " + mv( worst ) + ( set > 0 ? " (its setpoint " + mv( set ) + ")" : "" )
+                                       + " with its pass element off (under 10 µA out) " + howLong( f, true ) + ": " + FormatSI( sum, "A" )
+                                       + " driven into the rail (" + who + ") is more than its loads draw, and an LDO does not sink "
+                                       "current (the circuit's, not the model's: rail pumping)" );
+        }
+
+        // --- the ratings (N-2): each part's stress against its rating, from the data or models
+        // (power / current: steady; voltage: the run's peak). Facts: a derating policy is the
+        // agent's (derating {glob: %}); without one the highest few, and any over 100%
+        struct RATE
+        {
+            std::string ref, what, unit;
+            double      at = 0, rated = 0;
+        };
+
+        std::vector<RATE>             rates;
+        std::vector<std::string>      noData, unread;
+        std::map<std::string, double> opPast;   // op-amp: its inputs' worst past a rail
+        std::set<std::string>         rated;
+
+        auto partOf = [&]( const std::string& aRef ) -> const PART*
+        {
+            for( const PART& p : parts )
+            {
+                if( p.sch->ref() == aRef )
+                    return &p;
+            }
+
+            return nullptr;
+        };
+        auto rate = [&]( const std::string& aRef, const std::string& aWhat, double aAt, double aRated, const std::string& aUnit )
+        {
+            for( RATE& r : rates )
+            {
+                if( r.ref == aRef && r.what == aWhat )
+                {
+                    r.at = std::max( r.at, aAt );
+                    return;
+                }
+            }
+
+            rates.push_back( { aRef, aWhat, aUnit, aAt, aRated } );
+        };
+        // a rating: models first, then the index's parameter, then its rating column
+        auto ratingOf = [&]( const PART& p, const char* aKey, double aColumn ) { return hasParam( p, aKey ) ? param( p, aKey ) : aColumn; };
+
+        for( size_t ci = 0; ci < checks.size(); ++ci )
+        {
+            const NETLIST::CHECK& c = checks[ci];
+            const PART*           p = partOf( c.ref );
+
+            if( !p )
+                continue;
+
+            const kb::LcscHit* h = p->hit;
+            bool               any = false;
+
+            if( c.kind == "R" || c.kind == "C" )
+            {
+                const auto* v = vecOf( ci, "v" );
+
+                if( !v )
+                {
+                    unread.push_back( c.ref );
+                    continue;
+                }
+
+                if( c.kind == "R" )
+                {
+                    const double pr = ratingOf( *p, "power", h ? h->power() : 0 ), r = c.num.at( "r" );
+
+                    if( ( any = pr > 0 && r > 0 ) )
+                        rate( c.ref, "", steady( [&]( size_t k ) { return val( v, k ) * val( v, k ) / r; } ), pr, "W" );
+                }
+                else if( ( any = p->vrated > 0 ) )
+                {
+                    rate( c.ref, "", peak( [&]( size_t k ) { return std::fabs( val( v, k ) ); } ), p->vrated, "V" );
+                }
+            }
+            else if( c.kind == "D" )
+            {
+                const auto *i = vecOf( ci, "i" ), *v = vecOf( ci, "v" ), *iz = vecOf( ci, "iz" );
+
+                if( p->kind == "Z" )
+                {
+                    const double pd = hasParam( *p, "pd" ) ? param( *p, "pd" ) : h ? h->power() : 0;
+
+                    if( ( any = pd > 0 ) )
+                        rate( c.ref, "", steady( [&]( size_t k ) { return std::fabs( val( v, k ) ) * ( std::fabs( val( i, k ) ) + std::fabs( val( iz, k ) ) ); } ),
+                              pd, "W" );
+                }
+                else
+                {
+                    const double ifr = ratingOf( *p, "if", h ? h->current() : 0 ), vr = ratingOf( *p, "vr", h ? h->voltage() : 0 );
+
+                    if( ifr > 0 )
+                        rate( c.ref, "If", steady( [&]( size_t k ) { return std::max( val( i, k ), 0.0 ); } ), ifr, "A" );
+
+                    if( vr > 0 )
+                        rate( c.ref, "Vr", peak( [&]( size_t k ) { return std::max( -val( v, k ), 0.0 ); } ), vr, "V" );
+
+                    any = ifr > 0 || vr > 0;
+                }
+            }
+            else if( c.kind == "M" )
+            {
+                const auto * i = vecOf( ci, "i" ), *vds = vecOf( ci, "vds" );
+                const double vm = ratingOf( *p, "vds", h ? h->voltage() : 0 ), im = ratingOf( *p, "id", h ? h->current() : 0 );
+
+                if( vm > 0 )
+                    rate( c.ref, "Vds", peak( [&]( size_t k ) { return std::fabs( val( vds, k ) ); } ), vm, "V" );
+
+                if( im > 0 )
+                    rate( c.ref, "Id", steady( [&]( size_t k ) { return std::fabs( val( i, k ) ); } ), im, "A" );
+
+                any = vm > 0 || im > 0;
+            }
+            else if( c.kind == "LDO" )
+            {
+                const auto * vin = vecOf( ci, "in" ), *i = vecOf( ci, "i" );
+                const double vm = ratingOf( *p, "vin_max", h ? h->voltage() : 0 ), im = c.num.at( "iout" );
+
+                if( vm > 0 )
+                    rate( c.ref, "Vin", peak( [&]( size_t k ) { return val( vin, k ); } ), vm, "V" );
+
+                if( im > 0 )
+                    rate( c.ref, "Iout", steady( [&]( size_t k ) { return std::max( val( i, k ), 0.0 ); } ), im, "A" );
+
+                any = vm > 0 || im > 0;
+            }
+            else if( c.kind == "OPAMP" )
+            {
+                const auto *vp = vecOf( ci, "vp" ), *vn = vecOf( ci, "vn" ), *ip = vecOf( ci, "ip" ), *in = vecOf( ci, "in" );
+                const double past = peak( [&]( size_t k )
+                                          {
+                                              const double a = val( ip, k ), b = val( in, k ), hi = val( vp, k ), lo = val( vn, k );
+                                              return std::max( { a - hi, b - hi, lo - a, lo - b } );
+                                          } );
+                opPast[c.ref] = std::max( opPast.count( c.ref ) ? opPast[c.ref] : -1e300, past );
+                any = true;
+            }
+            else
+            {
+                continue;
+            }
+
+            if( any )
+                rated.insert( c.ref );
+        }
+
+        for( const NETLIST::CHECK& c : checks )
+        {
+            if( !rated.count( c.ref ) && std::find( noData.begin(), noData.end(), c.ref ) == noData.end()
+                && std::find( unread.begin(), unread.end(), c.ref ) == unread.end() && c.kind != "OPAMP" )
+                noData.push_back( c.ref );
+        }
+
+        // the derating limits: the longest glob that matches the ref (the most specific)
+        const json derate = a.value( "derating", json::object() );
+        auto       limitOf = [&]( const std::string& aRef ) -> double
+        {
+            double      lim = -1;
+            size_t      len = 0;
+
+            for( const auto& [glob, pct] : derate.items() )
+            {
+                if( pct.is_number() && kicadd::names::WildMatch( glob, aRef ) && ( lim < 0 || glob.size() > len ) )
+                {
+                    lim = pct.get<double>();
+                    len = glob.size();
+                }
+            }
+
+            return lim;
+        };
+
+        std::sort( rates.begin(), rates.end(), []( const RATE& l, const RATE& r ) { return l.at / l.rated > r.at / r.rated; } );
+        std::string rt;
+        size_t      shown = 0, within = 0;
+        double      nextPct = -1;
+
+        for( const RATE& r : rates )
+        {
+            const double pct = r.at / r.rated * 100, lim = limitOf( r.ref );
+            const bool   over = lim >= 0 ? pct > lim : pct > 100;
+
+            if( !over && ( !derate.empty() || shown >= 5 ) )
+            {
+                within++;
+
+                if( nextPct < 0 )
+                    nextPct = pct;
+
+                continue;
+            }
+
+            rt += "\n  " + r.ref + ( r.what.empty() ? "" : " " + r.what ) + " " + FormatSI( r.at, r.unit ) + " / " + FormatSI( r.rated, r.unit ) + " ("
+                  + fmt( pct, 3 ) + "%)" + ( pct > 100 ? " [over its rating]" : over ? " [over " + fmt( lim, 3 ) + "%]" : "" );
+            shown++;
+        }
+
+        if( within )
+            rt += "\n  " + std::to_string( within ) + ( derate.empty() ? " more" : " within their limits" ) + ", the highest " + fmt( nextPct, 3 ) + "%";
+
+        for( const auto& [ref, past] : opPast )
+        {
+            if( past > 0.05 )
+                rt += "\n  " + ref + " an input " + mv( past ) + " past its supply rail [past its rail]";
+        }
+
+        if( !noData.empty() )
+        {
+            std::string l;
+
+            for( size_t k = 0; k < noData.size() && k < 12; ++k )
+                l += ( l.empty() ? "" : " " ) + noData[k];
+
+            rt += "\n  no rating in the data (not checked): " + l + ( noData.size() > 12 ? " +" + std::to_string( noData.size() - 12 ) : "" )
+                  + " -- models {ref: {power | voltage | if, vr | pd | vds, id | vin_max}}";
+        }
+
+        if( !ratingsSkipped.empty() )
+            rt += "\n  not read: " + ratingsSkipped;
+
+        if( !rt.empty() )
+            out += std::string( "\nratings (" ) + ( analysis == "tran" ? "power / current: the window's average; voltage: the run's peak"
+                                                   : analysis == "dc"  ? "the sweep's worst" : "at the operating point" )
+                   + ( derate.empty() ? "; no derating given: the highest 5 and any over 100%" : "; derating limits as given" ) + "):" + rt;
+
         // the sources: one at 0 V that delivers; one that absorbs; one delivering what nothing declared draws
         for( size_t si = 0; si < srcs.size(); ++si )
         {
@@ -3847,7 +4266,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             const std::vector<double>* iv = col( "src:" + std::to_string( si ) );
             const std::vector<double>* vv = col( "chk:src:" + std::to_string( si ) );
 
-            if( !iv || !vv || checks.empty() )
+            if( !iv || !vv || !anyModelCheck )
                 continue;
 
             // steady: tran the window's average, op the point, dc the worst of the sweep; delivering
@@ -4147,6 +4566,13 @@ sim::CAP_MODEL sim::CapModel( const std::string& aValue, const std::string& aTex
              + FormatSI( m.esl, "H", 2 ) + ( esrGiven && eslGiven ? "" : " (est.: typical for " + m.kind + ( m.package.empty() ? "" : " " + m.package ) + ")" )
              + ( assumed.empty() ? "" : "; " + assumed );
     return m;
+}
+
+
+int sim::RunProgram( const std::string& aExe, const std::vector<std::string>& aArgs, int aTimeoutS, const std::string& aOut,
+                     const std::string& aErr )
+{
+    return runProgram( aExe, aArgs, aTimeoutS, aOut, aErr );
 }
 
 

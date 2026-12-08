@@ -2,7 +2,7 @@
      {{UPSTREAM}} is filled from patches/UPSTREAM_BASE; build info and SHA-256 are appended. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；49 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；50 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)。
@@ -16,6 +16,16 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 ## 這一版（beta.18）
 - **`route` 從走線中段出發或接到走線中段：** 之前 router 會沿著既有走線再鋪一段完全重疊的線，長度也一起算進去，所以回報成 2.6～5 倍。現在重疊的部分不再畫，回應只算新增的走線長度，並註明有接到既有走線、沿著它走了多少。
 - **出廠檔的 JLCPCB 零件統計：** 改依 LCSC 料號計算，同一料號出現在 BOM 兩行（例如不同顏色、值不一樣的香蕉座）只算一種。費用只計 SMT 零件；通孔的 extended 零件另外列出，只有請 JLCPCB 代焊時才收費。
+- **手焊採購清單：** `export {fab}` 另外輸出 `<板名>-hand-solder.csv`（位號、值、封裝、數量），收錄沒有 LCSC 料號的零件，以及標了 exclude_from_bom 的通孔零件（排針、香蕉座等），DNP 不收。回應會註明這個檔案。
+- **`board_diff {git: "HEAD~1"}`：** 和板子在 git 某個版本的樣子比較（HEAD、HEAD~1、tag、commit 都可以）。在板子所在的 git repo 取出那個版本，再走原本的檔案比對；不是 git repo、版本不存在、檔案不在那個版本時會說明原因。git 直接執行，不經過 shell（Windows 需要 git 在 PATH 上）。
+- **新工具 `cleanup_tracks`（60 → 61 個工具）：** 包裝 KiCad 的 Cleanup Tracks & Vias，一次清理是一個 undo。預設處理重複走線、共線合併、疊在一起的過孔；懸空走線（`remove_dangling`）、只接一層的過孔、焊盤內走線、跨網路線段要指定才處理（懸空會連佈線到一半的線一起刪）。`dry_run` 依類別計數，`nets` 限定網路。適合手改過、匯入或舊的板子。
+- **`lcsc_search {like: "C85973"}`：** 用某顆零件的規格當搜尋條件：值、封裝、介質相同，耐壓不低於、誤差不大於原件；IC 這類沒有值的零件則用同子類別加同封裝。第一行寫明取用了哪些條件。加上 `basic_only` 就是找同規格的 basic 料，省 extended 換料費。
+- **`query_net` / `query_area`：** 通孔焊盤標 `THT`（之前只是不寫層）。
+- **模擬：** supply 沒有電源時的錯誤訊息，補上「由區域內零件供電（ferrite bead、電阻）時用 `{net: null}`」。
+- **skill：** 新增「上電驗證表」與「減少 extended 料（JLCPCB 換料費）」兩段流程，都已在類比前端板上實際跑過。另外補上刪過孔後用 `stitch_vias {area, spacing}` 補回的方法（用和第一次相同的 spacing，過孔就會回到原位）。
+- **模擬結果和額定值比對：** op / tran / dc 之後新增 `ratings` 段落，逐顆列出「實際值 / 額定值（%）」，例如 `R4 67 mW / 125 mW (54%)`。涵蓋電阻功率、電容耐壓、二極體 If / Vr、齊納 Pd、MOSFET Vds / Id、LDO Vin / Iout，以及運放輸入超出電源軌。額定值來自零件索引，也可用 `models` 覆寫。降額政策用 `derating: {"R*": 50}` 傳入；沒給時只列最高的 5 顆和超過 100% 的。查不到額定值的零件會列為「未檢查」，不會當成沒問題。
+- **換封裝的 dry run 也檢查短路：** `sync_pcb {update_footprints, dry_run}` 會把新封裝放到舊封裝的位置試一次，對周圍銅箔跑同一套局部 DRC，換之前就能看到「換完 R1 會和走線短路」。板子、undo 歷史、桌面版畫面都不會改變。
+- **rail pumping：** LDO 的輸出被灌入的電流推高（例如二極體鉗位到負載很輕的 3V3），而 LDO 本身已經不輸出電流時，會加一條 model check，寫明被推到幾 V、灌入多少電流、來自哪些零件。LDO 不能吸收電流，這是電路本身的問題，不是模型誤差。
 
 ## beta.17
 - **換封裝更安全：** `sync_pcb {update_footprints}` 換封裝後，欄位的位置、大小、圖層照舊（之前會回到新封裝的預設），並且只對換過的零件跑 DRC。新焊盤和既有走線短路或間距不足時，回應會直接說明。dry run 不再對換封裝的零件誤報「Do not place」，也不再把換封裝算成新增。

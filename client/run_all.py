@@ -174,6 +174,7 @@ def tests(a):
         ("hier", "headless", [], lambda w: py + [c("hier_e2e.py")] + b + k + ["--work", w]),
         ("sch_edit", "headless", [], lambda w: py + [c("sch_edit_e2e.py")] + b + k + ["--work", w]),
         ("swap", "headless", [], lambda w: py + [c("swap_e2e.py")] + b + k + ["--work", w]),
+        ("cleanup", "headless", [], lambda w: py + [c("cleanup_e2e.py")] + b + d + ["--work", w]),
         ("gaps", "headless", [], lambda w: py + [c("gaps_e2e.py")] + b + k + ["--work", w]
          + (["--index", a.index] if os.path.isfile(a.index) else [])),
         ("sch_doc", "headless", [], lambda w: py + [c("sch_doc_e2e.py")] + b + d + ["--work", w]),
