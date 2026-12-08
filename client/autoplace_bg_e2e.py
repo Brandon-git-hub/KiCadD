@@ -2,7 +2,7 @@
 
 usage: KiCadD/.venv/bin/python -I autoplace_bg_e2e.py --build BUILD_DIR --demos DEMOS_DIR --work DIR
 
-Needs the venv with the generated Python protos (docs/DEVLOG.md: Python client). """
+Needs the venv with the generated Python protos (README: Build from source, Tests). """
 import os, shutil, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from m5_e2e import Server

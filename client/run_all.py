@@ -218,7 +218,7 @@ def missing(a, needs):
         "index": (os.path.isfile(a.index), "no parts index at " + a.index),
         "index_gz": (os.path.isfile(a.index_gz), "no packed parts index at " + a.index_gz),
         "lcsc_cache": (os.path.isdir(a.lcsc_cache) and bool(os.listdir(a.lcsc_cache)), "no LCSC cache at " + a.lcsc_cache),
-        "venv": (os.path.isfile(a.venv), "no venv Python at " + a.venv + " (docs/DEVLOG.md: Python client)"),
+        "venv": (os.path.isfile(a.venv), "no venv Python at " + a.venv + " (README: Build from source, Tests)"),
         "ngspice": (os.path.isfile(a.ngspice), "no ngspice at " + a.ngspice + " (--ngspice, $KICADD_NGSPICE)"),
         "xvfb": (shutil.which("Xvfb") is not None and shutil.which("xdotool") is not None, "Xvfb / xdotool not installed"),
         "chromium": (shutil.which("chromium") is not None, "chromium not installed (the page test drives it with Playwright)"),

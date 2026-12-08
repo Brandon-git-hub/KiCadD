@@ -2,7 +2,7 @@
 
 Talks protobuf-over-NNG to `kicad-cli api-server`. Pure IPC: no SWIG, no
 `import pcbnew`, nothing installed into the system Python. Run it from an
-isolated venv (see KiCadD/docs/DEVLOG.md, "Python client").
+isolated venv (see KiCadD/README.md, "Build from source").
 """
 
 import os

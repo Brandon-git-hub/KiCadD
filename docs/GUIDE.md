@@ -1,7 +1,7 @@
 # KiCadD 使用說明（Beta）
 
 KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent 透過 MCP 一起設計電路圖和 PCB 的服務。
-這份文件是 beta 的固定說明（[English](GUIDE.en.md)）；每一版的改動寫在 release notes，開發紀錄在 [DEVLOG](DEVLOG.md)，接下來要做的事在 [ROADMAP](../ROADMAP.md)。
+這份文件是 beta 的固定說明（[English](GUIDE.en.md)）；每一版的改動寫在 release notes，接下來要做的事在 [ROADMAP](../ROADMAP.md)。
 
 ## 1. 安裝
 

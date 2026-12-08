@@ -24,7 +24,7 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **`lcsc_search {like}` 支援 IC：** LDO 比較輸出電壓、最大輸入電壓、輸出電流；op-amp 比較供電範圍和 rail-to-rail。索引裡沒有某項資料的零件不會被濾掉，排在後面並標 `[no data: ...]`。
 - **換封裝：** dry run 換完沒有問題時會明確寫「drc: clean」和試過哪些零件。換成庫裡沒有的封裝時，零件不會再被標成 DNP。
 - **skill：** 整條網路的佈線先用 `route_short {nets}`，`route` 留給需要指定路徑的連線。
-- **文件：** README 改成英文的簡介首頁，開發紀錄移到 `docs/DEVLOG.md`；新增英文版使用說明 `docs/GUIDE.en.md`，中文版 GUIDE 更新過時的項目。
+- **文件：** README 改成英文的簡介首頁；新增英文版使用說明 `docs/GUIDE.en.md`，中文版 GUIDE 更新過時的項目。
 - **測試：** 新增佈線邊界情境測試（T 形接點、接到走線中段、沿線、窄通道、轉角、換層過孔、鋪銅），每個情境都檢查重疊、DRC、過孔、長度、沒有刪掉既有走線、沒有銳角，以及 undo 能還原。
 
 ## beta.18

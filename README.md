@@ -94,8 +94,18 @@ KICAD_RUN_FROM_BUILD_DIR=1 build/kicad/kicad-cli api-server --socket /tmp/kd.soc
 build/kicadd-mcp --socket /tmp/kd.sock --stdio
 ```
 
-Tests: `python3 -I client/run_all.py` (end to end, headless and desktop). How it works inside,
-and the history: [docs/DEVLOG.md](docs/DEVLOG.md). Next steps: [ROADMAP.md](ROADMAP.md).
+Tests: `python3 -I client/run_all.py` (end to end, headless and desktop). A few of them use the
+Python client, which needs its own venv with the generated protos:
+
+```sh
+python3 -m venv KiCadD/.venv
+KiCadD/.venv/bin/pip install "protobuf>=4.21,<5" pynng
+protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=kicad/api/proto \
+       $(cd kicad/api/proto && find . -name '*.proto' | sed 's|^\./||')
+protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto kicadd/board.proto
+```
+
+Next steps: [ROADMAP.md](ROADMAP.md).
 
 ## Data and license
 
