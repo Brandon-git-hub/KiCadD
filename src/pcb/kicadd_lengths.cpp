@@ -791,17 +791,17 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
         {
             for( bool startIn : { true, false } )
             {
-                const VECTOR2I& near = startIn ? pc[i].seg.A : pc[i].seg.B;
-                const VECTOR2I& far = startIn ? pc[i].seg.B : pc[i].seg.A;
+                const VECTOR2I& inEnd = startIn ? pc[i].seg.A : pc[i].seg.B;
+                const VECTOR2I& outEnd = startIn ? pc[i].seg.B : pc[i].seg.A;
 
-                if( inPad( pc[i], near ) && !inPad( pc[i], far ) )
+                if( inPad( pc[i], inEnd ) && !inPad( pc[i], outEnd ) )
                 {
                     if( cur >= 0 )
                         return std::nullopt;   // two tracks leave it: it is on the way
 
                     cur = (int) i;
-                    a = near;
-                    b = far;
+                    a = inEnd;
+                    b = outEnd;
                 }
             }
         }
