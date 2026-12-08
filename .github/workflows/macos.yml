@@ -178,6 +178,12 @@ jobs:
               echo "^^ $f"; bad=1
             fi
           done < <(find "$app" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.kiface' \))
+          # every app inside has KiCadD's own bundle id, none of KiCad's
+          for f in "$app/Contents/Info.plist" "$app"/Contents/Applications/*.app/Contents/Info.plist; do
+            id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$f")
+            echo "$id  ${f#$app/}"
+            case "$id" in io.github.kicadd.*) ;; *) echo "::error::$f has bundle id $id"; bad=1 ;; esac
+          done
           codesign --verify --deep --strict "$app" && echo "signature ok (ad-hoc)"
           du -sh "$app"
           exit $bad

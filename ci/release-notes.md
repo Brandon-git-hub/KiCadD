@@ -20,6 +20,7 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **`board_diff {git: "HEAD~1"}`：** 和板子在 git 某個版本的樣子比較（HEAD、HEAD~1、tag、commit 都可以）。在板子所在的 git repo 取出那個版本，再走原本的檔案比對；不是 git repo、版本不存在、檔案不在那個版本時會說明原因。git 直接執行，不經過 shell（Windows 需要 git 在 PATH 上）。
 - **新工具 `cleanup_tracks`（60 → 61 個工具）：** 包裝 KiCad 的 Cleanup Tracks & Vias，一次清理是一個 undo。預設處理重複走線、共線合併、疊在一起的過孔；懸空走線（`remove_dangling`）、只接一層的過孔、焊盤內走線、跨網路線段要指定才處理（懸空會連佈線到一半的線一起刪）。`dry_run` 依類別計數，`nets` 限定網路。適合手改過、匯入或舊的板子。
 - **`lcsc_search {like: "C85973"}`：** 用某顆零件的規格當搜尋條件：值、封裝、介質相同，耐壓不低於、誤差不大於原件；IC 這類沒有值的零件則用同子類別加同封裝。第一行寫明取用了哪些條件。加上 `basic_only` 就是找同規格的 basic 料，省 extended 換料費。
+- **macOS：** KiCadD.app 裡內嵌的 app（電路圖、PCB 編輯器等）改用 KiCadD 自己的 bundle ID（`io.github.kicadd.*`），不會和已安裝的 KiCad 混在一起。
 - **`query_net` / `query_area`：** 通孔焊盤標 `THT`（之前只是不寫層）。
 - **模擬：** supply 沒有電源時的錯誤訊息，補上「由區域內零件供電（ferrite bead、電阻）時用 `{net: null}`」。
 - **skill：** 新增「上電驗證表」與「減少 extended 料（JLCPCB 換料費）」兩段流程，都已在類比前端板上實際跑過。另外補上刪過孔後用 `stitch_vias {area, spacing}` 補回的方法（用和第一次相同的 spacing，過孔就會回到原位）。

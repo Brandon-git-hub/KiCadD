@@ -114,6 +114,21 @@ index 0b117db8..2220dce1 100644
  
      # disable 'type' : class 'type1' needs to have dll-interface to be used by clients of class 'type2'
      string( APPEND WARN_FLAGS_CXX " /wd4251" )
+diff --git a/cmake/WritePlatformMetadata_macos.cmake b/cmake/WritePlatformMetadata_macos.cmake
+index 5c2400cd..47cfa31c 100644
+--- a/cmake/WritePlatformMetadata_macos.cmake
++++ b/cmake/WritePlatformMetadata_macos.cmake
+@@ -29,6 +29,10 @@ include( ${KICAD_CMAKE_MODULE_PATH}/KiCadVersion.cmake )
+ include( ${KICAD_CMAKE_MODULE_PATH}/KiCadFullVersion.cmake )
+ 
+ 
++# The apps inside KiCad.app take their ids from the containing app's: org.kicad.kicad gives
++# org.kicad.eeschema and so on, as before; another KICAD_BUNDLE_ID (a fork's) gives its own
++string( REGEX REPLACE "\\.[^.]*$" "" KICAD_BUNDLE_ID_PREFIX "${KICAD_BUNDLE_ID}" )
++
+ # Configure each plist file from the respurces directory and store it in the build directory
+ configure_file( ${PROJECT_SOURCE_DIR}/resources/macos/plist/eeschema.Info.plist.in
+                 ${PROJECT_BINARY_DIR}/eeschema/Info.plist
 diff --git a/cmake/config.h.cmake b/cmake/config.h.cmake
 index 56f064f1..8618dc21 100644
 --- a/cmake/config.h.cmake
@@ -3109,6 +3124,71 @@ index 02e9c926..28af15b6 100644
      catch( const std::exception& e )
      {
          Destroy3DModel( &result.m_model );
+diff --git a/resources/macos/plist/eeschema.Info.plist.in b/resources/macos/plist/eeschema.Info.plist.in
+index ceb6a524..51a37530 100644
+--- a/resources/macos/plist/eeschema.Info.plist.in
++++ b/resources/macos/plist/eeschema.Info.plist.in
+@@ -30,7 +30,7 @@
+     <key>CFBundleExecutable</key>                   <string>eeschema</string>
+     <key>CFBundleGetInfoString</key>                <string></string>
+     <key>CFBundleIconFile</key>                     <string>eeschema.icns</string>
+-    <key>CFBundleIdentifier</key>                   <string>org.kicad.eeschema</string>
++    <key>CFBundleIdentifier</key>                   <string>@KICAD_BUNDLE_ID_PREFIX@.eeschema</string>
+     <key>CFBundleInfoDictionaryVersion</key>        <string>6.0</string>
+     <key>CFBundleLongVersionString</key>            <string>@KICAD_VERSION_FULL@</string>
+     <key>CFBundleName</key>                         <string>Schematic Editor</string>
+diff --git a/resources/macos/plist/gerbview.Info.plist.in b/resources/macos/plist/gerbview.Info.plist.in
+index 3c0600cf..b6314988 100644
+--- a/resources/macos/plist/gerbview.Info.plist.in
++++ b/resources/macos/plist/gerbview.Info.plist.in
+@@ -39,7 +39,7 @@
+     <key>CFBundleExecutable</key>                   <string>gerbview</string>
+     <key>CFBundleGetInfoString</key>                <string></string>
+     <key>CFBundleIconFile</key>                     <string>gerbview.icns</string>
+-    <key>CFBundleIdentifier</key>                   <string>org.kicad.gerbview</string>
++    <key>CFBundleIdentifier</key>                   <string>@KICAD_BUNDLE_ID_PREFIX@.gerbview</string>
+     <key>CFBundleInfoDictionaryVersion</key>        <string>6.0</string>
+     <key>CFBundleLongVersionString</key>            <string>@KICAD_VERSION_FULL@</string>
+     <key>CFBundleName</key>                         <string>Gerber Viewer</string>
+diff --git a/resources/macos/plist/pcb_calculator.Info.plist.in b/resources/macos/plist/pcb_calculator.Info.plist.in
+index 3802550c..3e1c95a4 100644
+--- a/resources/macos/plist/pcb_calculator.Info.plist.in
++++ b/resources/macos/plist/pcb_calculator.Info.plist.in
+@@ -6,7 +6,7 @@
+     <key>CFBundleExecutable</key>              <string>pcb_calculator</string>
+     <key>CFBundleGetInfoString</key>           <string></string>
+     <key>CFBundleIconFile</key>                <string>pcb_calculator.icns</string>
+-    <key>CFBundleIdentifier</key>              <string>org.kicad.pcb_calculator</string>
++    <key>CFBundleIdentifier</key>              <string>@KICAD_BUNDLE_ID_PREFIX@.pcb_calculator</string>
+     <key>CFBundleInfoDictionaryVersion</key>   <string>6.0</string>
+     <key>CFBundleLongVersionString</key>       <string>@KICAD_VERSION_FULL@</string>
+     <key>CFBundleName</key>                    <string>PCB Calculator</string>
+diff --git a/resources/macos/plist/pcbnew.Info.plist.in b/resources/macos/plist/pcbnew.Info.plist.in
+index 0c93415f..335d1dfe 100644
+--- a/resources/macos/plist/pcbnew.Info.plist.in
++++ b/resources/macos/plist/pcbnew.Info.plist.in
+@@ -40,7 +40,7 @@
+     <key>CFBundleExecutable</key>               <string>pcbnew</string>
+     <key>CFBundleGetInfoString</key>            <string></string>
+     <key>CFBundleIconFile</key>                 <string>pcbnew.icns</string>
+-    <key>CFBundleIdentifier</key>               <string>org.kicad.pcbnew</string>
++    <key>CFBundleIdentifier</key>               <string>@KICAD_BUNDLE_ID_PREFIX@.pcbnew</string>
+     <key>CFBundleInfoDictionaryVersion</key>    <string>6.0</string>
+     <key>CFBundleLongVersionString</key>        <string>@KICAD_VERSION_FULL@</string>
+     <key>CFBundleName</key>                     <string>PCB Editor</string>
+diff --git a/resources/macos/plist/pleditor.Info.plist.in b/resources/macos/plist/pleditor.Info.plist.in
+index bf54c3b9..f281e000 100644
+--- a/resources/macos/plist/pleditor.Info.plist.in
++++ b/resources/macos/plist/pleditor.Info.plist.in
+@@ -19,7 +19,7 @@
+     <key>CFBundleExecutable</key>                   <string>pl_editor</string>
+     <key>CFBundleGetInfoString</key>                <string></string>
+     <key>CFBundleIconFile</key>                     <string>pagelayout_editor.icns</string>
+-    <key>CFBundleIdentifier</key>                   <string>org.kicad.pl_editor</string>
++    <key>CFBundleIdentifier</key>                   <string>@KICAD_BUNDLE_ID_PREFIX@.pl_editor</string>
+     <key>CFBundleInfoDictionaryVersion</key>        <string>6.0</string>
+     <key>CFBundleLongVersionString</key>            <string>@KICAD_VERSION_FULL@</string>
+     <key>CFBundleName</key>                         <string>Drawing Sheet Editor</string>
 diff --git a/vcpkg.json b/vcpkg.json
 index a3d02989..4295ef1a 100644
 --- a/vcpkg.json
