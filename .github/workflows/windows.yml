@@ -213,7 +213,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download v0.19.0 -R mozilla/sccache -p 'sccache-v0.19.0-x86_64-pc-windows-msvc.zip' -D "$RUNNER_TEMP"
-          unzip -q -j "$RUNNER_TEMP/sccache-v0.19.0-x86_64-pc-windows-msvc.zip" '*/sccache.exe' -d "$RUNNER_TEMP/sccache-bin"
+          # no unzip on the runner image any more (2026-12-09): Python's zipfile
+          mkdir -p "$RUNNER_TEMP/sccache-bin"
+          python -I -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = next(x for x in z.namelist() if x.endswith('/sccache.exe')); open(sys.argv[2], 'wb').write(z.read(n))" "$RUNNER_TEMP/sccache-v0.19.0-x86_64-pc-windows-msvc.zip" "$RUNNER_TEMP/sccache-bin/sccache.exe"
           echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
       - name: Restore the sccache folder
         if: env.RELEASE != 'true'
