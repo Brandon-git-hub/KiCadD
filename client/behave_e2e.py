@@ -321,6 +321,16 @@ def main():
         check(through_pin in left, f"the run through {rd}.1 in its middle kept")
         check(under_label in left, "the run with a label on its middle kept")
         check(on_nothing not in left, "the run on nothing deleted")
+        # run_erc first (as an agent does): its markers sit on the loose ends, they join nothing
+        # (beta.19: 0 deleted)
+        loose = on_nothing   # free again
+        err, t = m.tool("sch_wire", {"points": [[loose[0], loose[1]], [loose[2], loose[3]]]})
+        err, t = m.tool("run_erc", {})
+        check("wire_dangling" in t, "ERC reports the loose wire: " + " ".join(t.split())[:200])
+        err, t = m.tool("sch_delete", {"dangling": True})
+        check(not err and "1 wire(s)" in t, "after run_erc: the loose wire deleted (" + t.strip()[:60] + ")")
+        m.tool("sch_save", {})
+        check(loose not in wires(sch), "and gone from the file")
     finally:
         m.close()
         server.stop()

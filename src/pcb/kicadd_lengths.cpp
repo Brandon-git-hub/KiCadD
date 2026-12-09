@@ -21,6 +21,7 @@
 #include <netinfo.h>
 #include <pad.h>
 #include <pcb_track.h>
+#include <zone.h>
 #include <ratsnest/ratsnest_data.h>
 #include <geometry/seg.h>
 #include <geometry/shape_arc.h>
@@ -431,7 +432,31 @@ std::map<int, int> DiffPairNets( BOARD& aBoard )
 }
 
 
-PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, const std::set<const FOOTPRINT*>* aOnly )
+bool IsProtectionPart( const FOOTPRINT* aFp )
+{
+    // at a word's start (no letter before: "ESD5V", "PESD", "USBLC6"; not a URL's "salesdrawing",
+    // which made a board-to-board connector protection, beta.19 review)
+    static const wxRegEx words( wxS( "(^|[^A-Za-z])(TVS|ESD|USBLC|PRTR|SP05|SRV05|TPD[0-9]+E|PESD|IP42|RCLAMP|SMAJ|SMBJ|SMF[0-9]|"
+                                     "transient|suppress)" ), wxRE_ICASE | wxRE_ADVANCED );
+
+    if( !aFp )
+        return false;
+
+    const std::string ref = str( aFp->GetReference() );
+
+    // a connector is the net's end, not on a branch (stub_parts can still name one)
+    if( ( ref.size() > 1 && ref[0] == 'J' && isdigit( (unsigned char) ref[1] ) ) || ref.rfind( "CN", 0 ) == 0 )
+        return false;
+    const wxString    text = aFp->GetValue() + wxS( " " ) + aFp->GetFPID().GetUniStringLibItemName() + wxS( " " )
+                          + aFp->GetLibDescription() + wxS( " " ) + aFp->GetKeywords();
+    const bool        led = text.Upper().Contains( wxS( "LED" ) );
+
+    return words.Matches( text ) || ( ref.size() > 1 && ref[0] == 'D' && isdigit( (unsigned char) ref[1] ) && !led );
+}
+
+
+PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, const std::set<const FOOTPRINT*>* aOnly,
+                           const std::set<const FOOTPRINT*>* aSkip )
 {
     // Between two parts the straight lines P-P and N-N crossing means a crossing to route: a via
     // pair, or the part turned, moved or on the other side (a part on the bottom is mirrored).
@@ -441,6 +466,7 @@ PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, cons
     PAIR_ORDER               out;
     std::vector<std::string> crossed;
     std::vector<std::string> roundRouted;   // swapped by the straight lines, routed round on one layer
+    std::set<std::string>    skipped;       // protection parts left out
 
     auto centroid = []( const std::vector<const PAD*>& aPads )
     {
@@ -491,6 +517,12 @@ PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, cons
 
         for( const auto& [fp, e] : ends )
         {
+            if( !e.p.empty() && !e.n.empty() && aSkip && aSkip->count( fp ) )
+            {
+                skipped.insert( str( fp->GetReference() ) );
+                continue;
+            }
+
             if( !e.p.empty() && !e.n.empty() )
             {
                 both.push_back( { fp, &e } );
@@ -601,6 +633,11 @@ PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, cons
     if( out.checked == 0 )
         return out;
 
+    std::string skip;
+
+    for( const std::string& r : skipped )
+        skip += ( skip.empty() ? "; protection on a branch not counted: " : ", " ) + r;
+
     std::string round;
 
     if( !roundRouted.empty() )
@@ -623,6 +660,7 @@ PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, cons
         if( !roundRouted.empty() )
             out.line = "pair order (a placement check): no pair needs P and N to cross; " + round;
 
+        out.line += skip;
         return out;
     }
 
@@ -636,7 +674,7 @@ PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs, cons
                + " pair(s) have P and N swapped between two of their parts (the straight lines P-P and "
                  "N-N between their pads cross: the routing must cross them, a via pair or a loop; or turn, "
                  "move or flip a part; a part on the bottom is mirrored). " + list + ( crossed.size() > 6 ? "; ..." : "" )
-               + ( round.empty() ? "" : ". " + round );
+               + ( round.empty() ? "" : ". " + round ) + skip;
     return out;
 }
 
@@ -704,12 +742,6 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
     std::string             pairOrder;   // said after the diff pair header
     std::optional<VECTOR2I> pairOrderAt;
 
-    // ---- pair order: between two parts the pair's P and N must not swap sides (routed or not)
-    {
-        PAIR_ORDER order = CheckPairOrder( aBoard, partner );
-        pairOrder = order.line;
-        pairOrderAt = order.at;
-    }
 
     std::set<std::string> usedGlobs;
 
@@ -741,8 +773,6 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
     for( const std::string& g : aReq.stub_parts() )
         stubGlobs.add( g, 0 );
 
-    wxRegEx protectionWords( wxS( "TVS|ESD|USBLC|PRTR|SP05|SRV05|TPD[0-9]+E|PESD|IP42|RCLAMP|SMAJ|SMBJ|SMF[0-9]|"
-                                  "transient|suppress" ), wxRE_ICASE | wxRE_ADVANCED );
     std::map<const FOOTPRINT*, bool> protectionOf;
 
     auto protection = [&]( const FOOTPRINT* aFp )
@@ -764,126 +794,305 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
         }
         else
         {
-            const wxString text = aFp->GetValue() + wxS( " " ) + aFp->GetFPID().GetUniStringLibItemName() + wxS( " " )
-                                  + aFp->GetLibDescription() + wxS( " " ) + aFp->GetKeywords();
-            const bool led = text.Upper().Contains( wxS( "LED" ) );
-            yes = protectionWords.Matches( text ) || ( ref.size() > 1 && ref[0] == 'D' && isdigit( (unsigned char) ref[1] ) && !led );
+            yes = IsProtectionPart( aFp );
         }
 
         protectionOf[aFp] = yes;
         return yes;
     };
 
-    // A dead-end branch from the pad: one track leaves it and runs on, one piece after another,
-    // to where it meets the net's other track (a tee, a fork). Its length from its start in the pad
-    // to there; none when it runs into another pad or a via (it is the net's way, not a branch).
-    auto stubFrom = [&]( const NETLEN& aNet, const PAD* aPad ) -> std::optional<double>
+    // Branches to protection parts, as a graph of the net's copper: the pieces cut where another
+    // piece ends on their middle (a tee); the nodes are the points, a via (its layers joined), a
+    // pad (a part's pads of one net together: a USBLC's 1 and 6). From a protection part's pad at
+    // the end of a branch the pieces are taken off one after another, through bends and vias, up
+    // to a tee, a fork or another part's pad. A pad with two ways out (the pair through it, flow
+    // through) stays, and so does a via or pad in the net's pour (the way may go on in the fill).
+    // beta.19 followed one track on one layer only: a branch through vias, or to a USBLC with
+    // its pins joined by a track, stayed in the length (beta.19 test report).
+    struct STUBS
+    {
+        double                       track = 0;   // nm
+        std::set<const PCB_VIA*>     vias;
+        std::set<const PAD*>         pads;
+        std::vector<PIECE>           kept;        // the net's pieces, the branches taken off
+        std::set<const FOOTPRINT*>   onWay;       // protection the net runs through (flow through)
+        std::map<std::string, double> said;       // "D3.1" -> nm of track
+    };
+
+    std::map<int, std::vector<const ZONE*>> zonesOf;
+
+    for( const ZONE* z : aBoard.Zones() )
+    {
+        if( !z->GetIsRuleArea() && z->GetNetCode() > 0 )
+            zonesOf[z->GetNetCode()].push_back( z );
+    }
+
+    auto stubsOf = [&]( const NETLEN& aNet ) -> STUBS
     {
         constexpr int TOL = 1000;   // 1 um
-        const std::vector<PIECE>& pc = aNet.pieces;
-        auto inPad = [&]( const PIECE& p, const VECTOR2I& pt ) { return aPad->IsOnLayer( p.layer ) && aPad->HitTest( pt, 0 ); };
-        auto same = []( const VECTOR2I& a, const VECTOR2I& b ) { return ( a - b ).EuclideanNorm() <= TOL; };
+        STUBS         out;
+        auto          same = []( const VECTOR2I& a, const VECTOR2I& b ) { return ( a - b ).EuclideanNorm() <= TOL; };
 
-        int      cur = -1;
-        VECTOR2I a, b;
+        // the pieces cut at tees
+        std::vector<PIECE> cut;
 
-        for( size_t i = 0; i < pc.size(); i++ )
+        for( const PIECE& p : aNet.pieces )
         {
-            for( bool startIn : { true, false } )
+            std::vector<std::pair<double, VECTOR2I>> at;
+
+            for( const PIECE& q : aNet.pieces )
             {
-                const VECTOR2I& inEnd = startIn ? pc[i].seg.A : pc[i].seg.B;
-                const VECTOR2I& outEnd = startIn ? pc[i].seg.B : pc[i].seg.A;
+                if( &q == &p || q.layer != p.layer )
+                    continue;
 
-                if( inPad( pc[i], inEnd ) && !inPad( pc[i], outEnd ) )
+                for( const VECTOR2I& e : { q.seg.A, q.seg.B } )
                 {
-                    if( cur >= 0 )
-                        return std::nullopt;   // two tracks leave it: it is on the way
-
-                    cur = (int) i;
-                    a = inEnd;
-                    b = outEnd;
+                    if( !same( e, p.seg.A ) && !same( e, p.seg.B ) && p.seg.Distance( e ) <= TOL )
+                        at.push_back( { ( e - p.seg.A ).EuclideanNorm(), p.seg.NearestPoint( e ) } );
                 }
+            }
+
+            std::sort( at.begin(), at.end(), []( const auto& a, const auto& b ) { return a.first < b.first; } );
+            VECTOR2I from = p.seg.A;
+
+            for( const auto& [d, pt] : at )
+            {
+                if( !same( pt, from ) )
+                {
+                    cut.push_back( { SEG( from, pt ), p.width, p.layer } );
+                    from = pt;
+                }
+            }
+
+            cut.push_back( { SEG( from, p.seg.B ), p.width, p.layer } );
+        }
+
+        // the nodes: union-find over the pieces' ends, then the vias and pads they land in
+        const size_t     nPts = 2 * cut.size();
+        const size_t     nEnds = aNet.ends.size();
+        std::vector<int> parent( nPts + nEnds );
+        std::iota( parent.begin(), parent.end(), 0 );
+
+        std::function<int( int )> find = [&]( int i ) { return parent[i] == i ? i : parent[i] = find( parent[i] ); };
+        auto join = [&]( int a, int b ) { parent[find( a )] = find( b ); };
+        auto pt = [&]( size_t i ) { return i % 2 ? cut[i / 2].seg.B : cut[i / 2].seg.A; };
+
+        for( size_t i = 0; i < nPts; i++ )
+        {
+            for( size_t j = i + 1; j < nPts; j++ )
+            {
+                if( cut[i / 2].layer == cut[j / 2].layer && same( pt( i ), pt( j ) ) )
+                    join( (int) i, (int) j );
+            }
+
+            for( size_t e = 0; e < nEnds; e++ )
+            {
+                const BOARD_CONNECTED_ITEM* item = aNet.ends[e];
+                const PCB_LAYER_ID          layer = cut[i / 2].layer;
+
+                if( item->IsOnLayer( layer ) && item->HitTest( pt( i ), 0 ) )
+                    join( (int) i, (int) ( nPts + e ) );
             }
         }
 
-        if( cur < 0 )
-            return std::nullopt;
-
-        // from where it starts in the pad (as the net inspector counts it)
-        std::set<int> seen{ cur };
-        double        len = 0;
-
-        auto otherEnd = [&]( const VECTOR2I& at ) -> bool
+        for( size_t e = 0; e < nEnds; e++ )
         {
-            for( const BOARD_CONNECTED_ITEM* e : aNet.ends )
+            for( size_t f = e + 1; f < nEnds; f++ )
             {
-                if( e == aPad || !e->IsOnLayer( pc[cur].layer ) )
-                    continue;
+                const BOARD_CONNECTED_ITEM* a = aNet.ends[e];
+                const BOARD_CONNECTED_ITEM* b = aNet.ends[f];
 
-                if( e->Type() == PCB_VIA_T ? same( e->GetPosition(), at ) : static_cast<const PAD*>( e )->HitTest( at, 0 ) )
-                    return true;
+                if( a->Type() == PCB_PAD_T && b->Type() == PCB_PAD_T && a->GetParentFootprint() == b->GetParentFootprint() )
+                    join( (int) ( nPts + e ), (int) ( nPts + f ) );
+            }
+        }
+
+        // per node: a protection pad's (where a branch may end), another part's (never taken
+        // off), in the pour (kept)
+        std::map<int, std::vector<const PAD*>> protPads;
+        std::set<int>                          fixed;
+
+        auto inPour = [&]( const BOARD_CONNECTED_ITEM* aItem )
+        {
+            auto it = zonesOf.find( aNet.code );
+
+            if( it == zonesOf.end() )
+                return false;
+
+            for( const ZONE* z : it->second )
+            {
+                for( PCB_LAYER_ID l : z->GetLayerSet().Seq() )
+                {
+                    if( aItem->IsOnLayer( l ) && z->HitTestFilledArea( l, aItem->GetPosition() ) )
+                        return true;
+                }
             }
 
             return false;
         };
 
-        for( size_t guard = 0; guard < pc.size() + 1; guard++ )
+        for( size_t e = 0; e < nEnds; e++ )
         {
-            const SEG run( a, b );
+            const BOARD_CONNECTED_ITEM* item = aNet.ends[e];
+            const int                   node = find( (int) ( nPts + e ) );
 
-            // the net's track meeting this one part way: the branch ends there
-            double nearest = HUGE_VAL;
+            if( item->Type() == PCB_PAD_T && protection( item->GetParentFootprint() ) )
+                protPads[node].push_back( static_cast<const PAD*>( item ) );
+            else if( item->Type() == PCB_PAD_T )
+                fixed.insert( node );
 
-            for( size_t j = 0; j < pc.size(); j++ )
-            {
-                if( seen.count( (int) j ) || pc[j].layer != pc[cur].layer )
-                    continue;
-
-                for( const VECTOR2I& e : { pc[j].seg.A, pc[j].seg.B } )
-                {
-                    if( !same( e, a ) && !same( e, b ) && run.Distance( e ) <= TOL )
-                        nearest = std::min( nearest, (double) ( e - a ).EuclideanNorm() );
-                }
-            }
-
-            if( nearest < HUGE_VAL )
-                return len + nearest;
-
-            if( otherEnd( b ) )
-                return std::nullopt;
-
-            std::vector<int> next;
-            bool             tee = false;
-
-            for( size_t j = 0; j < pc.size(); j++ )
-            {
-                if( seen.count( (int) j ) || pc[j].layer != pc[cur].layer )
-                    continue;
-
-                if( same( pc[j].seg.A, b ) || same( pc[j].seg.B, b ) )
-                    next.push_back( (int) j );
-                else if( pc[j].seg.Distance( b ) <= TOL )
-                    tee = true;
-            }
-
-            len += (double) ( b - a ).EuclideanNorm();
-
-            if( tee || next.size() >= 2 )
-                return len;
-
-            if( next.empty() )
-                return std::nullopt;   // a loose end: nothing to leave out
-
-            cur = next[0];
-            seen.insert( cur );
-            a = b;
-            b = same( pc[cur].seg.A, a ) ? pc[cur].seg.B : pc[cur].seg.A;
+            if( inPour( item ) )
+                fixed.insert( node );
         }
 
-        return std::nullopt;
+        // the edges: the cut pieces; one from a node to itself (a USBLC's 1 to 6) goes with it
+        std::map<int, std::vector<int>> edgesAt;
+        std::vector<bool>               gone( cut.size(), false );
+        std::map<int, int>              degree;
+
+        for( size_t i = 0; i < cut.size(); i++ )
+        {
+            const int a = find( (int) ( 2 * i ) ), b = find( (int) ( 2 * i + 1 ) );
+            edgesAt[a].push_back( (int) i );
+
+            if( a != b )
+            {
+                edgesAt[b].push_back( (int) i );
+                degree[a]++;
+                degree[b]++;
+            }
+        }
+
+        for( const auto& [node, pads] : protPads )
+        {
+            if( degree[node] >= 2 || fixed.count( node ) )
+                out.onWay.insert( pads.front()->GetParentFootprint() );
+        }
+
+        std::map<int, std::string> label;   // node -> the protection part's pads the branch leads to
+        std::map<std::string, double> lenOf;   // label -> nm
+        std::vector<int>           todo;
+
+        for( const auto& [node, pads] : protPads )
+        {
+            if( fixed.count( node ) )
+                continue;
+
+            std::string s = str( pads.front()->GetParentFootprint()->GetReference() ) + ".";
+            std::set<wxString> numbers;
+
+            for( const PAD* p : pads )
+                numbers.insert( p->GetNumber() );
+
+            for( const wxString& n : numbers )
+                s += ( s.back() == '.' ? "" : "/" ) + str( n );
+
+            label[node] = s;
+
+            if( degree[node] == 1 )
+                todo.push_back( node );
+        }
+
+        std::set<int> taken;   // nodes taken off with their branch
+
+        // one branch at a time, from its protection pad on until it joins the net: a tee or fork
+        // left (two ways on), or a part's pad the net goes on from. Ending anywhere else (a pad
+        // with nothing more, the net used up) it was the net's way, not a branch: put back
+        // (beta.19 review: a connector named "...salesdrawing..." took a whole 193 mm net).
+        for( int seed : todo )
+        {
+            std::vector<int> edgesTaken, nodesTaken;
+            std::vector<std::pair<int, int>> degreeDown;   // (node, by)
+            bool             joins = false;
+            int              x = seed;
+
+            while( degree[x] == 1 && !taken.count( x ) )
+            {
+                taken.insert( x );
+                nodesTaken.push_back( x );
+                int next = -1;
+
+                for( int i : edgesAt[x] )
+                {
+                    if( gone[i] )
+                        continue;
+
+                    gone[i] = true;
+                    edgesTaken.push_back( i );
+
+                    const int a = find( 2 * i ), b = find( 2 * i + 1 );
+
+                    if( a != b )
+                        next = a == x ? b : a;
+                }
+
+                if( next < 0 )
+                    break;
+
+                degree[x]--;
+                degree[next]--;
+                degreeDown.push_back( { x, 1 } );
+                degreeDown.push_back( { next, 1 } );
+
+                if( fixed.count( next ) )
+                {
+                    joins = degree[next] >= 1;   // a part's pad the net goes on from
+                    break;
+                }
+
+                if( degree[next] >= 2 )
+                {
+                    joins = true;   // a tee, a fork
+                    break;
+                }
+
+                x = next;   // a bend, a via, another protection pad: on along the branch
+            }
+
+            if( !joins )
+            {
+                for( int i : edgesTaken )
+                    gone[i] = false;
+
+                for( const auto& [node, by] : degreeDown )
+                    degree[node] += by;
+
+                for( int n : nodesTaken )
+                    taken.erase( n );
+
+                continue;
+            }
+
+            for( int i : edgesTaken )
+            {
+                out.track += cut[i].seg.Length();
+                lenOf[label[seed]] += cut[i].seg.Length();
+            }
+        }
+
+        for( size_t e = 0; e < nEnds; e++ )
+        {
+            if( !taken.count( find( (int) ( nPts + e ) ) ) )
+                continue;
+
+            if( aNet.ends[e]->Type() == PCB_VIA_T )
+                out.vias.insert( static_cast<const PCB_VIA*>( aNet.ends[e] ) );
+            else
+                out.pads.insert( static_cast<const PAD*>( aNet.ends[e] ) );
+        }
+
+        for( size_t i = 0; i < cut.size(); i++ )
+        {
+            if( !gone[i] )
+                out.kept.push_back( cut[i] );
+        }
+
+        out.said = std::move( lenOf );
+        return out;
     };
 
     // ---- lengths, as the net inspector measures them
+    std::set<const FOOTPRINT*> onWay;   // protection a pair or net runs through
     LENGTH_DELAY_CALCULATION*                                   calc = aBoard.GetLengthCalculation();
     std::map<int, std::vector<LENGTH_DELAY_CALCULATION_ITEM>>   items;
     std::map<int, NETLEN>                                       nets;
@@ -962,23 +1171,72 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
 
         if( !aReq.keep_stubs() )
         {
-            for( const BOARD_CONNECTED_ITEM* e : n.ends )
+            STUBS st = stubsOf( n );
+            onWay.insert( st.onWay.begin(), st.onWay.end() );
+
+            if( !st.said.empty() )
             {
-                if( e->Type() != PCB_PAD_T || !protection( static_cast<const PAD*>( e )->GetParentFootprint() ) )
+                // the vias and pads on the branches out, measured again (their share of via and
+                // pad-to-die length); the tracks by their geometry (a branch may start mid-track)
+                double via = n.via, die = n.die;
+
+                if( !st.vias.empty() || !st.pads.empty() )
+                {
+                    std::vector<LENGTH_DELAY_CALCULATION_ITEM> rest;
+
+                    for( const LENGTH_DELAY_CALCULATION_ITEM& it : items[code] )
+                    {
+                        if( !( it.GetVia() && st.vias.count( it.GetVia() ) ) && !( it.GetPad() && st.pads.count( it.GetPad() ) ) )
+                            rest.push_back( it );
+                    }
+
+                    LENGTH_DELAY_STATS r = calc->CalculateLengthDetails( rest, opts );
+                    via = r.ViaLength;
+                    die = r.PadToDieLength;
+                }
+
+                n.stubLen = st.track + ( n.via - via ) + ( n.die - die );
+                n.track -= st.track;
+                n.via = via;
+                n.die = die;
+                n.vias -= (int) st.vias.size();
+                n.total -= n.stubLen;
+                // one branch: its vias in its length too
+                for( const auto& [what, len] : st.said )
+                    n.stubs.push_back( what + " " + nm2mm( st.said.size() == 1 ? n.stubLen : len ) + " mm" );
+
+                n.pieces = std::move( st.kept );   // nor in uncoupled (beta.20)
+            }
+        }
+    }
+
+    // ---- pair order: between two parts the pair's P and N must not swap sides (routed or not).
+    // Protection on a branch is not one of the pair's ends (beta.19: a USBLC's pads made a false
+    // swap); one the pair runs through is, and keep_stubs counts them all.
+    {
+        std::set<const FOOTPRINT*> skip;
+
+        if( !aReq.keep_stubs() )
+        {
+            for( FOOTPRINT* fp : aBoard.Footprints() )
+            {
+                if( onWay.count( fp ) || !protection( fp ) )
                     continue;
 
-                const PAD* pad = static_cast<const PAD*>( e );
-
-                if( std::optional<double> len = stubFrom( n, pad ) )
+                for( PAD* pad : fp->Pads() )
                 {
-                    n.stubLen += *len;
-                    n.track -= *len;
-                    n.total -= *len;
-                    n.stubs.push_back( str( pad->GetParentFootprint()->GetReference() ) + "." + str( pad->GetNumber() ) + " "
-                                       + nm2mm( *len ) + " mm" );
+                    if( partner.count( pad->GetNetCode() ) || wanted.count( pad->GetNetCode() ) )
+                    {
+                        skip.insert( fp );
+                        break;
+                    }
                 }
             }
         }
+
+        PAIR_ORDER order = CheckPairOrder( aBoard, partner, nullptr, &skip );
+        pairOrder = order.line;
+        pairOrderAt = order.at;
     }
 
     auto routed = [&]( int aCode ) { return !nets[aCode].pieces.empty(); };
@@ -1130,12 +1388,6 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
         std::string t = pr.name + ": " + nm2mm( pr.p->total ) + " / " + nm2mm( pr.n->total ) + " mm, skew "
                         + nm2mm( pr.skew ) + " mm; ";
 
-        for( const NETLEN* m : { pr.p, pr.n } )
-        {
-            if( !m->stubs.empty() )
-                t += m->name + " branch(es) to protection left out: " + join( m->stubs ) + "; ";
-        }
-
         if( !pr.beside() )
         {
             t += "never beside each other";
@@ -1222,6 +1474,22 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
         }
 
         line( aOut, "diff_pair", "info", head );
+
+        // said whatever the limits: with skew / uncoupled given no pair row is (beta.19 report)
+        std::string left;
+
+        for( const PAIR& pr : pairs )
+        {
+            for( const NETLEN* m : { pr.p, pr.n } )
+            {
+                if( !m->stubs.empty() )
+                    left += ( left.empty() ? "" : "; " ) + m->name + " " + join( m->stubs );
+            }
+        }
+
+        if( !left.empty() )
+            line( aOut, "diff_pair", "info", "branch(es) to protection left out of length, skew and uncoupled: " + left
+                                                 + " (keep_stubs counts them; stub_parts names the parts)" );
 
         if( !pairOrder.empty() )
             line( aOut, "diff_pair", "info", pairOrder, pairOrderAt );
@@ -1435,6 +1703,9 @@ void CheckLengths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aO
             line( aOut, "length", "info",
                   u->b ? u->name + ": " + nm2mm( u->a->total ) + " / " + nm2mm( u->b->total ) + " mm"
                                  + ( u->a->vias + u->b->vias ? ", vias " + std::to_string( u->a->vias ) + " / " + std::to_string( u->b->vias ) : "" )
+                                 + ( u->a->stubs.empty() && u->b->stubs.empty() ? ""
+                                     : " (branch(es) to protection left out: " + join( u->a->stubs )
+                                       + ( u->a->stubs.empty() || u->b->stubs.empty() ? "" : ", " ) + join( u->b->stubs ) + ")" )
                                  + "; " + layers( *u->a ) + unrouted( *u->a )
                        : netRow( *u->a ) );
         }

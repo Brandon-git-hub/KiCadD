@@ -4,13 +4,15 @@ pair_gap / length_match / max_length / min_length {glob: mm} warnings. Checks on
 
 usage: python3 -I length_e2e.py --build BUILD --demos DEMOS_DIR --work DIR
 
-  cm5_minima  18 routed pairs: the header names the worst skew (USB2P, 6.28 mm); rows with
+  cm5_minima  RCLAMP branches left out by default (USB_C worst, 6.83); with keep_stubs as KiCad counts:
+              18 routed pairs: the header names the worst skew (USB2P, 6.28 mm); rows with
               length_limit, the gap target from the net class (100ohm 0.25); skew / uncoupled
               judged rule by rule; pair_gap passes (breakouts at pins and vias left out); the class
               gap set to 0.3 (set_rules) makes the 100ohm pairs off target, undo puts it back;
               length_match names what the short ETH pair lacks; max_length; deleting one member's
               tracks shows as skew; globs that match nothing; bad limits refused
   stickhub    pairs with no class gap: each layer's median is the target; pair_gap finds U3D+/- (0.15 vs 0.17)
+              with keep_stubs; without, its TVS branches are not judged (under 1 mm off)
   vme-wren    the DDR4 clock pair routed at 0.12 mm against its class's 0.25
   jetson      144 pairs in seconds; Default's 5 mm gap is not taken as a target; per layer medians;
               review R1: the header counts only the sections shown (diff_pair brings length rows);
@@ -69,16 +71,24 @@ def main():
     print("[cm5_minima]")
     srv, m = board(a, work, "cm5_minima", "CM5_MINIMA_3.kicad_pcb")
     try:
+        # the ESD branches (D101 / D701, RCLAMP0502BA) left out by default since the beta.19 review:
+        # the checks of the format below count them (keep_stubs), as their numbers were taken so
         err, t = m.tool("audit")
         dp = section(t, "diff_pair")
         print("      ", dp[0][:200] if dp else t[:200])
+        check(not err and dp and dp[0].startswith("info: 18 routed diff pair(s) (14 not routed yet): worst skew 6.83 mm (/USB_C.D_P/N (pair))")
+              and len(dp) > 1 and dp[1].startswith("info: branch(es) to protection left out") and "/USB_C.D_P D101.1 2.2 mm" in dp[1]
+              and "/CM5/USB2P.D_N D701.2 0.87 mm" in dp[1],
+              "by default the RCLAMP branches left out, named; USB_C the worst skew then: " + (dp[1][:160] if len(dp) > 1 else ""))
+        err, t = m.tool("audit", {"keep_stubs": True})
+        dp = section(t, "diff_pair")
         check(not err and len(dp) == 2 and dp[1].startswith("info: pair order (a placement check") and not section(t, "length"),
               "by default the diff_pair header and the pair order line, no length section")
         check(dp and dp[0].startswith("info: 18 routed diff pair(s) (14 not routed yet): worst skew 6.28 mm (/CM5/USB2P.D_P/N (pair))")
               and "No verdicts" in dp[0] and "The worst skew: /CM5/USB2P.D_P/N (pair): 16.23 / 22.51 mm" in dp[0],
               "the header: 18 pairs, the worst skew (USB2P, 6.28 mm) with its row")
 
-        _, t = m.tool("audit", {"length_limit": 30})
+        _, t = m.tool("audit", {"length_limit": 30, "keep_stubs": True})
         dp = section(t, "diff_pair")
         check(len(dp) == 20 and not warnings(dp), "length_limit: a row per pair (with the pair order line), no verdicts")
         d0 = [ln for ln in dp if ln.startswith("info: /CM5/DPHY0_P.D0_P/N (pair): 35.52 / 35.51 mm, skew 0.01 mm;")]
@@ -88,7 +98,7 @@ def main():
         check(usb and "class 90ohm" in usb[0] and "longest 7.29 at (86.16, 50.72)" in usb[0],
               "the USB-C pair: uncoupled with its longest stretch and where")
 
-        _, t = m.tool("audit", {"skew": {"*USB*": 0.15, "*": 0.5}, "uncoupled": {"*": 3}})
+        _, t = m.tool("audit", {"skew": {"*USB*": 0.15, "*": 0.5}, "uncoupled": {"*": 3}, "keep_stubs": True})
         dp = section(t, "diff_pair")
         check("warning: skew *USB* (max 0.15 mm): 2 pair(s) judged, 2 over" in dp, "skew *USB*: 2 judged, 2 over")
         check("info: skew * (max 0.5 mm): 16 pair(s) judged, all within" in dp, "skew *: the rest, a passing count line")
@@ -143,12 +153,18 @@ def main():
     print("[stickhub]")
     srv, m = board(a, work, "stickhub", "StickHub.kicad_pcb")
     try:
-        _, t = m.tool("audit", {"pair_gap": {"*": 0.02}, "length_limit": 10})
+        _, t = m.tool("audit", {"pair_gap": {"*": 0.02}, "length_limit": 10, "keep_stubs": True})
         dp = section(t, "diff_pair")
         print("      ", [ln[:170] for ln in dp[:3]])
         check("warning: pair_gap * (±0.02 mm): 8 pair(s) judged, 5 over" in dp, "pair_gap: 5 of 8 pairs off their median")
         check(any(re.match(r"warning: /U3D\+/- \(pair\): gap off its target by more than 0.02 mm for 5\.\d+ mm", ln)
                   and "(target 0.17, the layer's median)" in ln for ln in dp), "U3D+/-: 5 mm off the layer's median (0.17)")
+        # without keep_stubs the TVS branches (D5 / D6 beside the pair) are not judged: well under 1 mm off
+        # (pair_gap took the branches running beside the partner as a wrong gap)
+        _, t = m.tool("audit", {"pair_gap": {"*": 0.02}, "length_limit": 10})
+        dp = section(t, "diff_pair")
+        off = [ln for ln in dp if re.match(r"warning: /U3D\+/- \(pair\): gap off its target by more than 0.02 mm for 0\.\d+ mm", ln)]
+        check(off and any("/U3D+ D6.2" in ln for ln in dp), "U3D+/- without its TVS branches: under 1 mm off: " + (off[0][:120] if off else ""))
     finally:
         m.close()
         srv.stop()

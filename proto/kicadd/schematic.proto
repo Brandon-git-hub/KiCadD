@@ -212,6 +212,19 @@ message SchDeleteParts
   string sheet = 4;
 }
 
+// The netlist of the schematic open in the server (headless), unsaved edits included, as KiCad's
+// netlister writes it: sync_pcb hands it to the board side instead of saving the user's file
+// (beta.19 report: a dry run saved the schematic). In the Schematic Editor: AS_UNHANDLED (the board
+// side asks the editor itself). Returns SchNetlistText
+message GetSchNetlistText
+{
+}
+
+message SchNetlistText
+{
+  string netlist = 1;   // KiCad s-expression netlist
+}
+
 // Returns SchConnectResponse
 message SchSave
 {

@@ -2746,6 +2746,23 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
 
         constexpr int TOL = 1000;   // 1 um
 
+        // the tracks' ends as the pass trims them: a dry run trims these only, so it finds what
+        // the real one does (beta.19: it saw the first trim only, the real run trimmed again)
+        std::map<PCB_TRACK*, SEG> geo;
+
+        for( auto& [key, ts] : groups )
+        {
+            for( PCB_TRACK* tr : ts )
+                geo[tr] = SEG( tr->GetStart(), tr->GetEnd() );
+        }
+
+        auto describeNow = [&]( PCB_TRACK* aTrack )
+        {
+            const SEG& s = geo[aTrack];
+            return aTrack->m_Uuid.AsStdString().substr( 0, 8 ) + " " + LSET::Name( aTrack->GetLayer() ).ToStdString() + " "
+                   + pt( s.A ) + ">" + pt( s.B ) + " [" + aTrack->GetNetname().ToStdString() + "]";
+        };
+
         for( auto& [key, ts] : groups )
         {
             std::set<PCB_TRACK*> gone;
@@ -2760,24 +2777,25 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
                     if( i == j || gone.count( n ) || gone.count( w ) || n->IsLocked() )
                         continue;
 
-                    if( n->GetWidth() > w->GetWidth() || ( n->GetWidth() == w->GetWidth() && n->GetLength() > w->GetLength() )
-                        || ( n->GetWidth() == w->GetWidth() && n->GetLength() == w->GetLength() && i > j ) )
-                        continue;
+                    const SEG&   ns = geo[n];
+                    const SEG    ws = geo[w];
+                    const double nLen = ns.Length(), wLen = ws.Length();
 
-                    const SEG ws( w->GetStart(), w->GetEnd() );
+                    if( n->GetWidth() > w->GetWidth() || ( n->GetWidth() == w->GetWidth() && nLen > wLen )
+                        || ( n->GetWidth() == w->GetWidth() && nLen == wLen && i > j ) )
+                        continue;
 
                     // the same ends: KiCad's duplicate, counted there
-                    if( ( n->GetStart() == w->GetStart() && n->GetEnd() == w->GetEnd() )
-                        || ( n->GetStart() == w->GetEnd() && n->GetEnd() == w->GetStart() ) )
+                    if( ( ns.A == ws.A && ns.B == ws.B ) || ( ns.A == ws.B && ns.B == ws.A ) )
                         continue;
 
-                    if( ws.LineDistance( n->GetStart() ) > TOL || ws.LineDistance( n->GetEnd() ) > TOL )
+                    if( ws.LineDistance( ns.A ) > TOL || ws.LineDistance( ns.B ) > TOL )
                         continue;
 
                     const VECTOR2D d( ws.B - ws.A );
                     const double   len = d.EuclideanNorm();
                     auto           along = [&]( const VECTOR2I& p ) { return VECTOR2D( p - ws.A ).Dot( d ) / len; };
-                    const double   a = along( n->GetStart() ), e = along( n->GetEnd() );
+                    const double   a = along( ns.A ), e = along( ns.B );
                     const double   lo = std::max( std::min( a, e ), 0.0 ), hi = std::min( std::max( a, e ), len );
 
                     if( hi - lo <= TOL )
@@ -2787,7 +2805,8 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
 
                     if( !aIn && !eIn )
                         continue;   // a wider one inside a narrower, longer one: the narrower's copper is not all covered
-                    const std::string was = describe( n );
+
+                    const std::string was = describeNow( n );
 
                     if( aIn && eIn )
                     {
@@ -2806,31 +2825,31 @@ KICADD_HANDLER_PCB::handleCleanupTracks( const HANDLER_CONTEXT<CleanupTracks>& a
 
                     // the end inside w goes to w's end inside n
                     const bool     startIn = aIn;
-                    const VECTOR2I outer = startIn ? n->GetEnd() : n->GetStart();
+                    const VECTOR2I outer = startIn ? ns.B : ns.A;
                     const double   o = along( outer );
                     const VECTOR2I to = o > len ? ws.B : ws.A;
 
                     detail.push_back( "overlap with " + w->m_Uuid.AsStdString().substr( 0, 8 ) + ", trimmed to " + pt( to ) + ": " + was );
+                    overlapTrimmed.insert( n );
+
+                    if( startIn )
+                        geo[n].A = to;
+                    else
+                        geo[n].B = to;
 
                     if( aCommit )
                     {
-                        if( overlapTrimmed.insert( n ).second )
-                            aCommit->Modify( n );
+                        aCommit->Modify( n );   // once per commit: later calls see it staged
 
                         if( startIn )
                             n->SetStart( to );
                         else
                             n->SetEnd( to );
+                    }
 
-                        // shorter now: against every other one again (it may run over the next
-                        // piece of a split track too); each trim shortens it, so this ends
-                        j = (size_t) -1;
-                    }
-                    else
-                    {
-                        overlapTrimmed.insert( n );
-                        gone.insert( n );   // a dry run: once per track
-                    }
+                    // shorter now: against every other one again (it may run over the next piece
+                    // of a split track too); each trim shortens it, so this ends
+                    j = (size_t) -1;
                 }
             }
         }
@@ -5908,7 +5927,15 @@ void KICADD_HANDLER_PCB::notePairOrder( const std::vector<FOOTPRINT*>& aMoved, M
         return;
 
     std::set<const FOOTPRINT*> moved( aMoved.begin(), aMoved.end() );
-    kicadd::PAIR_ORDER         order = kicadd::CheckPairOrder( *board(), pairs, &moved );
+    std::set<const FOOTPRINT*> protection;   // ESD / TVS: on a branch, not the pair's way
+
+    for( const FOOTPRINT* fp : board()->Footprints() )
+    {
+        if( kicadd::IsProtectionPart( fp ) )
+            protection.insert( fp );
+    }
+
+    kicadd::PAIR_ORDER order = kicadd::CheckPairOrder( *board(), pairs, &moved, &protection );
 
     if( order.crossed > 0 )
         aOut.add_notes( order.line );
@@ -7190,7 +7217,14 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
                                               "the Schematic Editor gave no netlist" ) );
     }
 
-    if( !fromEditor && !sch.FileExists() )
+    // the headless schematic's netlist from memory (kicadd-mcp asks the schematic side): the
+    // user's file is not saved for it (beta.19 report: a dry run wrote the schematic)
+    const bool given = !fromEditor && !aCtx.Request.netlist().empty();
+
+    if( given )
+        text = aCtx.Request.netlist();
+
+    if( !fromEditor && !given && !sch.FileExists() )
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
                                           "no schematic " + sch.GetFullName().ToStdString() + " next to the board" ) );
 
@@ -7198,7 +7232,7 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
 
     try
     {
-        if( kiway && !fromEditor )
+        if( kiway && !fromEditor && !given )
             netlister = GetKifaceService<KIFACE_NETLIST_SCHEMATIC_SERVICE>( kiway->KiFACE( KIWAY::FACE_SCH ) );
     }
     catch( const IO_ERROR& e )
@@ -7207,10 +7241,10 @@ KICADD_HANDLER_PCB::handleSyncFromSchematic( const HANDLER_CONTEXT<SyncFromSchem
                                           "the schematic module could not be loaded: " + e.What().ToStdString() ) );
     }
 
-    if( !fromEditor && !netlister )
+    if( !fromEditor && !given && !netlister )
         return tl::unexpected( makeError( ApiStatusCode::AS_UNIMPLEMENTED, "no schematic netlister available" ) );
 
-    if( !fromEditor && ( !( *netlister )( sch.GetFullPath(), text, kiway ) || text.empty() ) )
+    if( !fromEditor && !given && ( !( *netlister )( sch.GetFullPath(), text, kiway ) || text.empty() ) )
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
                                           "the schematic could not be netlisted: " + text.substr( 0, 300 ) ) );
 

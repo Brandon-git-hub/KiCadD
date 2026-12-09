@@ -43,6 +43,8 @@
 #include <wx/filename.h>
 #include <sch_symbol.h>
 #include <schematic.h>
+#include <netlist_exporters/netlist_exporter_kicad.h>
+#include <richio.h>
 #include <connectivity/conn_facade.h>
 #include <erc/erc.h>
 #include <erc/erc_item.h>
@@ -617,6 +619,7 @@ KICADD_HANDLER_SCH::KICADD_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext ) 
     registerHandler<GetSchNetlist, SchNetlist>( &KICADD_HANDLER_SCH::handleGetNetlist );
     registerHandler<SchDeleteParts, SchConnectResponse>( &KICADD_HANDLER_SCH::handleDeleteParts );
     registerHandler<SchSave, SchConnectResponse>( &KICADD_HANDLER_SCH::handleSave );
+    registerHandler<GetSchNetlistText, SchNetlistText>( &KICADD_HANDLER_SCH::handleNetlistText );
     registerHandler<SchAddSheet, SchSheetResponse>( &KICADD_HANDLER_SCH::handleAddSheet );
     registerHandler<SchMove, SchPartResponse>( &KICADD_HANDLER_SCH::handleMove );
     registerHandler<SchWire, SchWireResponse>( &KICADD_HANDLER_SCH::handleWire );
@@ -2469,7 +2472,10 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
                             if( screen->GetPin( end, nullptr, true ) )
                                 touching++;
                         }
-                        else if( other->GetPosition() == end && other->Type() != SCH_JUNCTION_T )
+                        // only what connects: an ERC marker sits right on the loose end it reports
+                        // (run_erc before dangling made every run look joined), text and graphics too
+                        else if( other->GetPosition() == end && other->Type() != SCH_JUNCTION_T
+                                 && other->IsConnectable() )
                         {
                             touching++;
                         }
@@ -2899,6 +2905,24 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSave( const HANDLER
 
     out.set_done( 1 );
     out.set_history_label( "saved " + str( m_context->GetCurrentFileName() ) );
+    return out;
+}
+
+
+HANDLER_RESULT<SchNetlistText> KICADD_HANDLER_SCH::handleNetlistText( const HANDLER_CONTEXT<GetSchNetlistText>& aCtx )
+{
+    // the Schematic Editor: the board side asks it (MAIL_SCH_GET_NETLIST)
+    if( !schematic() || editor() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_UNHANDLED, "no headless schematic" ) );
+
+    rebuildConnectivity();
+
+    NETLIST_EXPORTER_KICAD exporter( schematic(), m_context->GetKiway() );
+    STRING_FORMATTER       formatter;
+    exporter.Format( &formatter, GNL_ALL | GNL_OPT_KICAD );
+
+    SchNetlistText out;
+    out.set_netlist( formatter.GetString() );
     return out;
 }
 

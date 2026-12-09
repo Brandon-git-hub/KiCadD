@@ -60,6 +60,13 @@ def main():
     x0, y0, x1, y1 = (float(split.group(i)) for i in range(1, 5))
     xm, ym = round((x0 + x1) / 2, 4), round((y0 + y1) / 2, 4)
     halves = seg(x0, y0, xm, ym, split.group(5), split.group(6), split.group(7)) + seg(xm, ym, x1, y1, split.group(5), split.group(6), split.group(7))
+    # a narrower one from 1/4 on 2 mm past the end, over both halves: trimmed to the first half's
+    # end, then again to the second's (beta.19: the dry run said the first trim only)
+    sl = abs(x1 - x0) + abs(y1 - y0)
+    vx, vy = (x1 - x0) / sl, (y1 - y0) / sl
+    twice_end = (x1, y1)
+    halves += seg(round(x0 + (x1 - x0) / 4, 4), round(y0 + (y1 - y0) / 4, 4), round(x1 + 2 * vx, 4), round(y1 + 2 * vy, 4),
+                  round(float(split.group(5)) / 2, 4), split.group(6), split.group(7))
     # a 1 mm stub at right angles from the segment's middle (a T: its own end touches nothing)
     x0, y0 = round((float(stub.group(1)) + float(stub.group(3))) / 2, 4), round((float(stub.group(2)) + float(stub.group(4))) / 2, 4)
     horizontal = stub.group(2) == stub.group(4)
@@ -99,7 +106,7 @@ def main():
         check(not err and "would clean:" in t and "1 duplicate track(s)" in t and "collinear pair(s) merged" in t
               and "dangling" not in t and "overlap" not in t.split("would clean:")[1].split("\n", 1)[-1],
               "counts per kind, no dangling (off by default), no item lines without detail")
-        check("1 overlapping track(s) trimmed" in t and "1 track(s) inside another removed" in t,
+        check("2 overlapping track(s) trimmed" in t and "1 track(s) inside another removed" in t,
               "the partial overlap and the one inside counted")
         err, t = m.tool("cleanup_tracks", {"dry_run": True, "detail": True})
         lines = [re.sub(r"^note:\s*", "", ln.strip()) for ln in t.splitlines()]
@@ -107,13 +114,20 @@ def main():
               and any(ln.startswith("overlap, inside ") and f"[{inner.group(7)}]" in ln for ln in lines)
               and any(ln.startswith("duplicate: ") and f"[{dup.group(7)}]" in ln for ln in lines),
               "detail: each item, its id, layer, ends and net: " + " | ".join(ln for ln in lines if ":" in ln)[:300])
+        twice = f"trimmed to {twice_end[0]:.4g},{twice_end[1]:.4g}"
+        check(any(ln.startswith("overlap with ") and twice in ln and f"[{split.group(7)}]" in ln for ln in lines),
+              f"dry run: the narrower one over both halves trimmed twice, to the far end ({twice})")
+        dry_overlaps = sorted(ln for ln in lines if ln.startswith("overlap"))
         err, t = m.tool("board_diff", {})
         check(not err and t.startswith("no changes against "), "dry run: the board unchanged")
 
         print("[clean]")
-        err, t = m.tool("cleanup_tracks", {})
+        err, t = m.tool("cleanup_tracks", {"detail": True})
         print("      " + " | ".join(t.strip().splitlines())[:240])
         check(not err and "cleaned:" in t and "undo: \"cleanup tracks\"" in t, "cleaned, one undo")
+        real_overlaps = sorted(ln for ln in (re.sub(r"^note:\s*", "", x.strip()) for x in t.splitlines()) if ln.startswith("overlap"))
+        check(real_overlaps == dry_overlaps, "the dry run said the same overlap trims as the real one: "
+              + " | ".join(set(real_overlaps) ^ set(dry_overlaps))[:300])
         err, s = m.tool("board_summary", {})
         tracks1 = int(re.search(r"tracks=(\d+)", s).group(1))
         unc1 = int(re.search(r"unconnected=(\d+)", s).group(1))

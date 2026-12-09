@@ -6,7 +6,7 @@ writes the assembly drawing (a page per side with parts, DNP crossed out).
 usage: python3 -I fab_e2e.py --build BUILD --demos DEMOS_DIR --work DIR
 
 BUILD: a build tree, or an installed folder (the Windows zip's bin/). """
-import argparse, csv, os, re, shutil, subprocess, sys, zipfile
+import argparse, csv, math, os, re, shutil, subprocess, sys, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from m5_e2e import Mcp, Server, binaries, png_pixels
 ap = argparse.ArgumentParser(); ap.add_argument("--build", required=True); ap.add_argument("--demos", required=True)
@@ -334,6 +334,17 @@ try:
         check("P104 reference at" not in t, "audit: the hidden reference no longer past the edge")
         err, t = m.tool("undo")
         check(not err and t.startswith("undid: silk tidy") and "hidden" in t, "undo: " + t.splitlines()[0])
+    # beta.19 report: max_distance 0 meant no limit; max_move (from where the text is now)
+    err, t = m.tool("silk_tidy", {"refs": ["P104"], "max_distance": 0, "dry_run": True})
+    check(not err and ("within 0 mm" in t or "inside the part" in t), "max_distance 0 is a limit: " + " | ".join(t.splitlines())[:160])
+    def moves(args):
+        _, t = m.tool("silk_tidy", dict({"all": True, "values": True, "dry_run": True}, **args))
+        return [math.hypot(float(c) - float(a_), float(d) - float(b_))
+                for a_, b_, c, d in re.findall(r"\(([-\d.]+), ([-\d.]+)\) -> \(([-\d.]+), ([-\d.]+)\)", t)], t
+    free, _ = moves({})
+    held, t = moves({"max_move": 1.5})
+    check(free and max(free) > 2 and held and max(held) <= 1.5 + 0.3,
+          f"max_move 1.5: {len(held)} text(s) moved, the farthest {max(held, default=0):.2f} mm (unlimited: {max(free, default=0):.2f} mm)")
     err, t = m.tool("silk_tidy", {"refs": ["P104", "ZZ9"], "dry_run": True})
     check(t.startswith("would move 1 text(s) of 1 checked") and "ZZ9: no part" in t, "refs: only those; an unknown one said")
     err, t = m.tool("silk_tidy")

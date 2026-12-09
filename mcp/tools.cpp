@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <regex>
 
 #include <kicadd/board.pb.h>
 #include <kicadd/render.pb.h>
@@ -3057,6 +3058,42 @@ TOOL_RESULT refillZones( IPC_CLIENT& aIpc )
 }
 
 
+/// An op-amp's / comparator's channel count by its description: jlcparts writes the attribute
+/// values one after another, the channel count a bare "1" / "2" / "4" among them ("0.16V/us 1
+/// 1.8V~5.5V"); words ("Dual", "2-channel") count too. 0 when it gives none or two. Checked on the
+/// index (2026-12-09, 8126 amplifiers / comparators): one bare number in 82 %, right for 392 of 394
+/// parts of known families (the two wrong are the data's). No params column has it (beta.19
+/// report: like OPA2333 listed OPA333, another pinout).
+int channelsByDescription( const std::string& aDesc )
+{
+    static const std::regex word( R"(\b(single|dual|triple|quad|octal)\b)", std::regex::icase );
+    static const std::regex count( R"(\b([1-8])\s*-?\s*(channels?|ch|circuits?)\b)", std::regex::icase );
+    static const std::regex bare( R"((?:^|\s)([1-8])(?=\s|$))" );
+    std::set<int>           seen;
+
+    for( auto it = std::sregex_iterator( aDesc.begin(), aDesc.end(), word ); it != std::sregex_iterator(); ++it )
+    {
+        std::string w = ( *it )[1];
+        std::transform( w.begin(), w.end(), w.begin(), []( unsigned char c ) { return (char) std::tolower( c ); } );
+        seen.insert( w == "single" ? 1 : w == "dual" ? 2 : w == "triple" ? 3 : w == "quad" ? 4 : 8 );
+    }
+
+    for( const std::regex* re : { &count, &bare } )
+    {
+        for( auto it = std::sregex_iterator( aDesc.begin(), aDesc.end(), *re ); it != std::sregex_iterator(); ++it )
+            seen.insert( std::stoi( ( *it )[1] ) );
+    }
+
+    return seen.size() == 1 ? *seen.begin() : 0;
+}
+
+
+std::string channelsWord( int aN )
+{
+    return aN == 1 ? "single" : aN == 2 ? "dual" : aN == 3 ? "triple" : aN == 4 ? "quad" : std::to_string( aN ) + "-channel";
+}
+
+
 TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
 {
     kb::LcscSearch req;
@@ -3091,6 +3128,7 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
     // like "C85973": that part's spec as the conditions not given: its subcategory, value,
     // package, dielectric, a rating at least its, a tolerance at most its (said in the answer)
     std::string likeLine;
+    int         likeChannels = 0;   // an op-amp's, by its description (0: not compared)
 
     if( !s( "like" ).empty() )
     {
@@ -3207,7 +3245,10 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
             if( v( "rr_out" ) > 0.5 )
                 soft( "rr_out", ">=1", "rail-to-rail out" );
 
-            notHere = "; channels: not in the index, not compared";
+            likeChannels = channelsByDescription( h.description() );
+            notHere = likeChannels ? "; channels " + channelsWord( likeChannels )
+                                             + " by the descriptions (one saying another count: marked, after; one saying none: not compared)"
+                                   : "; channels: not in the index nor its description, not compared";
         }
 
         const bool others = std::any_of( h.values().begin(), h.values().end(), [&]( const auto& kv ) { return !used.count( kv.first ); } );
@@ -3390,9 +3431,25 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
     if( !r.note().empty() )
         out += "\n  " + r.note();
 
+    // like an op-amp: a part whose description gives another channel count after the others
+    // (another pinout), marked
+    std::vector<const kb::LcscHit*> hits;
+
     for( const kb::LcscHit& h : r.hits() )
+        hits.push_back( &h );
+
+    auto otherChannels = [&]( const kb::LcscHit* h )
     {
-        char price[32] = "";
+        const int n = likeChannels ? channelsByDescription( h->description() ) : 0;
+        return n && n != likeChannels ? n : 0;
+    };
+
+    std::stable_partition( hits.begin(), hits.end(), [&]( const kb::LcscHit* h ) { return !otherChannels( h ); } );
+
+    for( const kb::LcscHit* hp : hits )
+    {
+        const kb::LcscHit& h = *hp;
+        char               price[32] = "";
 
         if( h.price() >= 0 )
             std::snprintf( price, sizeof( price ), ", US$%.4f", h.price() );
@@ -3412,7 +3469,10 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
 
         out += "\n" + h.lcsc() + " " + cls + " "
                + h.mfr() + " (" + h.manufacturer() + ") " + h.package() + ", JLC stock " + std::to_string( h.stock() )
-               + price + ( unknown.empty() ? "" : " [no data: " + unknown + "]" );
+               + price + ( unknown.empty() ? "" : " [no data: " + unknown + "]" )
+               + ( otherChannels( hp ) ? " [channels: " + channelsWord( otherChannels( hp ) ) + " vs " + channelsWord( likeChannels )
+                                                 + ", another pinout]"
+                                       : "" );
 
         if( h.live_stock() >= 0 || !h.live_class().empty() )
         {
@@ -4447,6 +4507,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "dangling_vias" ),
                              params::Boolean( "tracks_in_pads" ),
                              params::Boolean( "remove_shorts" ),
+                             params::Boolean( "overlaps", "default true: one net's collinear tracks partly overlapping" ),
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::Strings( "nets", "only these nets" ) }} );
 
@@ -4801,7 +4862,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "package, dielectric, a voltage rating at least its, a tolerance at most its; else its "
                        "subcategory and package; an LDO also Vout, Vin max and Iout no lower, an op-amp a supply range "
                        "covering its and rail-to-rail in / out no worse: a part with no data for one of those is kept, after "
-                       "the others, marked [no data: ...]; channels are not in the data), said first: with basic_only, a "
+                       "the others, marked [no data: ...]; an op-amp's channel count is read from the descriptions (not in the "
+                       "parameters): another count is marked [channels: ...] and put after), said first: with basic_only, a "
                        "cheaper part of the same spec. "
                        "Then sch_add_part lcsc=... places one.", json::object(),
                        [&aIpc]( const json& a ) { return lcscSearch( aIpc, a ); }, "", std::vector<params::PARAM>{
@@ -4947,8 +5009,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "its own costs more, and a row of like parts gets its texts on one side. Also counts "
                        "the texts nearer another part than their own (a reader takes them for that part's). refs: only these parts (default all); "
                        "all=true places them all, not just the ones with a problem; values=true does visible "
-                       "values too; gap mm between texts (0.1); max_distance mm: no spot farther from the part than "
-                       "that (a text far off reads as nobody's); hide_stuck=true hides the texts that keep a problem "
+                       "values too; gap mm between texts (0.1); max_distance mm: no spot farther from the part's body than "
+                       "that (a text far off reads as nobody's; along a big part's side it may still go far); max_move mm: "
+                       "no farther from where the text is now (both may be given); hide_stuck=true hides the texts that keep a problem "
                        "and find no spot (listed; default: left as is and listed); dry_run=true only says what would move. One "
                        "undoable edit. Look at it with board_render layers=[\"silk\"].", json::object(),
                        [&aIpc]( const json& a ) -> TOOL_RESULT
@@ -4962,8 +5025,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            req.set_values( a.value( "values", false ) );
                            req.set_gap( a.value( "gap", 0.0 ) );
                            req.set_dry_run( a.value( "dry_run", false ) );
-                           req.set_max_distance( a.value( "max_distance", 0.0 ) );
+                           req.set_max_distance( a.value( "max_distance", -1.0 ) );   // 0 is a limit (touching the body)
                            req.set_hide_stuck( a.value( "hide_stuck", false ) );
+                           req.set_max_move( a.value( "max_move", -1.0 ) );
 
                            kb::SilkTidyResponse r;
                            std::string          err;
@@ -5024,6 +5088,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Number( "gap" ).Unit( "mm" ).Range( 0 ),
                              params::Boolean( "hide_stuck", "hide the texts with no free spot (default false)" ),
                              params::Number( "max_distance", "mm from the part's body at most (default: no limit)" ).Unit( "mm" ).Range( 0 ),
+                             params::Number( "max_move", "mm from where the text is now at most (default: no limit)" ).Unit( "mm" ).Range( 0 ),
                              params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Boolean( "values" ) }} );
 

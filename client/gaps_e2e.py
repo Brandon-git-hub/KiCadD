@@ -198,8 +198,16 @@ def main():
             row = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith("info: USB_D+/- (pair):") or ln.strip().startswith("USB_D+/- (pair):")), "")
             mm = re.search(r"([\d.]+) / ([\d.]+) mm, skew ([\d.]+)", row)
             return err, row, tuple(float(v) for v in mm.groups()) if mm else None
+        def summary(args):
+            err, t = m.tool("audit", dict({"sections": ["diff_pair"]}, **args))
+            left = next((ln.strip() for ln in t.splitlines() if "left out of length" in ln), "")
+            order = next((ln.strip() for ln in t.splitlines() if "pair order" in ln), "")
+            unc = re.search(r"most uncoupled ([\d.]+) mm", t)
+            return left, order, float(unc.group(1)) if unc else None
         err, row, base = lengths({})
         check(not err and base is not None and "left out" not in row, "the pair, no branch: " + row[:120])
+        _, t = m.tool("audit", {"sections": ["diff_pair"]})
+        base_unc = float(re.search(r"most uncoupled ([\d.]+) mm", t).group(1))
         _, q = m.tool("query_net", {"net": "USB_D+"})
         segs = [tuple(float(v) for v in re.split("[,>]", f"{a_},{b_}")) for a_, b_ in re.findall(r"TRK \S+ \[USB_D\+\] \S+ (\S+)>(\S+) ", q)]
         seg = max(segs, key=lambda s_: abs(s_[2] - s_[0]) + abs(s_[3] - s_[1])) if segs else (150, 150, 180, 150)
@@ -208,7 +216,7 @@ def main():
         err, t = m.tool("route", {"from": "D40.1", "to": mid})
         check(not err, "a branch D40.1 (ESD) to the D+ track's middle: " + " ".join((t or "").split())[:120])
         err, row, got = lengths({})
-        check(got is not None and abs(got[0] - base[0]) < 0.05 and abs(got[2] - base[2]) < 0.05 and "USB_D+ branch(es) to protection left out: D40.1" in row,
+        check(got is not None and abs(got[0] - base[0]) < 0.05 and abs(got[2] - base[2]) < 0.05 and "USB_D+ D40.1" in summary({})[0],
               "the branch left out, named; length and skew as before: " + row[:220])
         err, row, kept = lengths({"keep_stubs": True})
         check(kept is not None and kept[0] > base[0] + 1 and "left out" not in row, f"keep_stubs: counted ({kept[0] if kept else '?'} mm)")
@@ -217,7 +225,55 @@ def main():
         m.tool("pcb_set_fields", {"refs": ["D40"], "set": {"Value": "LED_red"}})
         err, row, led = lengths({})
         check(led is not None and abs(led[0] - kept[0]) < 0.05, "an LED (D40 valued LED_red): its branch counted")
-        for _ in range(8):
+        m.tool("undo", {})
+        # beta.19 test report: the "left out" note missing from the diff_pair answer; a branch through
+        # two vias, and one to a USBLC with its two I/O pads joined by a track, stayed in; a protection
+        # part with both P and N pads counted as an end of the pair (a false P/N swap); uncoupled counted
+        # the branch (beta.20 plan)
+        left, _, unc = summary({})
+        check("USB_D+ D40.1" in left, "diff_pair alone says the branch left out: " + left[:140])
+        check(unc is not None and abs(unc - base_unc) < 0.05, f"uncoupled without the branch: {unc} (no branch: {base_unc})")
+        _, q = m.tool("query_net", {"net": "USB_D-"})
+        segs = [tuple(float(v) for v in re.split("[,>]", f"{a_},{b_}")) for a_, b_ in re.findall(r"TRK \S+ \[USB_D-\] \S+ (\S+)>(\S+) ", q)]
+        seg = max(segs, key=lambda s_: abs(s_[2] - s_[0]) + abs(s_[3] - s_[1])) if segs else (150, 154, 180, 154)
+        mid_n = [round((seg[0] + seg[2]) / 2, 3), round((seg[1] + seg[3]) / 2, 3)]
+        edits = 0
+        m.tool("add_footprint", {"footprint": fp, "ref": "D41", "value": "ESD5V", "x": mid_n[0], "y": mid_n[1] + 8, "nets": {"1": "USB_D-", "2": "GND"}})
+        err, t = m.tool("route", {"from": "D41.1", "to": mid_n, "waypoints": [[mid_n[0] - 1.5, mid_n[1] + 6, "B.Cu"], [mid_n[0] - 1.5, mid_n[1] + 3, "F.Cu"]]})
+        edits += 2
+        check(not err and "via" in (t or ""), "a branch D41.1 -> D- through two vias: " + " ".join((t or "").split())[:140])
+        err, row, got = lengths({})
+        left, _, _ = summary({})
+        check(got is not None and abs(got[1] - base[1]) < 0.05 and "USB_D- D41.1" in left,
+              f"the branch through vias left out: D- {got[1] if got else '?'} (no branch {base[1]}); " + left[:160])
+        err, row, kept2 = lengths({"keep_stubs": True})
+        check(kept2 is not None and kept2[1] > base[1] + 3, f"keep_stubs: the via branch counted ({kept2[1] if kept2 else '?'})")
+        # a USBLC-like part: its two D+ pads joined by a track, the branch to one of them
+        m.tool("add_footprint", {"footprint": fp, "ref": "D42", "value": "USBLC6-2SC6", "x": mid[0] + 8, "y": mid[1] - 6, "nets": {"1": "USB_D+", "2": "USB_D+"}})
+        e1, _ = m.tool("route", {"from": "D42.1", "to": "D42.2"})
+        e2, t = m.tool("route", {"from": "D42.1", "to": [mid[0] + 8, mid[1]]})
+        edits += 3
+        check(not e1 and not e2, "D42's pads joined, a branch to the D+ track: " + " ".join((t or "").split())[:120])
+        err, row, got = lengths({})
+        left, _, _ = summary({})
+        check(got is not None and abs(got[0] - base[0]) < 0.05 and "D42.1/2" in left,
+              f"the branch to both pads left out: D+ {got[0] if got else '?'} (no branch {base[0]}); " + left[:160])
+        # a protection part on both members, turned both ways, between two parts carrying the pair
+        # in one order: never a P/N swap of the pair (before: one of the turns was)
+        for ref, x in (("J50", mid[0] - 25), ("U50", mid[0] + 25)):
+            m.tool("add_footprint", {"footprint": fp, "ref": ref, "x": x, "y": mid[1] + 12, "rotate": 90, "nets": {"1": "USB_D+", "2": "USB_D-"}})
+            edits += 1
+        m.tool("add_footprint", {"footprint": fp, "ref": "D43", "value": "USBLC6-2SC6", "x": mid[0] - 8, "y": mid[1] + 2, "rotate": 90, "nets": {"1": "USB_D+", "2": "USB_D-"}})
+        edits += 1
+        counted = []
+        for rot in (90, 270):
+            m.tool("move_footprints", {"parts": {"D43": {"rotation": rot}}})
+            edits += 1
+            _, order, _ = summary({})
+            check("swapped" not in order and "D43" in order, f"pair order at {rot} deg: D43 not an end ({order[:160]})")
+            counted.append(summary({"keep_stubs": True})[1])
+        check(any("swapped" in o and "D43" in o for o in counted), "keep_stubs counts D43: one of the turns a swap (as beta.19 said)")
+        for _ in range(edits + 7):
             m.tool("undo", {})
 
         print("[sch_move a sheet]")

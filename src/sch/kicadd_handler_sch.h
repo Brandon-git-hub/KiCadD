@@ -88,6 +88,9 @@ private:
     HANDLER_RESULT<kicadd::schematic::SchConnectResponse>
     handleSave( const HANDLER_CONTEXT<kicadd::schematic::SchSave>& aCtx );
 
+    HANDLER_RESULT<kicadd::schematic::SchNetlistText>
+    handleNetlistText( const HANDLER_CONTEXT<kicadd::schematic::GetSchNetlistText>& aCtx );
+
     HANDLER_RESULT<kicadd::schematic::SchTitleBlockResponse>
     handleTitleBlock( const HANDLER_CONTEXT<kicadd::schematic::SchTitleBlock>& aCtx );
 

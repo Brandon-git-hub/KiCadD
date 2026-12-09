@@ -1309,8 +1309,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Array( "wires", params::Array( "", params::Number( "" ) ) ) }} );
 
     aTools.push_back( { "sync_pcb",
-            "Update PCB from Schematic: brings the board in line with the schematic (the open "
-            "Schematic Editor's, unsaved edits included; headless: saved first) "
+            "Update PCB from Schematic: brings the board in line with the schematic as it is now "
+            "(unsaved edits included; the schematic file is not written: sch_save saves it) "
             "(new footprints from each symbol's Footprint field, nets on the pads, changed values). "
             "New footprints land outside the board outline until placed (auto_place). dry_run "
             "reports without changing anything; delete_extra removes footprints the schematic no "
@@ -1322,20 +1322,24 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             [&aIpc]( const json& a )
             {
                 std::string err;
-                // Headless: save, the board side netlists the file. In the Schematic Editor
-                // nothing is saved (the board side asks the editor). No schematic handler (the
-                // PCB Editor on its own): the saved file is what there is.
-                ks::SchSave save;
-                ks::SchConnectResponse saved;
-                save.set_only_headless( true );
+                // Headless: the schematic side's netlist from memory, the user's file untouched
+                // (beta.19 report: even a dry run saved it). In the Schematic Editor (AS_UNHANDLED)
+                // the board side asks the editor; no schematic handler (the PCB Editor on its
+                // own): the board side netlists the saved file.
+                ks::GetSchNetlistText ask;
+                ks::SchNetlistText    net;
+                const bool             headless = aIpc.Call( ask, net, err );
 
-                if( !aIpc.Call( save, saved, err ) && err.rfind( "AS_UNHANDLED", 0 ) != 0 )
-                    return fail( "saving the schematic first: " + err );
+                if( !headless && err.rfind( "AS_UNHANDLED", 0 ) != 0 && err.find( "no handler" ) == std::string::npos )
+                    return fail( "netlisting the schematic: " + err );
 
                 err.clear();
 
                 kicadd::board::SyncFromSchematic req;
                 req.set_dry_run( a.value( "dry_run", false ) );
+
+                if( headless )
+                    req.set_netlist( net.netlist() );
                 req.set_delete_extra( a.value( "delete_extra", false ) );
                 if( a.contains( "update_footprints" ) && a["update_footprints"].is_string() )
                 {
@@ -2240,7 +2244,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "{\"*\": 5}, pair_gap (tolerance) {\"*\": 0.02}; length_match {\"*DDR_DQ*\": 0.5} "
             "(each glob a group, a pair as its mean; says what each short net needs), max_length / "
             "min_length {glob: mm}. A dead-end branch to a TVS / ESD part (by value, footprint, description; D* that are "
-            "not LEDs) is left out of the lengths and named; stub_parts [ref globs] names those parts instead, "
+            "not LEDs; through vias too) is left out of lengths, skew, uncoupled and pair order, and named; stub_parts [ref globs] names those parts instead, "
             "keep_stubs=true counts them (as KiCad's net inspector). Checks only: the human tunes on the desktop. DC IR drop (ir_drop) per "
             "supply rail (not ground unless in ir_nets): the zone fills, tracks and via barrels as a "
             "resistor network from the source pads to the loads; the drop at the worst load (per A "

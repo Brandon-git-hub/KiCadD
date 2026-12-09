@@ -49,8 +49,14 @@ struct PAIR_ORDER
 };
 
 /// Between two parts a pair's P and N must not swap sides (the lines P-P and N-N crossing).
-/// aOnly: only the pairs and part pairs that involve one of these footprints.
+/// aOnly: only the pairs and part pairs that involve one of these footprints. aSkip: parts not
+/// counted as the pair's ends (ESD / TVS on a branch: its pads' order is not the pair's way).
 PAIR_ORDER CheckPairOrder( BOARD& aBoard, const std::map<int, int>& aPairs,
-                           const std::set<const FOOTPRINT*>* aOnly = nullptr );
+                           const std::set<const FOOTPRINT*>* aOnly = nullptr,
+                           const std::set<const FOOTPRINT*>* aSkip = nullptr );
+
+/// ESD / TVS protection by its value, footprint name, description or keywords (TVS, ESD, USBLC,
+/// ...), or a D* that is not an LED.
+bool IsProtectionPart( const FOOTPRINT* aFp );
 
 } // namespace kicadd

@@ -153,6 +153,7 @@ def tests(a):
     b, k, d = ["--build", a.build], ["--kicad", a.kicad], ["--demos", a.demos]
     c = lambda n: os.path.join(HERE, n)   # noqa: E731
     out = [
+        ("params_lint", "headless", [], lambda w: py + [c("params_lint.py")]),
         ("smoke", "headless", [], lambda w: py + [c("smoke.py"), "--bin", a.build, "--demos", a.demos, "--work", w, "--build-tree"]),
         ("fab", "headless", [], lambda w: py + [c("fab_e2e.py")] + b + d + ["--work", w]),
         ("smd", "headless", ["index"], lambda w: py + [c("smd_e2e.py")] + b + d + ["--work", w, "--index", a.index]),

@@ -530,6 +530,7 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
         const bool back = t.layer == B_SilkS;
 
         const PROBLEMS was = problemsNow( w, texts, i );
+        const VECTOR2I fromHere = t.box.Centre();   // max_move: measured from here
 
         if( !aReq.all() && was.count() == 0 )
             continue;
@@ -600,7 +601,7 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
                 BOX2I box( aCentre - VECTOR2I( tw / 2, th / 2 ), VECTOR2I( tw, th ) );
 
                 // max_distance: the gap between the text and the part's body no more than that
-                if( aReq.max_distance() > 0 )
+                if( aReq.max_distance() >= 0 )
                 {
                     const double dx = std::max( { 0.0, (double) body.GetLeft() - box.GetRight(), (double) box.GetLeft() - body.GetRight() } );
                     const double dy = std::max( { 0.0, (double) body.GetTop() - box.GetBottom(), (double) box.GetTop() - body.GetBottom() } );
@@ -608,6 +609,11 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
                     if( std::hypot( dx, dy ) > aReq.max_distance() * 1e6 )
                         return;
                 }
+
+                // max_move: no farther from where it is (along a big part's side the gap to the
+                // body stays small while the text goes far: beta.19 report, U2's value 10 mm)
+                if( aReq.max_move() >= 0 && ( aCentre - fromHere ).EuclideanNorm() > aReq.max_move() * 1e6 )
+                    return;
 
                 if( problemsAt( w, texts, i, box, t.layer, w.padGap, w.gap ).count() > 0 )
                     return;
@@ -666,6 +672,19 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
                 consider( { right, top }, cost + 0.8, "corner" );
                 consider( { left, bottom }, cost + 0.8, "corner" );
                 consider( { right, bottom }, cost + 0.8, "corner" );
+
+                // with max_move: the ring's spots nearest where the text is now too (the ones
+                // above are the sides' middles and the corners, often all too far)
+                if( aReq.max_move() >= 0 )
+                {
+                    const int x = std::clamp( fromHere.x, std::min( left, right ), std::max( left, right ) );
+                    const int y = std::clamp( fromHere.y, std::min( top, bottom ), std::max( top, bottom ) );
+
+                    consider( { x, top }, cost + 0.2, above );
+                    consider( { x, bottom }, cost + 0.2, below );
+                    consider( { left, y }, cost + 0.2, "left" );
+                    consider( { right, y }, cost + 0.2, "right" );
+                }
             }
 
             // inside the part (big parts: the text fits in the courtyard, under the part)
@@ -690,7 +709,8 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
             {
                 plan.stuck.push_back( t.what + " at " + at( t.field->GetPosition() ) + ": no free spot near the part ("
                                       + describeProblems( now ) + ")"
-                                      + ( aReq.max_distance() > 0 ? " within " + mm( aReq.max_distance() ) + " mm" : "" ) );
+                                      + ( aReq.max_distance() >= 0 ? " within " + mm( aReq.max_distance() ) + " mm" : "" )
+                                      + ( aReq.max_move() >= 0 ? " moving it " + mm( aReq.max_move() ) + " mm at most" : "" ) );
             }
 
             continue;

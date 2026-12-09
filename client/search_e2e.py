@@ -138,10 +138,15 @@ try:
         rows = re.findall(r"^(C\d+) (?:BASIC|preferred|extended) .*$", t, re.M)
         lines = {r: next(ln for ln in t.splitlines() if ln.startswith(r + " ")) for r in rows}
         check(not err and "supply min <= 1.8 V" in first and "supply max >= 5.5 V" in first and "rail-to-rail in" in first
-              and "channels: not in the index" in first, "the conditions taken said: " + first[:200])
+              and "channels dual by the descriptions" in first, "the conditions taken said: " + first[:200])
+        # beta.19 report: OPA333 (single, another pinout) listed like the dual OPA2333; the count is
+        # a bare number in jlcparts' description ("17uA 2 350kHz")
+        chan = [r for r in rows if "[channels: single vs dual" in lines[r]]
+        check(chan and all(rows.index(r) > rows.index(k) for r in chan for k in rows if k not in chan),
+              f"the single-channel parts marked, after the others: {len(chan)} of {len(rows)}: " + (lines[chan[0]][:120] if chan else ""))
         check("C781811" not in rows, "OPA189 (supply min 4.5 V, not rail-to-rail in) left out")
         marked = [r for r in rows if "[no data:" in lines[r]]
-        check(all(rows.index(r) > rows.index(k) for r in marked for k in rows if k not in marked),
+        check(all(rows.index(r) > rows.index(k) for r in marked for k in rows if k not in marked and k not in chan),
               f"the parts without the data after the others: {len(rows) - len(marked)} known, {len(marked)} marked")
         check("C18212281" not in rows or "[no data: " in lines["C18212281"] and "supply_min" in lines["C18212281"],
               "OP07 (no supply data), if listed, marked: " + lines.get("C18212281", "(not in the first 50)")[:120])

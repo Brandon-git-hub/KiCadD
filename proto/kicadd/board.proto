@@ -275,6 +275,8 @@ message SyncFromSchematic
   bool dry_run           = 3;
   bool update_changed    = 4;   // and those the library now has otherwise (pads, shapes, ...): reloaded
                                 // in place, keeping place, side, lock, fields and their layout
+  string netlist         = 5;   // the schematic's netlist (GetSchNetlistText, headless: from memory); empty:
+                                // the open Schematic Editor's, else the saved file netlisted
 }
 
 message SyncFromSchematicResponse
@@ -1448,8 +1450,9 @@ message SilkTidy
   bool            values  = 3;   // visible values on the silkscreen too
   double          gap     = 4;   // mm between texts and around the part (default 0.1)
   bool            dry_run = 5;   // say what would move, change nothing
-  double          max_distance = 6;   // mm: no spot farther than this from the part's body (0: no limit)
+  double          max_distance = 6;   // mm: no spot farther than this from the part's body (negative: no limit; 0 touching it)
   bool            hide_stuck   = 7;   // a text with a problem and no free spot: hidden (default: left as is)
+  double          max_move     = 8;   // mm: no spot farther than this from where the text is now (negative: no limit)
 }
 
 message SilkTidyResponse

@@ -13,6 +13,7 @@ Blank project (m5_e2e's: Device symbols, a 60 x 40 mm board, no power library):
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -432,13 +433,22 @@ def main():
                                            "x": 76.2, "y": 127})
         check(not err and t.startswith("added R77"), "a symbol R77 on the schematic: " + t.splitlines()[0][:50])
         err, t = mcp.tool("sch_connect", {"pin": "R77.1", "net": "NEWNET"})
+        # beta.19 report: headless sync_pcb (a dry run too) saved the schematic to netlist it; now the
+        # netlist comes from memory and no file is written (R77 is unsaved: the warning below shows
+        # the sync sees it all the same)
+        def sch_files():
+            return {f: hashlib.md5(open(os.path.join(proj, f), "rb").read()).hexdigest()
+                    for f in sorted(os.listdir(proj)) if f.endswith(".kicad_sch")}
+        on_disk = sch_files()
         err, t = mcp.tool("sync_pcb", {"dry_run": True})
+        check(sch_files() == on_disk, "sync_pcb dry run: the schematic files untouched")
         check("warning: R77 is already on the board, placed by hand" in t and "would add a second R77" in t,
               "dry run warns: " + next((ln for ln in t.splitlines() if "R77" in ln), t)[:120])
         check('pcb_set_fields {"R77": {"Reference": "..."}}' in t, "and says how to renumber the board's one")
         err, t = mcp.tool("sync_pcb")
         check("warning: R77 is already on the board" in t and "undo takes all of it back" in t,
               "the sync warns too, and is undoable")
+        check(sch_files() == on_disk, "sync_pcb: the schematic files untouched (sch_save writes them)")
         err, t = mcp.tool("set_rules")
         check(re.search(r"Power: track 0\.5\S* \[1 net", t) and t.count("GND") == 1,
               "after a second sync (the schematic changed) GND is still in Power, one rule: "
