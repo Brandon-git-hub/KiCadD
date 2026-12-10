@@ -287,8 +287,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KEEP: sccache-win-${{ needs.deps.outputs.key }}-${{ github.run_id }}
         run: |
-          # one sccache entry (~1 GB) is enough; keep the 10 GB repo quota for the vcpkg cache
-          gh cache list -R "$GITHUB_REPOSITORY" --key sccache-win- --limit 100 --json key --jq '.[].key' |
+          # one sccache entry (~1 GB) per branch is enough; keep the 10 GB repo quota for the vcpkg
+          # cache. Only this run's own ref: a branch or PR run must not delete main's entry, which
+          # every branch falls back to (and which main cannot rebuild without a 2 h cold build)
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key sccache-win- --limit 100 --json key --jq '.[].key' |
             while read -r k; do
               [ "$k" = "$KEEP" ] || gh cache delete "$k" -R "$GITHUB_REPOSITORY" || true
             done
