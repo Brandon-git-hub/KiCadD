@@ -257,6 +257,15 @@ jobs:
             -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_BUILD_I18N=OFF `
             -DKICAD_UPDATE_CHECK=OFF -DKICAD_USE_SENTRY=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build kicadd-mcp first
+        # ~60 of ~2700 build steps: an MSVC error in kicadd-mcp's own code (mcp/) shows in
+        # minutes, not after the whole KiCad build; the full build below reuses what this made
+        shell: pwsh
+        run: |
+          cmake --build build --target kicadd-mcp -- -k 0
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0 -and $env:RELEASE -ne 'true') { sccache --stop-server | Out-Null }
+          if ($rc -ne 0) { exit $rc }
       - name: Build
         shell: pwsh
         run: |
