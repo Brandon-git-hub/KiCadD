@@ -107,6 +107,7 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 | PCB 編輯 | 查詢、移動、翻面、新增 / 刪除封裝、`pcb_set_fields`、`delete_tracks`、`board_outline`、`board_setup`（疊層，或 JLCPCB 的阻抗疊層）、`set_rules`（網路類別、JLCPCB 製程預設、依電流算線寬、依阻抗算線寬 / 差分間距）、`impedance`（各銅層的控制阻抗線寬）、`zones` |
 | 佈線（逐條） | `route`（一條線，可以指定經過點和換層位置）、`route_short`、`fanout`、`stitch_vias`、`teardrops` |
 | 審查與出廠 | `audit`（去耦、電源、ESD、電流對線寬、電壓對間距、絲印、測試點、參考平面：跨分割、平面缺口、回流地孔；差分對 skew / 耦合間距 / 未耦合長度與等長群組（只檢查，不繞線）；電源軌 DC 壓降（鋪銅、走線、過孔的電阻網路，最差負載、損耗分佈、最忙過孔）；平行走線串擾初篩（同層間距小於 3H 的耦合長度）；沿線阻抗剖面（每段依線寬、層與上下實際的銅算 Z0 / 差分對 Zdiff，與目標阻抗比對）；不給門檻時只回總覽，門檻由 agent 依網路萬用字元指定 mm）、`run_drc`、`board_diff`、`silk_tidy`、`board_render`（`marks` 標示熱點）、`export_fab`（先跑 DRC，再輸出 Gerber、鑽孔、BOM、CPL） |
+| 讀電路圖 PDF | 沒有設計檔也能讀別人的電路圖 PDF（任何 EDA 匯出的；不必開專案）：`pdf_open`（頁面、文字層、顏色各畫什麼）、`pdf_find`（找文字和它的位置）、`pdf_render`（把一塊區域畫成圖給 Agent 看）、`pdf_nets`（從圖面重建零件、腳位、網路，並列出要人工確認的地方）。這是依圖面重建，不是原始設計：有疑問先 `pdf_find` 找座標、再 `pdf_render` 放大看。掃描檔沒有文字層，只能看圖（沒有 OCR）；字型對應表壞掉的文字（常見於中文字型）會顯示成 `�` 並標註 |
 | 協同 | Agent 的每次修改都是編輯器的一筆提交，可以按 Ctrl+Z 撤回；Agent 也有自己的 `undo` / `redo` / `sch_undo` / `sch_redo`。你正在用互動工具（走線、畫線、對話框）時，Agent 的修改會被擋下。`batch` 一次跑多個工具。 |
 
 **做不到（刻意不做或還沒做）**

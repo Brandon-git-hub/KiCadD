@@ -90,6 +90,11 @@ const std::map<std::string, std::string> BRIEFS = {
     { "sync_pcb", "Update the PCB from the schematic (new footprints, nets, values)." },
     // simulation and integrity
     { "simulate", "Simulate a region of the schematic in ngspice (op, tran, ac, dc) with models from the parts' data; measurements, optional plot." },
+    // schematic PDFs (beta.21, pdf.cpp)
+    { "pdf_open", "Open a schematic PDF (any EDA tool, no project needed): pages, text layer, colours and their roles." },
+    { "pdf_render", "A PDF page or region (mm, or around a text) as a picture: look before trusting pdf_nets." },
+    { "pdf_find", "Find text in a PDF (substring, glob, /regex/): page, position mm, colour." },
+    { "pdf_nets", "Parts, pins and nets read from a schematic PDF's drawing, and what to check. A reconstruction: verify with pdf_render." },
     { "pdn", "A power rail's impedance Z(f) at its load from the layout's decoupling: peaks, the capacitors around them, bands over a target." },
     { "reflection", "Simulate a routed net's edge as transmission lines: overshoot and ringing per receiver, and a series termination to try." },
     // the rest

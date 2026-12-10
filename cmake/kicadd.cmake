@@ -172,6 +172,67 @@ target_link_libraries( kicadd-mcp PRIVATE
     ZLIB::ZLIB
     )
 target_compile_features( kicadd-mcp PRIVATE cxx_std_20 )
+
+# beta.21: schematic PDFs (pdf_open / pdf_render / pdf_find / pdf_nets, mcp/pdf.cpp) read with
+# PDFium (BSD-3 + Apache-2.0). A shared library: by default the pinned prebuilt build of
+# bblanchon/pdfium-binaries is downloaded (hash checked); -DPDFium_DIR=<folder with
+# PDFiumConfig.cmake> takes another. KICADD_NO_PDF=ON leaves the tools out.
+option( KICADD_NO_PDF "Build kicadd-mcp without the PDF schematic tools (no PDFium)" OFF )
+
+if( NOT KICADD_NO_PDF )
+    if( NOT PDFium_DIR )
+        set( _kd_pdfium_tag "chromium/8206" )
+
+        if( WIN32 )
+            set( _kd_pdfium_pkg "pdfium-win-x64.tgz" )
+            set( _kd_pdfium_sha "6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489" )
+        elseif( APPLE )
+            set( _kd_pdfium_pkg "pdfium-mac-arm64.tgz" )
+            set( _kd_pdfium_sha "ff8b91a67548f723170700a4b6ca68d4facf40c12996b503f33b7a8b440fbc45" )
+        else()
+            set( _kd_pdfium_pkg "pdfium-linux-x64.tgz" )
+            set( _kd_pdfium_sha "d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89" )
+        endif()
+
+        set( PDFium_DIR ${CMAKE_BINARY_DIR}/pdfium )
+        set( _kd_pdfium_tgz ${CMAKE_BINARY_DIR}/${_kd_pdfium_pkg} )
+
+        if( NOT EXISTS ${PDFium_DIR}/PDFiumConfig.cmake )
+            message( STATUS "Downloading PDFium ${_kd_pdfium_tag} (${_kd_pdfium_pkg})" )
+            file( DOWNLOAD "https://github.com/bblanchon/pdfium-binaries/releases/download/${_kd_pdfium_tag}/${_kd_pdfium_pkg}"
+                  ${_kd_pdfium_tgz} EXPECTED_HASH SHA256=${_kd_pdfium_sha} TLS_VERIFY ON )
+            file( MAKE_DIRECTORY ${PDFium_DIR} )
+            file( ARCHIVE_EXTRACT INPUT ${_kd_pdfium_tgz} DESTINATION ${PDFium_DIR} )
+        endif()
+    endif()
+
+    find_package( PDFium REQUIRED CONFIG PATHS ${PDFium_DIR} NO_DEFAULT_PATH )
+    target_sources( kicadd-mcp PRIVATE ${KICADD_DIR}/mcp/pdf.cpp )
+    target_link_libraries( kicadd-mcp PRIVATE pdfium )
+    target_compile_definitions( kicadd-mcp PRIVATE KICADD_PDF=1 )
+
+    # the library beside the program in the build tree (the tests run it from there)
+    if( WIN32 )
+        add_custom_command( TARGET kicadd-mcp POST_BUILD
+                            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PDFium_LIBRARY} $<TARGET_FILE_DIR:kicadd-mcp> )
+    elseif( NOT APPLE )
+        set_property( TARGET kicadd-mcp APPEND PROPERTY BUILD_RPATH "${PDFium_DIR}/lib" )
+    endif()
+
+    # macOS: into KiCad.app/Contents/Frameworks (kicadd-mcp's install rpath), with its licences in
+    # SharedSupport. Here, before kicad/ installs kicadd-mcp and the top level relinks and signs the
+    # bundle: install_runtime_deps leaves out what it cannot resolve, and @rpath/libpdfium.dylib
+    # is not found until it is in Frameworks. (Windows: windows.yml copies the DLL into dist/bin.)
+    if( APPLE AND OSX_BUNDLE_INSTALL_LIB_DIR )
+        install( FILES ${PDFium_LIBRARY} DESTINATION ${OSX_BUNDLE_INSTALL_LIB_DIR} COMPONENT binary )
+        install( FILES ${PDFium_DIR}/LICENSE DESTINATION "${OSX_BUNDLE_INSTALL_DIR}/${OSX_BUNDLE_SUP_DIR}/licenses/pdfium"
+                 COMPONENT binary )
+        install( DIRECTORY ${PDFium_DIR}/licenses/ DESTINATION "${OSX_BUNDLE_INSTALL_DIR}/${OSX_BUNDLE_SUP_DIR}/licenses/pdfium"
+                 COMPONENT binary )
+    endif()
+
+    set( KICADD_PDFIUM_DIR ${PDFium_DIR} CACHE INTERNAL "PDFium's folder (library, LICENSE, licenses/), for packaging" )
+endif()
 # the release this is: -DKICADD_VERSION (the tag builds pass the tag), else git describe of the
 # KiCadD tree ("0.1.0-beta.7-3-g1a2b3c4"), else 0.0.0-dev; kicadd-mcp --version and MCP
 # serverInfo.version (with a hash of the tools)

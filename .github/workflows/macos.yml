@@ -27,6 +27,7 @@ on:
       - 'client/smoke.py'
       - 'client/m5_e2e.py'
       - 'client/fab_e2e.py'
+      - 'client/pdf_e2e.py'
       - 'client/smd_e2e.py'
       - 'client/sch_doc_e2e.py'
       - 'client/sim_e2e.py'
@@ -171,6 +172,10 @@ jobs:
           ls "$app/Contents/MacOS" "$app/Contents/Applications"
           test -x "$app/Contents/MacOS/kicadd-mcp"
           test -x "$app/Contents/SharedSupport/ngspice/bin/ngspice"
+          # PDFium for the pdf_* tools, and its licences (BSD-3 / Apache-2.0 and its third parties)
+          test -f "$app/Contents/Frameworks/libpdfium.dylib"
+          test -f "$app/Contents/SharedSupport/licenses/pdfium/LICENSE"
+          otool -L "$app/Contents/MacOS/kicadd-mcp" | grep -E "@rpath/libpdfium.dylib|@executable_path/../Frameworks/libpdfium.dylib"
           # nothing may still point into Homebrew or the build tree
           bad=0
           while IFS= read -r f; do
@@ -228,6 +233,7 @@ jobs:
           python3 -I kicadd/client/si_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/si" || fail=1
           python3 -I kicadd/client/project_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/project" || fail=1
           python3 -I kicadd/client/launch_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/launch" || fail=1
+          python3 -I kicadd/client/pdf_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/pdf" || fail=1
           exit $fail
       - name: End-to-end (tools, setup, undo history through run_all)
         run: |

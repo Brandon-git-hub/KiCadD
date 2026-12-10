@@ -5,7 +5,7 @@ usage: python3 -I tools_e2e.py --build BUILD --demos DEMOS_DIR --work DIR
   * flush_ratsnest: stickhub's GND (a large net) has its ratsnest deferred while its tracks are
     deleted; flush rebuilds it and gives the full unrouted count; after undo it is 0 again
   * tool descriptions: tools/list sends a sentence or two per tool (each under 200 characters,
-    parameters under 61, the whole list under 40k characters); tool_help gives a tool's full
+    parameters under 61, the whole list under 42k characters); tool_help gives a tool's full
     text; a tool's first error points at tool_help, the second does not; skills/kicadd/TOOLS.md
     is what kicadd-mcp --tool-docs prints (regenerate it when a description changes)
   * found by the blind design test (2026-11-22): delete_tracks nets + region delete only that net
@@ -136,7 +136,7 @@ try:
     longest = max(tools, key=lambda x: len(x["description"]))
     check(all(len(x["description"]) < 200 for x in tools), f"each description under 200 characters (longest {longest['name']} {len(longest['description'])})")
     size = len(json.dumps(tools, ensure_ascii=False))
-    check(size < 40000, f"tools/list {size} characters (under 40k; 67.7k before the briefs)")
+    check(size < 42000, f"tools/list {size} characters (under 42k: 40k before the four pdf_* tools; 67.7k before the briefs)")
     params = []
 
     def walk(name, s):

@@ -25,6 +25,7 @@ check it and prepare fabrication files with you, in the same editors you use.
 | Checks | `audit`: decoupling, ESD, current against track width, voltage against clearance, return paths and plane splits, diff pair skew / gap, length matching, DC IR drop, crosstalk screen, impedance along the track, silkscreen. Plus DRC and a diff against the saved file |
 | Simulation | `simulate` (ngspice, models from part data), `pdn` (rail impedance with real mounting inductance), `reflection` (signal edges on the routed tracks) |
 | Fabrication | Gerbers, drill, BOM, CPL for JLCPCB; assembly drawing PDF; hand-solder list; 3D render |
+| Schematic PDFs | Read another tool's schematic PDF with no design files: `pdf_find` (text with its place), `pdf_render` (a region as a picture), `pdf_nets` (parts, pins and nets rebuilt from the drawing, with what to check). No project needed |
 
 **By design it does not autoroute.** The agent routes one connection at a time. Diff pair and
 length tuning are checked, not drawn: you tune them in the desktop editor with KiCad's own tools.
@@ -75,6 +76,9 @@ More (headless use, the browser view, the Co-pilot panel): **[docs/GUIDE.en.md](
   `lib_create_symbol` / `lib_create_footprint`.
 - No STEP / GLB / STL export: there is no OpenCASCADE, and 3D models are VRML only. No ODB++ / IPC-2581.
 - Removed from this build: the Python plugins, the Plugin and Content Manager, the simulator window.
+- Schematic PDFs: `pdf_nets` rebuilds a netlist from the drawing, and you check it against the
+  picture; it is not the design. There is no OCR: a scanned PDF can only be rendered. Text whose
+  font has a broken Unicode map (often CJK) shows as `�`.
 
 ## Build from source
 
@@ -110,4 +114,7 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto ki
   library. They are converted with KiCad's own EasyEDA importer. The parts index for search is
   built from [jlcparts](https://github.com/yaqwsx/jlcparts) (MIT). KiCadD is not affiliated with
   LCSC, JLCPCB or EasyEDA. Check a footprint against the datasheet before you order.
-- **License.** GPL-3.0-or-later, the same as KiCad.
+- **License.** GPL-3.0-or-later, the same as KiCad. The PDF tools use
+  [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause, with Apache-2.0 and other
+  permissive parts), built by [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries); its
+  licences ship in `share/licenses/pdfium` (Windows) and `Contents/SharedSupport/licenses/pdfium` (macOS).

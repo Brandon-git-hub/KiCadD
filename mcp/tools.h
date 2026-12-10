@@ -52,6 +52,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch = true );
 /// M5a schematic tools (sch_tools.cpp)
 void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc );
 
+/// beta.21: pdf_open, pdf_render, pdf_find, pdf_nets (pdf.cpp; built with PDFium only)
+void AddPdfTools( std::vector<TOOL>& aTools );
+
 /// phase 3 items 3 / 4: pdn (pdn.cpp), reflection (reflect.cpp)
 TOOL PdnTool( IPC_CLIENT& aIpc );
 TOOL ReflectionTool( IPC_CLIENT& aIpc );

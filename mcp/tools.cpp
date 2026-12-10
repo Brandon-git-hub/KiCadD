@@ -5168,6 +5168,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
     tools.push_back( PdnTool( aIpc ) );           // phase 3 item 3, pdn.cpp
     tools.push_back( ReflectionTool( aIpc ) );    // phase 3 item 4, reflect.cpp
     AddLaunchTools( tools, aIpc, aAllowLaunch );  // phase 4 item 3, launch.cpp
+#ifdef KICADD_PDF
+    AddPdfTools( tools );                         // beta.21, pdf.cpp
+#endif
 
     // batch: a list of the tools above in one call (a copy of the table: the list is handed
     // over to the server afterwards)

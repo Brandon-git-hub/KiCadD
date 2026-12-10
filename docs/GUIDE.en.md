@@ -56,6 +56,7 @@ calls `tool_help {"name": "..."}` for the full description of one tool.
 | STEP / GLB / STL, ODB++ / IPC-2581 | No OpenCASCADE; 3D models are VRML only |
 | KiCad standard libraries | Not shipped: use LCSC parts, your own libraries, or the bundled demos |
 | Python plugins, Plugin and Content Manager, simulator window | Removed (`simulate` runs ngspice for the agent) |
+| Schematic PDFs as designs | `pdf_nets` rebuilds a netlist from a PDF's drawing, and you check it against the picture (`pdf_find`, then `pdf_render`); it is not the design. No OCR: a scan can only be rendered. Text a font cannot decode (often CJK) shows as `�` |
 
 ## 6. Reporting problems
 

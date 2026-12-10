@@ -776,6 +776,33 @@ number comes from:
    (simulate / datasheet / unknown). Then `board_render {marks: [[x, y, "label"], ...]}` puts the
    points on a picture for the user.
 
+## A schematic PDF (no design files)
+
+For someone else's board, a datasheet's reference design, or a design whose sources are lost:
+`pdf_open`, `pdf_find`, `pdf_render` and `pdf_nets` read the PDF itself, with no project open.
+
+1. `pdf_open {path}`: the pages, the program that made it, and the colours with a guess of
+   which are wires, pins and bodies. A PDF with no text layer (a scan) only renders: there is
+   no OCR, so say so.
+2. `pdf_nets`: the parts, pins and nets, plus a "to check" line. Read that line before using
+   the nets. Look at its items rather than explaining them away: two names on one net, a named
+   net on one pin, pins on nothing, wire ends on nothing, name-like texts on no net.
+3. **Look before trusting a guess.** Off-page names (TA0, PD_00), a ground symbol with no text
+   (`GND?`, `SYMBOL?n`), or several labels close together around one wire: `pdf_find` the
+   text for its position, then `pdf_render {around: [x, y], size: [30, 20]}` and decide from
+   the picture. One look settles more than another round of guessing.
+4. Then answer the question: `pdf_nets {parts: ["U3"]}` gives each pin and its net, and `nets:
+   ["ECS_*"]` gives those nets with where each name came from. `show: "netlist"` gives
+   every net in one go, to compare with a board or another netlist.
+
+What it is not: the design. Pin numbers that are not drawn (two-pin parts) read `~1 ~2`, left
+or top first. A hierarchical design's local labels with the same name are joined across pages,
+and the header says so. Colours guessed wrong (`pdf_open` lists them) are fixed with `roles
+{wire, pin, body}`. Text a font does not decode (CJK fonts with a broken map; a "-" in KiCad's
+own PDFs) shows as `�`, and `pdf_open` counts it. Keep that raw text and mark it; don't guess
+the characters. Report findings as "read from the drawing" and suggest checking them against
+the PDF, never as the design's netlist.
+
 ## Repeated work
 
 `batch` runs a list of tool calls in one go: `{"steps": [{"tool": "move_footprints", "args":

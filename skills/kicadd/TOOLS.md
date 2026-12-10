@@ -1068,6 +1068,68 @@ Arguments:
 
 - `discard` (boolean)
 
+## pdf_open
+
+Open a schematic PDF (any EDA tool, no project needed): pages, text layer, colours and their roles.
+
+Open a schematic PDF (exported from any EDA tool; no design files needed) and describe it: pages, size, the program that made it, whether it has a text layer (a scan has none: only pdf_render works, there is no OCR), text that decodes badly (CJK fonts with a wrong ToUnicode map), and the colours with what they draw (straight / slanted / closed / curved strokes, words with examples) plus a guess of which colour is wires, pins and bodies, the roles pdf_nets uses. Works with no project open. The other pdf_* tools use the last PDF opened unless given path.
+
+Arguments:
+
+- `path` (string): default: the last opened
+- `detail` (boolean): every colour (default: the 10 commonest)
+
+## pdf_render
+
+A PDF page or region (mm, or around a text) as a picture: look before trusting pdf_nets.
+
+A PDF page, or part of one, as a picture: region [x0, y0, x1, y1] (mm from the page's top-left, as pdf_find / pdf_nets give them) or around a text ("U3", the first one on the page) or a point [x, y] with size [w, h] mm (default 60 x 40). dpi default 110 for the whole page, 300 for a region (at most 2400 px a side). Look before trusting a guess: a label between two wires, an off-page name, a ground symbol without a name.
+
+Arguments:
+
+- `path` (string): default: the last opened
+- `page` (integer, >= 1, default 1): 1-based
+- `region` (array): [x0, y0, x1, y1] mm
+- `around` (string): a text, or [x, y] mm
+- `size` (number): [w, h] mm (default [60, 40])
+- `dpi` (number, 20 - 1200)
+
+## pdf_find
+
+Find text in a PDF (substring, glob, /regex/): page, position mm, colour.
+
+Find text on a PDF's pages: references, net names, values, part numbers. A substring blind to case unless exact; * ? as globs; /re/ a regular expression. Each hit: the word, its page and centre (mm from the top-left), colour and height. Then pdf_render around it to see it.
+
+Arguments:
+
+- `path` (string): default: the last opened
+- `text` (string, required)
+- `page` (integer, >= 1): default: all
+- `exact` (boolean): the whole word
+- `limit` (integer, 1 - 500, default 30)
+
+## pdf_nets
+
+Parts, pins and nets read from a schematic PDF's drawing, and what to check. A reconstruction: verify with pdf_render.
+
+The connectivity read from a schematic PDF's drawing: parts (reference, value), their pins and the nets, named by labels on wires, label flags and power / off-page / port symbols, joined by name across pages (right for a flat design; a hierarchical one's local labels of one name join wrongly). A reconstruction, not the design: it reports what it could not place so you can look (pdf_render) rather than trust it. Default: counts, the colour roles used, what to check (nets with two names, named nets on one pin, pins on nothing, wire ends on nothing, name-like texts on no net) and the largest nets. parts ["U3", "R1*"]: each pin and its net. nets [globs]: those nets with where each name came from. show "nets" / "unnamed" / "issues", or "netlist" (every net: name, tab, pins; to compare with a netlist). Pin numbers that are not drawn (two-pin parts) are ~1 ~2, left/top first. An unnamed symbol is GND? or SYMBOL?n (one shape, one name). A glyph the font does not decode shows as � (KiCad's PDFs: often a "-"). Wrong colours (pdf_open shows them)? roles {wire, pin, body, label, part}: a colour "#RRGGBB" or a list each.
+
+Arguments:
+
+- `path` (string): default: the last opened
+- `page` (integer, >= 1): default: all
+- `nets` (strings): globs
+- `parts` (strings): references or globs
+- `show` (one of summary, nets, unnamed, issues, netlist, default summary)
+- `why` (boolean): where names came from
+- `roles` (object): {wire: "#800040", pin, body, label, part}
+  - `roles.wire` (string)
+  - `roles.pin` (string)
+  - `roles.body` (string)
+  - `roles.label` (string)
+  - `roles.part` (string)
+- `limit` (integer, 1 - 1000, default 40)
+
 ## batch
 
 Run several tools in one call (repeated or routine work).

@@ -23,6 +23,52 @@
 namespace kicadd::mcp::plot
 {
 
+std::string EncodePng( int w, int h, const uint8_t* rgb )
+{
+    std::string raw;
+    raw.reserve( size_t( h ) * ( w * 3 + 1 ) );
+
+    for( int y = 0; y < h; ++y )
+    {
+        raw += '\0';
+        raw.append( reinterpret_cast<const char*>( &rgb[size_t( y ) * w * 3] ), size_t( w ) * 3 );
+    }
+
+    uLongf      zlen = compressBound( raw.size() );
+    std::string z( zlen, '\0' );
+
+    if( compress2( reinterpret_cast<Bytef*>( z.data() ), &zlen, reinterpret_cast<const Bytef*>( raw.data() ), raw.size(), 6 ) != Z_OK )
+        return {};
+
+    z.resize( zlen );
+
+    std::string out = "\x89PNG\r\n\x1a\n";
+
+    auto be32 = []( uint32_t v )
+    {
+        std::string s( 4, '\0' );
+        s[0] = char( v >> 24 );
+        s[1] = char( v >> 16 );
+        s[2] = char( v >> 8 );
+        s[3] = char( v );
+        return s;
+    };
+
+    auto chunk = [&]( const char* aType, const std::string& aData )
+    {
+        std::string body = std::string( aType, 4 ) + aData;
+        out += be32( (uint32_t) aData.size() ) + body
+               + be32( (uint32_t) crc32( 0, reinterpret_cast<const Bytef*>( body.data() ), (uInt) body.size() ) );
+    };
+
+    std::string ihdr = be32( w ) + be32( h ) + std::string( "\x08\x02\x00\x00\x00", 5 );
+    chunk( "IHDR", ihdr );
+    chunk( "IDAT", z );
+    chunk( "IEND", "" );
+    return out;
+}
+
+
 namespace
 {
 
@@ -306,50 +352,7 @@ public:
 
     void unclip() { clip( 0, 0, w, h ); }
 
-    std::string png() const
-    {
-        std::string raw;
-        raw.reserve( size_t( h ) * ( w * 3 + 1 ) );
-
-        for( int y = 0; y < h; ++y )
-        {
-            raw += '\0';
-            raw.append( reinterpret_cast<const char*>( &rgb[size_t( y ) * w * 3] ), size_t( w ) * 3 );
-        }
-
-        uLongf      zlen = compressBound( raw.size() );
-        std::string z( zlen, '\0' );
-
-        if( compress2( reinterpret_cast<Bytef*>( z.data() ), &zlen, reinterpret_cast<const Bytef*>( raw.data() ), raw.size(), 6 ) != Z_OK )
-            return {};
-
-        z.resize( zlen );
-
-        std::string out = "\x89PNG\r\n\x1a\n";
-
-        auto be32 = []( uint32_t v )
-        {
-            std::string s( 4, '\0' );
-            s[0] = char( v >> 24 );
-            s[1] = char( v >> 16 );
-            s[2] = char( v >> 8 );
-            s[3] = char( v );
-            return s;
-        };
-
-        auto chunk = [&]( const char* aType, const std::string& aData )
-        {
-            std::string body = std::string( aType, 4 ) + aData;
-            out += be32( (uint32_t) aData.size() ) + body
-                   + be32( (uint32_t) crc32( 0, reinterpret_cast<const Bytef*>( body.data() ), (uInt) body.size() ) );
-        };
-
-        std::string ihdr = be32( w ) + be32( h ) + std::string( "\x08\x02\x00\x00\x00", 5 );
-        chunk( "IHDR", ihdr );
-        chunk( "IDAT", z );
-        chunk( "IEND", "" );
-        return out;
-    }
+    std::string png() const { return EncodePng( w, h, rgb.data() ); }
 
     const int w, h;
 

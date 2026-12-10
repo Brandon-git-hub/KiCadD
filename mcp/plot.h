@@ -10,6 +10,7 @@
 #ifndef KICADD_MCP_PLOT_H
 #define KICADD_MCP_PLOT_H
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <functional>
@@ -48,6 +49,10 @@ struct CHART
     int                panelHeight = 300;
 };
 
+
+/// 8-bit RGB pixels (aW × aH, rows top first, no padding) as PNG bytes ("" when zlib fails);
+/// also pdf_render's
+std::string EncodePng( int aW, int aH, const uint8_t* aRgb );
 
 /// The chart as PNG bytes ("" when there is nothing to draw).
 std::string Png( const CHART& aChart );
