@@ -20,6 +20,16 @@
 #include "plot.h"
 #include "common/kicadd_names.h"
 
+// PDFium's headers include <windows.h> on Windows: keep its macros (min, max, near, ...) out
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+
 #include <fpdf_doc.h>
 #include <fpdf_edit.h>
 #include <fpdf_text.h>
@@ -88,20 +98,20 @@ std::optional<uint32_t> parseColour( std::string s )
 }
 
 
-struct PT
+struct MMPT
 {
     double x = 0, y = 0;
 };
 
 
-double dist( PT a, PT b )
+double dist( MMPT a, MMPT b )
 {
     return std::hypot( a.x - b.x, a.y - b.y );
 }
 
 
 /// distance from p to the segment a-b
-double distSeg( PT p, PT a, PT b )
+double distSeg( MMPT p, MMPT a, MMPT b )
 {
     const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
     double       t = l2 > 0 ? ( ( p.x - a.x ) * dx + ( p.y - a.y ) * dy ) / l2 : 0;
@@ -114,7 +124,7 @@ struct BOX
 {
     double x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
 
-    void add( PT p )
+    void add( MMPT p )
     {
         x0 = std::min( x0, p.x );
         y0 = std::min( y0, p.y );
@@ -124,14 +134,14 @@ struct BOX
 
     void add( const BOX& b )
     {
-        add( PT{ b.x0, b.y0 } );
-        add( PT{ b.x1, b.y1 } );
+        add( MMPT{ b.x0, b.y0 } );
+        add( MMPT{ b.x1, b.y1 } );
     }
 
     bool valid() const { return x0 <= x1 && y0 <= y1; }
-    PT   centre() const { return { ( x0 + x1 ) / 2, ( y0 + y1 ) / 2 }; }
+    MMPT   centre() const { return { ( x0 + x1 ) / 2, ( y0 + y1 ) / 2 }; }
 
-    double distTo( PT p ) const
+    double distTo( MMPT p ) const
     {
         return std::hypot( std::max( { x0 - p.x, 0.0, p.x - x1 } ), std::max( { y0 - p.y, 0.0, p.y - y1 } ) );
     }
@@ -152,7 +162,7 @@ struct WORD
 {
     std::string text;
     BOX         box;
-    PT          origin;            ///< the first glyph's baseline origin
+    MMPT          origin;            ///< the first glyph's baseline origin
     double      height = 0;        ///< glyph box height (mm)
     double      angle = 0;         ///< degrees, counter-clockwise as displayed (0, 90, ...)
     uint32_t    colour = 0;
@@ -163,7 +173,7 @@ struct WORD
 
 struct STROKE
 {
-    PT       a, b;                 ///< a straight piece
+    MMPT       a, b;                 ///< a straight piece
     uint32_t colour = 0;
     int      path = -1;            ///< index into SHAPE (its whole path)
     bool     axis = false;         ///< horizontal or vertical
@@ -292,7 +302,7 @@ struct XFORM
     FPDF_PAGE page;
     int       w100, h100;     ///< display size in 1/100 mm (PDFium's device ints)
 
-    PT toMm( double x, double y ) const
+    MMPT toMm( double x, double y ) const
     {
         int dx = 0, dy = 0;
         FPDF_PageToDevice( page, 0, 0, w100, h100, 0, x, y, &dx, &dy );
@@ -347,16 +357,16 @@ void addPath( FPDF_PAGEOBJECT o, const FS_MATRIX& m, const XFORM& xf, PAGE_DATA&
     };
 
     const int n = FPDFPath_CountSegments( o );
-    PT        start{}, cur{};
+    MMPT        start{}, cur{};
     bool      have = false;
 
-    auto piece = [&]( PT p0, PT p1 )
+    auto piece = [&]( MMPT p0, MMPT p1 )
     {
         if( dist( p0, p1 ) < 1e-4 )
             return;
 
         // the same piece drawn again: once is enough (a second copy would be a second pin)
-        PT q0 = p0, q1 = p1;
+        MMPT q0 = p0, q1 = p1;
 
         if( q0.x > q1.x || ( q0.x == q1.x && q0.y > q1.y ) )
             std::swap( q0, q1 );
@@ -379,7 +389,7 @@ void addPath( FPDF_PAGEOBJECT o, const FS_MATRIX& m, const XFORM& xf, PAGE_DATA&
     {
         FPDF_PATHSEGMENT s = FPDFPath_GetPathSegment( o, i );
         const int        t = FPDFPathSegment_GetType( s );
-        PT               p = at( s );
+        MMPT               p = at( s );
         sh.box.add( p );
 
         if( t == FPDF_SEGMENT_MOVETO )
@@ -497,7 +507,7 @@ void collectWords( FPDF_PAGE page, const XFORM& xf, PAGE_DATA& out )
     out.chars = n;
     WORD      w;
     BOX       lastBox;
-    PT        lastOrigin{};
+    MMPT        lastOrigin{};
 
     auto flush = [&]()
     {
@@ -536,7 +546,7 @@ void collectWords( FPDF_PAGE page, const XFORM& xf, PAGE_DATA& out )
         BOX cb;
         cb.add( xf.toMm( l, b ) );
         cb.add( xf.toMm( r, t ) );
-        const PT     o = xf.toMm( ox, oy );
+        const MMPT     o = xf.toMm( ox, oy );
         const double angle = std::fmod( std::round( FPDFText_GetCharAngle( tp, i ) * 180 / M_PI ) + 360, 360 );
         const bool   vertical = std::abs( std::fmod( angle, 180.0 ) - 90 ) < 1;
         unsigned     cr = 0, cg = 0, cbl = 0, ca = 0;
@@ -596,7 +606,7 @@ void collectWords( FPDF_PAGE page, const XFORM& xf, PAGE_DATA& out )
 
     for( WORD& wd : out.words )
     {
-        const PT c = wd.box.centre();
+        const MMPT c = wd.box.centre();
         bool     dup = false;
 
         for( long dx = -1; dx <= 1 && !dup; ++dx )
@@ -685,7 +695,7 @@ std::string pagesArg( const json& a, std::vector<int>& aOut )
 }
 
 
-std::string at( int aPage, PT p )
+std::string at( int aPage, MMPT p )
 {
     return "p" + std::to_string( aPage + 1 ) + " (" + f1( p.x ) + ", " + f1( p.y ) + ")";
 }
@@ -790,7 +800,7 @@ struct GRID
 
     static int64_t key( int gx, int gy ) { return ( int64_t( gx ) << 32 ) ^ uint32_t( gy ); }
 
-    void add( int i, PT a, PT b )
+    void add( int i, MMPT a, MMPT b )
     {
         for( int gx = int( std::floor( std::min( a.x, b.x ) / C ) ); gx <= int( std::floor( std::max( a.x, b.x ) / C ) ); ++gx )
             for( int gy = int( std::floor( std::min( a.y, b.y ) / C ) ); gy <= int( std::floor( std::max( a.y, b.y ) / C ) ); ++gy )
@@ -798,7 +808,7 @@ struct GRID
     }
 
     template <class F>
-    void nearby( PT p, F&& f ) const
+    void nearby( MMPT p, F&& f ) const
     {
         const int gx = int( std::floor( p.x / C ) ), gy = int( std::floor( p.y / C ) );
 
@@ -857,7 +867,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
             const STROKE& s = pd->strokes[i];
             bool          meets = false;
 
-            for( PT e : { s.a, s.b } )
+            for( MMPT e : { s.a, s.b } )
                 grid.nearby( e, [&]( int j )
                            {
                                meets = meets || ( j != i && ok[j] && pd->strokes[j].colour == s.colour
@@ -876,7 +886,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
             if( !std::regex_match( w.text, num ) )
                 continue;
 
-            const PT c = w.box.centre();
+            const MMPT c = w.box.centre();
             grid.nearby( c, [&]( int j )
                        {
                            const STROKE& s = pd->strokes[j];
@@ -951,7 +961,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
 
             for( int e = 0; e < 2; ++e )
             {
-                const PT end = e ? s.b : s.a, other = e ? s.a : s.b;
+                const MMPT end = e ? s.b : s.a, other = e ? s.a : s.b;
                 bool     hit = false;
                 wires.nearby( end, [&]( int j ) { hit = hit || distSeg( end, pd->strokes[j].a, pd->strokes[j].b ) < TOUCH; } );
 
@@ -1360,7 +1370,7 @@ TOOL_RESULT pdfRender( const json& a )
     else if( a.contains( "around" ) )
     {
         const json& ar = a["around"];
-        PT          c{};
+        MMPT          c{};
 
         if( ar.is_array() && ar.size() == 2 )
         {
@@ -1556,7 +1566,7 @@ struct PIN
 {
     int         stroke = -1;
     int         group = -1;           ///< the shape group it sits on
-    PT          inner, outer;
+    MMPT          inner, outer;
     std::string number;               ///< "" when none was found
     int         net = -1;             ///< conductor root
     bool        connected = false;    ///< outer end meets a wire / pin / symbol
@@ -1571,7 +1581,7 @@ struct GROUP                          ///< shapes that touch: a part's body, or 
     std::vector<int> pins;
     std::string      ref;             ///< a part's reference ("" = a symbol: power, port, off-page)
     std::string      value;
-    std::vector<std::pair<int, PT>> touching;   ///< conductor strokes that end on it directly (no pin), and where
+    std::vector<std::pair<int, MMPT>> touching;   ///< conductor strokes that end on it directly (no pin), and where
     bool             ground = false;  ///< drawn as a ground symbol (stacked bars)
     std::vector<int> strokes;         ///< its graphic pieces
 };
@@ -1581,7 +1591,7 @@ struct NAME
 {
     std::string text;
     std::string how;                  ///< "label" / "symbol" / "ground symbol" / "unnamed symbol"
-    PT          where;
+    MMPT          where;
     bool        ground = false;       ///< an unnamed symbol hanging below its wire (a ground's shape)
 };
 
@@ -1594,7 +1604,7 @@ struct NET_PART                       ///< one page's piece of a net
     int               page = 0;
     std::vector<std::string> pins;    ///< "R7.2"
     std::vector<NAME> names;
-    PT                where;          ///< a point on it (for unnamed ones)
+    MMPT                where;          ///< a point on it (for unnamed ones)
 };
 
 
@@ -1721,7 +1731,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
     for( int i = 0; i < N; ++i )
         grid.add( i, pd.strokes[i].a, pd.strokes[i].b );
 
-    auto touches = [&]( PT p, auto&& pred )
+    auto touches = [&]( MMPT p, auto&& pred )
     {
         int hit = -1;
         grid.nearby( p, [&]( int j )
@@ -1765,7 +1775,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             continue;
 
         const STROKE& s = pd.strokes[i];
-        auto onBody = [&]( PT p )
+        auto onBody = [&]( MMPT p )
         {
             bool hit = false;
             grid.nearby( p, [&]( int j )
@@ -1840,7 +1850,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         if( !sh.strokes.empty() )
             g.join( i, sh.strokes.front() );
 
-        for( PT e : { pd.strokes[i].a, pd.strokes[i].b } )
+        for( MMPT e : { pd.strokes[i].a, pd.strokes[i].b } )
             grid.nearby( e, [&]( int j )
                        {
                            if( j != i && graphic[j] && distSeg( e, pd.strokes[j].a, pd.strokes[j].b ) < BODY_GAP )
@@ -1885,7 +1895,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         // holds it: the page frame's holds everything)
         int        found = -1;
         const BOX  nearby = sh.box.grown( TOUCH + sh.width / 2 );
-        const PT   c = sh.box.centre();
+        const MMPT   c = sh.box.centre();
 
         grid.nearby( c, [&]( int j )
                    {
@@ -1893,7 +1903,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                            return;
 
                        const STROKE& st = pd.strokes[j];
-                       const PT      corners[4] = { { nearby.x0, nearby.y0 }, { nearby.x1, nearby.y0 }, { nearby.x0, nearby.y1 }, { nearby.x1, nearby.y1 } };
+                       const MMPT      corners[4] = { { nearby.x0, nearby.y0 }, { nearby.x1, nearby.y0 }, { nearby.x0, nearby.y1 }, { nearby.x1, nearby.y1 } };
                        bool          hit = nearby.distTo( st.a ) == 0 || nearby.distTo( st.b ) == 0;
 
                        // a long side crossing the box: does the segment pass between its corners?
@@ -1919,7 +1929,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         groupOfCurve[ci] = found;
     }
 
-    auto groupAt = [&]( PT p ) -> int
+    auto groupAt = [&]( MMPT p ) -> int
     {
         // a thick line (a capacitor's plate) reaches half its width past its centre
         int    j = -1;
@@ -2103,7 +2113,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         if( !cond[i] )
             continue;
 
-        for( PT e : { pd.strokes[i].a, pd.strokes[i].b } )
+        for( MMPT e : { pd.strokes[i].a, pd.strokes[i].b } )
         {
             // a pin joins at its outer end only
             if( pinOf[i] >= 0 && dist( e, pins[pinOf[i]].outer ) > TOUCH )
@@ -2141,7 +2151,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             grid.nearby( p.outer, [&]( int k )
                        {
                            const STROKE& s = pd.strokes[k];
-                           const PT      m{ ( s.a.x + s.b.x ) / 2, ( s.a.y + s.b.y ) / 2 };
+                           const MMPT      m{ ( s.a.x + s.b.x ) / 2, ( s.a.y + s.b.y ) / 2 };
 
                            if( !s.axis && s.len() < 4 && distSeg( p.outer, s.a, s.b ) < TOUCH * 2 && dist( m, p.outer ) < s.len() * 0.2 )
                                ++diag;
@@ -2158,7 +2168,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         if( !isWire( i ) )
             continue;
 
-        for( PT e : { pd.strokes[i].a, pd.strokes[i].b } )
+        for( MMPT e : { pd.strokes[i].a, pd.strokes[i].b } )
         {
             int gi = groupAt( e );
 
@@ -2205,7 +2215,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                 // past the inner end, in the pin's direction (a reference on the body's edge
                 // next to a power pin is on the pin's own side)
                 const PIN&   pp = pins[pk];
-                const PT     c = wd.box.centre();
+                const MMPT     c = wd.box.centre();
                 const double len = std::max( 1e-6, dist( pp.inner, pp.outer ) );
                 const double ahead = ( ( c.x - pp.inner.x ) * ( pp.inner.x - pp.outer.x ) + ( c.y - pp.inner.y ) * ( pp.inner.y - pp.outer.y ) ) / len;
 
@@ -2339,7 +2349,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                     continue;
 
                 const STROKE& s = pd.strokes[pins[k].stroke];
-                const PT      cw = wd.box.centre();
+                const MMPT      cw = wd.box.centre();
                 double        d = distSeg( cw, s.a, s.b );
 
                 if( d >= std::max( 1.6, wd.height * 1.6 ) )
@@ -2426,7 +2436,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
         for( double gx = b.x0 - 2; gx <= b.x1 + 2; gx += GRID::C )
             for( double gy = b.y0 - 2; gy <= b.y1 + 2; gy += GRID::C )
-                grid.nearby( PT{ gx, gy }, [&]( int i )
+                grid.nearby( MMPT{ gx, gy }, [&]( int i )
                            {
                                if( !cond[i] || pinOf[i] >= 0 )
                                    return;
@@ -2480,28 +2490,28 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
         const BOX touch = sh.box.grown( TOUCH + sh.width / 2 );
         int       end = -1;
-        PT        at{};
+        MMPT        at{};
 
         grid.nearby( sh.box.centre(), [&]( int i )
                    {
                        if( end >= 0 || !cond[i] || pinOf[i] >= 0 )
                            return;
 
-                       for( PT q : { pd.strokes[i].a, pd.strokes[i].b } )
+                       for( MMPT q : { pd.strokes[i].a, pd.strokes[i].b } )
                            if( end < 0 && touch.distTo( q ) == 0 )
                                end = i, at = q;
                    } );
 
         // a long flag (a long name inside a sheet pin) reaches past the grid's reach: its ends
-        for( PT q : { PT{ sh.box.x0, sh.box.centre().y }, PT{ sh.box.x1, sh.box.centre().y }, PT{ sh.box.centre().x, sh.box.y0 },
-                      PT{ sh.box.centre().x, sh.box.y1 } } )
+        for( MMPT q : { MMPT{ sh.box.x0, sh.box.centre().y }, MMPT{ sh.box.x1, sh.box.centre().y }, MMPT{ sh.box.centre().x, sh.box.y0 },
+                      MMPT{ sh.box.centre().x, sh.box.y1 } } )
             if( end < 0 )
                 grid.nearby( q, [&]( int i )
                            {
                                if( end >= 0 || !cond[i] || pinOf[i] >= 0 )
                                    return;
 
-                               for( PT e : { pd.strokes[i].a, pd.strokes[i].b } )
+                               for( MMPT e : { pd.strokes[i].a, pd.strokes[i].b } )
                                    if( end < 0 && touch.distTo( e ) == 0 )
                                        end = i, at = e;
                            } );
@@ -2520,7 +2530,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                 continue;
 
             // beside the flag or inside it, in line with the wire's end
-            const PT     cw = wd.box.centre();
+            const MMPT     cw = wd.box.centre();
             const bool   vertical = std::abs( std::fmod( wd.angle, 180.0 ) - 90 ) < 1;
             const double across = vertical ? std::abs( cw.x - at.x ) : std::abs( cw.y - at.y );
             const double d = sh.box.distTo( wd.box );
@@ -2553,7 +2563,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         // was not found; only words inside it name its ends (a part's value is outside)
         const bool insideOnly = gr.pins.size() > 1;
 
-        std::vector<std::pair<PT, int>> ends;   // (point, conductor root)
+        std::vector<std::pair<MMPT, int>> ends;   // (point, conductor root)
 
         for( int pk : gr.pins )
             ends.push_back( { pins[pk].outer, c.find( pins[pk].stroke ) } );
@@ -2589,7 +2599,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
             if( dd > std::max( 1.0, wd.height * 1.5 ) )
             {
-                const PT c = wd.box.centre();
+                const MMPT c = wd.box.centre();
                 bool     inLine = false;
 
                 for( const auto& e : ends )
@@ -2641,7 +2651,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         if( done.empty() && !wordNear && roots.size() == 1 && gr.pins.size() <= 1 && gr.strokes.size() >= 2 && gr.strokes.size() <= 40
             && gr.box.x1 - gr.box.x0 < 12 && gr.box.y1 - gr.box.y0 < 12 )
         {
-            const PT                 o = ends.front().first;
+            const MMPT                 o = ends.front().first;
             std::vector<std::string> pieces;
 
             // the pieces relative to where the wire meets it, in the quarter turn that sorts first
@@ -2654,16 +2664,16 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
                 for( int si : gr.strokes )
                 {
-                    auto rot = [&]( PT p )
+                    auto rot = [&]( MMPT p )
                     {
-                        PT q{ p.x - o.x, p.y - o.y };
+                        MMPT q{ p.x - o.x, p.y - o.y };
 
                         for( int r = 0; r < turn; ++r )
-                            q = PT{ -q.y, q.x };
+                            q = MMPT{ -q.y, q.x };
 
-                        return PT{ std::round( q.x * 10 ) / 10 + 0.0, std::round( q.y * 10 ) / 10 + 0.0 };
+                        return MMPT{ std::round( q.x * 10 ) / 10 + 0.0, std::round( q.y * 10 ) / 10 + 0.0 };
                     };
-                    PT pa = rot( pd.strokes[si].a ), pb = rot( pd.strokes[si].b );
+                    MMPT pa = rot( pd.strokes[si].a ), pb = rot( pd.strokes[si].b );
 
                     if( pa.x > pb.x || ( pa.x == pb.x && pa.y > pb.y ) )
                         std::swap( pa, pb );
@@ -2716,7 +2726,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
     // --- nets of this page
     std::map<int, int> netIndex;
 
-    auto netFor = [&]( int root, PT where )
+    auto netFor = [&]( int root, MMPT where )
     {
         auto it = netIndex.find( root );
 
@@ -2813,7 +2823,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         if( !isWire( i ) )
             continue;
 
-        for( PT e : { pd.strokes[i].a, pd.strokes[i].b } )
+        for( MMPT e : { pd.strokes[i].a, pd.strokes[i].b } )
         {
             const bool other = touches( e, [&]( int j ) { return j != i && ( cond[j] || graphic[j] ); } ) >= 0;
 
@@ -2860,7 +2870,7 @@ struct NET
     std::vector<NAME>        why;
     std::set<std::string>    pins;
     std::set<int>            pages;
-    PT                       where;
+    MMPT                       where;
     int                      page = 0;
 };
 
