@@ -204,6 +204,14 @@ jobs.
   `Reference` to renumber a part with all its units; many parts at once with `refs` + `set`), `sch_disconnect`, `sch_delete` (parts, `wires` by a point
   on them, `dangling=true` for wires hanging off nothing).
 - Hierarchy: `sch_add_sheet` with `ports`; on the parent connect `SheetName.PORT`.
+- Repeated blocks (channels, phases, identical outputs): build the block once on its own sheet,
+  then `sch_add_sheet {name: "CH2", file: "<that sheet's file>"}` for each copy. Every instance
+  shares the parts, values, footprints and wiring; only references (numbered per instance) and
+  DNP / exclude flags are per instance. An edit inside the file changes all instances (the reply
+  says "all N instances"), so change values there once. Local nets are per instance
+  (`/CH1/IN`, `/CH2/IN`): give the full path where a short name is ambiguous (`sch_netlist`,
+  `simulate around`). `sync_pcb` makes a footprint set per instance and `auto_place
+  groups="sheets"` keeps each instance together; their layouts are not copied between instances.
   **Plan sheets before entering parts:** one A4 sheet holds about 30-40 parts. Beyond that,
   `sch_add_part` without x / y puts parts below the frame. Give each functional block its own
   sheet early (power, the main IC, each connector group); moving parts between sheets later is

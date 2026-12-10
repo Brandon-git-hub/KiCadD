@@ -314,10 +314,15 @@ std::string upper( std::string s )
     return s;
 }
 
+// short names that would mean two nets in this region (instances of one sheet file: /CH1/IN and
+// /CH2/IN): bare() keeps their paths. Set per simulate run.
+thread_local std::set<std::string> t_keepPath;
+
 std::string bare( const std::string& aNet )
 {
-    size_t slash = aNet.rfind( '/' );
-    return slash == std::string::npos ? aNet : aNet.substr( slash + 1 );
+    size_t      slash = aNet.rfind( '/' );
+    std::string b = slash == std::string::npos ? aNet : aNet.substr( slash + 1 );
+    return t_keepPath.count( b ) ? aNet : b;
 }
 
 std::string refPrefix( const std::string& aRef )
@@ -2565,6 +2570,21 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     // --- nets
     NETLIST base;
     std::map<std::string, const ks::SchSimNet*> netByName;
+
+    {
+        std::map<std::string, std::set<std::string>> byBare;
+        t_keepPath.clear();
+
+        for( const ks::SchSimNet& n : region.nets() )
+        {
+            size_t slash = n.name().rfind( '/' );
+            byBare[slash == std::string::npos ? n.name() : n.name().substr( slash + 1 )].insert( n.name() );
+        }
+
+        for( const auto& [b, full] : byBare )
+            if( full.size() > 1 )
+                t_keepPath.insert( b );
+    }
 
     for( const ks::SchSimNet& n : region.nets() )
     {

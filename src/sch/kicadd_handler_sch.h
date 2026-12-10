@@ -184,12 +184,16 @@ private:
 
     /// Every part pin's net ("REF.PIN" -> net, "" when on none), after a connectivity rebuild:
     /// taken before and after an edit to see what it connected or cut.
-    std::map<std::string, std::string> pinNets();
+    /// aTwin: for pins in a sheet file used more than once, "REF.PIN" -> one id for the same pin
+    /// in every instance.
+    std::map<std::string, std::string> pinNets( std::map<std::string, std::string>* aTwin = nullptr );
 
     /// What changed between two pinNets(): "U6.3: (none) -> USB5_N" lines. aNew: pins that
     /// were not there before (a part just added) are listed when they landed on a net.
+    /// aTwin (from pinNets): a change made in every instance of a shared sheet is one line.
     static std::vector<std::string> netChanges( const std::map<std::string, std::string>& aBefore,
-                                                const std::map<std::string, std::string>& aAfter, bool aNew );
+                                                const std::map<std::string, std::string>& aAfter, bool aNew,
+                                                const std::map<std::string, std::string>* aTwin = nullptr );
 
     /// Take back the edit pushRecorded() just recorded (a refused move), leaving aRedo as the
     /// redo list (the one pushRecorded() cleared).

@@ -177,6 +177,7 @@ message SchConnectResponse
   repeated string errors = 2;
   string history_label = 3;
   repeated string warnings = 4;   // a label on a net a power symbol names otherwise, ...
+  repeated string notes = 5;      // facts, no fault: "in channel_strip.kicad_sch: all 4 instances"
 }
 
 // Returns SchNetlist
@@ -254,7 +255,8 @@ message SchTitleBlockResponse
   string company  = 4;
   map<int32, string> comments = 5;   // the non-empty ones, 1..9
   string sheet    = 6;               // the sheet shown
-  int32  changed  = 7;               // sheets changed
+  int32  changed  = 7;               // sheets (pages) changed
+  string note     = 8;               // a file used by several sheets: they share it
 }
 
 // Move and/or rotate a placed part. Its stubs, net labels and no-connect flags go with it (a

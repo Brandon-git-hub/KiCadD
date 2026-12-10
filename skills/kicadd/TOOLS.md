@@ -582,7 +582,7 @@ Arguments:
 
 Place a symbol (an LCSC number, or a library symbol) on the schematic.
 
-Place a symbol on the schematic: an LCSC part (lcsc "C25804": fetched from the JLCEDA/EasyEDA Official Library, symbol + footprint saved to the project's LCSC libraries; the usual way for a new part) or a symbol from the project's sym-lib-table (lib_id "Library:Symbol"; KiCadD ships no symbol libraries: power:* is generated, and a lib_id the schematic already uses is taken from its own copy when the library is not here; not found, the reply names what the schematic uses instead). ref "R?" or empty is numbered automatically; the ref of a multi-unit part already there ("U1") with the same lib_id adds another of its units (unit, default the first not placed; one placed already is refused, with the units placed). Without x/y it goes to the next free spot. Returns its pins (number, name, type, side) to connect with sch_connect. block names the functional block the part belongs to ("LDO", "MCU", "USB"): auto_place keeps each block's parts together on the board.
+Place a symbol on the schematic: an LCSC part (lcsc "C25804": fetched from the JLCEDA/EasyEDA Official Library, symbol + footprint saved to the project's LCSC libraries; the usual way for a new part) or a symbol from the project's sym-lib-table (lib_id "Library:Symbol"; KiCadD ships no symbol libraries: power:* is generated, and a lib_id the schematic already uses is taken from its own copy when the library is not here; not found, the reply names what the schematic uses instead). ref "R?" or empty is numbered automatically; the ref of a multi-unit part already there ("U1") with the same lib_id adds another of its units (unit, default the first not placed; one placed already is refused, with the units placed). Without x/y it goes to the next free spot. Returns its pins (number, name, type, side) to connect with sch_connect. block names the functional block the part belongs to ("LDO", "MCU", "USB"): auto_place keeps each block's parts together on the board. On a sheet file used more than once (sheet: one instance's name or path) the part is in every instance: ref is the one there, the others are numbered (listed).
 
 Parameter notes:
 
@@ -616,7 +616,7 @@ Arguments:
 
 Connect pins to nets with a stub and a label (or power symbols, ports, no-connect); all or none.
 
-Connect pins to nets, as {"nets": {"GND": ["R1.2", "C1.2"], "VCC": ["U1.VDD"]}}. Each pin gets a short wire and a net label, so pins on the same net name are connected; net "NC" marks pins as not connected. A pin already on another net is refused (sch_disconnect it first); all or none: with any error nothing is connected, also when a stub, label or power symbol would land on another pin or net (two asked nets made one, a pin not asked joined): the pins are listed. partial=true connects what fits and lists only the pins at fault (a big batch is not lost to one clash; one undo step per batch that went). Hierarchy: a net named in ports is a port of the pins' sheet (a hierarchical label inside, a sheet pin of that name on the sheet's symbol: inputs on the left, the rest on the right); on the parent the sheet pin is SHEET.PIN, like a part's, e.g. {"+5V": ["Power.VOUT", "U2.3"]}. global uses global labels instead (every sheet sees the net by name). Nets in power get a power symbol instead of a label (GND, +3V3, VCC: global on every sheet, the usual way for supplies; ground-like names get a ground symbol).
+Connect pins to nets, as {"nets": {"GND": ["R1.2", "C1.2"], "VCC": ["U1.VDD"]}}. Each pin gets a short wire and a net label, so pins on the same net name are connected; net "NC" marks pins as not connected. A pin already on another net is refused (sch_disconnect it first); all or none: with any error nothing is connected, also when a stub, label or power symbol would land on another pin or net (two asked nets made one, a pin not asked joined): the pins are listed. partial=true connects what fits and lists only the pins at fault (a big batch is not lost to one clash; one undo step per batch that went). Hierarchy: a net named in ports is a port of the pins' sheet (a hierarchical label inside, a sheet pin of that name on the sheet's symbol: inputs on the left, the rest on the right); on the parent the sheet pin is SHEET.PIN, like a part's, e.g. {"+5V": ["Power.VOUT", "U2.3"]}. global uses global labels instead (every sheet sees the net by name). Nets in power get a power symbol instead of a label (GND, +3V3, VCC: global on every sheet, the usual way for supplies; ground-like names get a ground symbol). A net name has no "/" (that is a sheet path: /CH1/OUT). Pins in a sheet file used more than once are connected in every instance: a local label is a net per instance (/CH1/X, /CH2/X), a power symbol or global label one net for all.
 
 Parameter notes:
 
@@ -656,11 +656,15 @@ Arguments:
 
 Add a hierarchical sheet (a new .kicad_sch).
 
-Add a hierarchical sheet (a new .kicad_sch file) on a sheet (default the root). Then put parts on it with sch_add_part sheet, connect them there with sch_connect, and make the nets that leave the sheet ports (sch_connect ports): they become sheet pins, wired on the parent as SHEET.PIN.
+Add a hierarchical sheet (a new .kicad_sch file) on a sheet (default the root). Then put parts on it with sch_add_part sheet, connect them there with sch_connect, and make the nets that leave the sheet ports (sch_connect ports): they become sheet pins, wired on the parent as SHEET.PIN. file naming a sheet file this schematic has already adds another instance of it (a repeated block: channels, phases): same parts, values, footprints and wiring (one file), a reference per instance (numbered here as KiCad annotates), the same sheet pins; its local nets are its own (/NAME/NET). Edits in that file then change every instance (the replies say so); only references and DNP / exclude flags are per instance.
+
+Parameter notes:
+
+- file: default <name>.kicad_sch; a sheet file already here: another instance
 
 Arguments:
 
-- `file` (string): default <name>.kicad_sch
+- `file` (string): default <name>.kicad_sch; a sheet file already here: another instance
 - `height` (number, mm, > 0): mm, default 25.4; grows with its pins
 - `name` (string, required): e.g. Power; unique among its siblings
 - `parent` (string): sheet name or path (default the root)
@@ -672,7 +676,7 @@ Arguments:
 
 Delete parts, sheets or wires from the schematic.
 
-Delete from the schematic: refs (parts, with their wire stubs and labels; a sheet's name deletes the sheet with everything on it, its file stays on disk), wires (a point [x, y] on a wire deletes that wire: its segments through bends, up to where it meets a pin, junction, label or another wire; labels and junctions left on nothing go with it), dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling.
+Delete from the schematic: refs (parts, with their wire stubs and labels; a sheet's name deletes the sheet with everything on it, its file stays on disk), wires (a point [x, y] on a wire deletes that wire: its segments through bends, up to where it meets a pin, junction, label or another wire; labels and junctions left on nothing go with it), dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling. In a sheet file used more than once a part or wire goes from every instance; a sheet's name deletes only that instance (the file stays in the others).
 
 Arguments:
 
@@ -878,7 +882,7 @@ Arguments:
 
 Change schematic parts' fields (value, footprint, LCSC, DNP ...) in one edit.
 
-Change parts' fields and attributes as one edit (all units; undo {target: schematic} takes it back; sync_pcb carries it to the board). parts: {"R1": {"Value": "10k", "LCSC": "C25804", "Footprint": "Lib:Name", "dnp": true}}, or refs [...] with set {...} for the same change on many. Value, Footprint, Datasheet, Description are the symbol's own fields; any other name is a user field (added hidden when missing; null removes it). Reference renumbers the part, all its units: {"U3": {"Reference": "U7"}} (to a free reference; sync_pcb then renames its footprint). Attributes: dnp, exclude_from_bom, exclude_from_board, exclude_from_sim, exclude_from_pos (true / false). Refs that are not found are listed; the other parts are changed anyway.
+Change parts' fields and attributes as one edit (all units; undo {target: schematic} takes it back; sync_pcb carries it to the board). parts: {"R1": {"Value": "10k", "LCSC": "C25804", "Footprint": "Lib:Name", "dnp": true}}, or refs [...] with set {...} for the same change on many. Value, Footprint, Datasheet, Description are the symbol's own fields; any other name is a user field (added hidden when missing; null removes it). Reference renumbers the part, all its units: {"U3": {"Reference": "U7"}} (to a free reference; sync_pcb then renames its footprint). Attributes: dnp, exclude_from_bom, exclude_from_board, exclude_from_sim, exclude_from_pos (true / false). Refs that are not found are listed; the other parts are changed anyway. A part in a sheet file used more than once: its fields change in every instance (the reply lists them); Reference and the attributes are per instance.
 
 Arguments:
 

@@ -380,6 +380,33 @@ std::vector<SCH_SCREEN*> screensOf( const SCH_SHEET_LIST& aHierarchy )
 }
 
 
+/// The sheet paths showing @a aScreen: the instances of its file, in hierarchy order (one for a
+/// file used once).
+std::vector<SCH_SHEET_PATH> instancesOf( const SCH_SHEET_LIST& aHierarchy, const SCH_SCREEN* aScreen )
+{
+    std::vector<SCH_SHEET_PATH> out;
+
+    for( const SCH_SHEET_PATH& path : aHierarchy )
+        if( path.LastScreen() == aScreen )
+            out.push_back( path );
+
+    return out;
+}
+
+
+/// "in channel_strip.kicad_sch: all 4 instances" for an edit on a file used more than once, else "".
+std::string sharedNote( const SCH_SHEET_LIST& aHierarchy, const SCH_SCREEN* aScreen )
+{
+    const size_t n = aScreen ? instancesOf( aHierarchy, aScreen ).size() : 0;
+
+    if( n < 2 )
+        return {};
+
+    return "in " + str( wxFileName( aScreen->GetFileName() ).GetFullName() ) + ": all " + std::to_string( n )
+           + " instances";
+}
+
+
 /// The schematic's own copy of @a aId (what the .kicad_sch keeps of every symbol it uses): the
 /// one most of its symbols with that lib_id use, its cache name in @a aName ("Device:R", or
 /// "Device:R_1" when KiCad kept a changed copy apart), how many copies differ in @a aVariants.
@@ -742,7 +769,8 @@ std::optional<SCH_SHEET_PATH> KICADD_HANDLER_SCH::findSheet( const std::string& 
 {
     SCH_SHEET_LIST hierarchy = schematic()->Hierarchy();
 
-    if( aNameOrPath.empty() || aNameOrPath == "/" )
+    if( aNameOrPath.empty() || aNameOrPath == "/"
+        || wx( aNameOrPath ) == wxFileName( schematic()->RootScreen()->GetFileName() ).GetFullName() )
         return hierarchy.empty() ? std::nullopt : std::optional<SCH_SHEET_PATH>( hierarchy[0] );
 
     std::vector<SCH_SHEET_PATH> found;
@@ -755,6 +783,27 @@ std::optional<SCH_SHEET_PATH> KICADD_HANDLER_SCH::findSheet( const std::string& 
         if( str( path.Last()->GetName() ) == aNameOrPath || str( path.PathHumanReadable() ) == aNameOrPath
             || str( path.PathHumanReadable( true, true ) ) == aNameOrPath )
             found.push_back( path );
+    }
+
+    // a sheet's file: its only instance, or the instances to choose from
+    if( found.empty() && aNameOrPath.find( ".kicad_sch" ) != std::string::npos )
+    {
+        std::string list;
+
+        for( const SCH_SHEET_PATH& path : hierarchy )
+        {
+            if( path.size() >= 2 && wxFileName( path.LastScreen()->GetFileName() ).GetFullName() == wx( aNameOrPath ) )
+            {
+                found.push_back( path );
+                list += ( list.empty() ? "" : ", " ) + str( path.PathHumanReadable() );
+            }
+        }
+
+        if( found.size() > 1 )
+        {
+            aError = aNameOrPath + " has " + std::to_string( found.size() ) + " instances: give one, " + list;
+            return std::nullopt;
+        }
     }
 
     if( found.size() == 1 )
@@ -939,12 +988,15 @@ std::string KICADD_HANDLER_SCH::pinNet( SCH_ITEM* aPin, const SCH_SHEET_PATH& aS
 }
 
 
-std::map<std::string, std::string> KICADD_HANDLER_SCH::pinNets()
+std::map<std::string, std::string> KICADD_HANDLER_SCH::pinNets( std::map<std::string, std::string>* aTwin )
 {
     std::map<std::string, std::string> out;
+    const SCH_SHEET_LIST                hierarchy = schematic()->Hierarchy();
 
-    for( const SCH_SHEET_PATH& sheet : schematic()->Hierarchy() )
+    for( const SCH_SHEET_PATH& sheet : hierarchy )
     {
+        const bool shared = aTwin && instancesOf( hierarchy, sheet.LastScreen() ).size() > 1;
+
         for( SCH_ITEM* item : sheet.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
         {
             auto* symbol = static_cast<SCH_SYMBOL*>( item );
@@ -960,7 +1012,14 @@ std::map<std::string, std::string> KICADD_HANDLER_SCH::pinNets()
                        + std::to_string( symbol->GetPosition().y );
 
             for( SCH_PIN* pin : symbol->GetPins( &sheet ) )
-                out[ref + "." + str( pin->GetNumber() )] = pinNet( pin, sheet );
+            {
+                const std::string key = ref + "." + str( pin->GetNumber() );
+                out[key] = pinNet( pin, sheet );
+
+                // the same pin in the other instances of a shared sheet file has the same twin id
+                if( shared )
+                    ( *aTwin )[key] = str( symbol->m_Uuid.AsString() ) + "." + str( pin->GetNumber() );
+            }
         }
     }
 
@@ -969,9 +1028,27 @@ std::map<std::string, std::string> KICADD_HANDLER_SCH::pinNets()
 
 
 std::vector<std::string> KICADD_HANDLER_SCH::netChanges( const std::map<std::string, std::string>& aBefore,
-                                                         const std::map<std::string, std::string>& aAfter, bool aNew )
+                                                         const std::map<std::string, std::string>& aAfter, bool aNew,
+                                                         const std::map<std::string, std::string>* aTwin )
 {
     std::vector<std::string> out;
+    std::map<std::string, std::pair<size_t, int>> twinAt;   // twin id -> (its line, other instances)
+
+    // a change in a shared sheet file is the same in every instance: one line, the count said
+    auto twinSeen = [&]( const std::string& aKey )
+    {
+        auto t = aTwin ? aTwin->find( aKey ) : std::map<std::string, std::string>::const_iterator();
+
+        if( !aTwin || t == aTwin->end() )
+            return false;
+
+        auto [it, fresh] = twinAt.emplace( t->second, std::make_pair( out.size(), 0 ) );
+
+        if( !fresh )
+            it->second.second++;
+
+        return !fresh;
+    };
 
     auto shown = []( const std::string& aKey )
     {
@@ -988,10 +1065,10 @@ std::vector<std::string> KICADD_HANDLER_SCH::netChanges( const std::map<std::str
 
         if( was == aBefore.end() )
         {
-            if( aNew && !now.empty() )
+            if( aNew && !now.empty() && !twinSeen( key ) )
                 out.push_back( shown( key ) + ": (new) -> " + now );
         }
-        else if( was->second != now )
+        else if( was->second != now && !twinSeen( key ) )
         {
             out.push_back( shown( key ) + ": " + net( was->second ) + " -> " + net( now ) );
         }
@@ -999,8 +1076,14 @@ std::vector<std::string> KICADD_HANDLER_SCH::netChanges( const std::map<std::str
 
     for( const auto& [key, was] : aBefore )
     {
-        if( !aAfter.count( key ) && !was.empty() )
+        if( !aAfter.count( key ) && !was.empty() && !twinSeen( key ) )
             out.push_back( shown( key ) + ": " + was + " -> (gone)" );
+    }
+
+    for( const auto& [id, at] : twinAt )
+    {
+        if( at.second > 0 )
+            out[at.first] += " (and in " + std::to_string( at.second ) + " other instance(s))";
     }
 
     return out;
@@ -1286,9 +1369,7 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleAddPart( const HANDLER
     const auto copies = std::count_if( hierarchy.begin(), hierarchy.end(),
                                        [&]( const SCH_SHEET_PATH& p ) { return p.LastScreen() == screen; } );
 
-    if( copies > 1 )
-        note += std::string( note.empty() ? "" : "; " ) + "the sheet's file is used " + std::to_string( copies )
-                + " times: the part is on every copy";
+    (void) copies;
     int            unit = req.unit() > 0 ? req.unit() : 1;
 
     // Another unit of a part that is there (U1 unit B of a dual op amp): the same symbol, a unit
@@ -1431,6 +1512,48 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleAddPart( const HANDLER
         AnnotateNewSymbol( symbol.get(), { sheet }, existing, schematic()->Settings(), &hierarchy );
     }
 
+    // A sheet file used more than once: the part is in every instance, the reference given (or
+    // numbered) is the one on the sheet asked; the other instances get their own, as KiCad's
+    // annotation numbers a new symbol (another unit takes the reference its part has there)
+    if( std::vector<SCH_SHEET_PATH> twins = instancesOf( hierarchy, screen ); twins.size() > 1 )
+    {
+        std::erase_if( twins, [&]( const SCH_SHEET_PATH& p ) { return p == sheet; } );
+        SCH_SYMBOL* first = sameRef.empty() ? nullptr : sameRef.front().first;
+
+        SCH_SYMBOL_INSTANCE there;
+
+        if( first && first->GetInstance( there, twins.front().Path() ) )
+        {
+            for( const SCH_SHEET_PATH& p : twins )
+                symbol->SetRef( &p, first->GetRef( &p, false ) );
+        }
+        else
+        {
+            SCH_REFERENCE_LIST existing;
+            hierarchy.GetSymbols( existing, symbol->IsPower() ? SYMBOL_FILTER_POWER : SYMBOL_FILTER_NON_POWER );
+            existing.AddItem( SCH_REFERENCE( symbol.get(), sheet ) );
+            existing.SortByReferenceOnly();
+
+            for( const SCH_SHEET_PATH& p : twins )
+                symbol->SetRef( &p, symbol->GetPrefix() + wxS( "?" ) );
+
+            AnnotateNewSymbol( symbol.get(), twins, existing, schematic()->Settings(), &hierarchy );
+        }
+
+        std::string refs;
+
+        for( const SCH_SHEET_PATH& p : twins )
+        {
+            symbol->SetUnitSelection( &p, unit );
+            refs += ( refs.empty() ? "" : ", " ) + str( symbol->GetRef( &p, false ) ) + " on "
+                    + str( p.PathHumanReadable() );
+        }
+
+        note += std::string( note.empty() ? "" : "; " ) + "another part in each instance of "
+                + str( wxFileName( screen->GetFileName() ).GetFullName() ) + " (" + std::to_string( twins.size() + 1 )
+                + "): " + refs;
+    }
+
     // Position: as asked (snapped to the grid), or the first free slot on the sheet, leaving
     // room around the body for stubs and labels.
     if( req.has_x() && req.has_y() )
@@ -1487,12 +1610,12 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleAddPart( const HANDLER
 
     symbol->AutoplaceFields( screen, AUTOPLACE_AUTO );
 
-    std::map<std::string, std::string> netsBefore;
+    std::map<std::string, std::string> netsBefore, twin;
 
     if( req.has_x() && req.has_y() )
     {
         rebuildConnectivity();
-        netsBefore = pinNets();
+        netsBefore = pinNets( &twin );
     }
 
     SCH_SYMBOL* placed = symbol.release();
@@ -1507,7 +1630,7 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleAddPart( const HANDLER
     // put down at x / y, its pins may land on others' pins, wires or labels
     if( req.has_x() && req.has_y() )
     {
-        std::vector<std::string> landed = netChanges( netsBefore, pinNets(), true );
+        std::vector<std::string> landed = netChanges( netsBefore, pinNets(), true, &twin );
 
         if( !landed.empty() )
             note += std::string( note.empty() ? "" : "; " ) + "warning: placed on existing connections, "
@@ -1788,6 +1911,7 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
         schematic()->Hierarchy().GetSymbols( powerRefs, SYMBOL_FILTER_POWER );
 
     std::map<std::string, std::string> asked;   // REF.PIN -> net, in this call (the pin's number)
+    std::set<SCH_SCREEN*>              askedScreens;
 
     // REF.NUMBER for a symbol's pin (whether asked by number or by name), else REF.PIN as given
     auto pinKey = []( const SchPinNet& aLink, const PIN_AT& aAt )
@@ -1795,7 +1919,8 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
         return aAt.pin && !aAt.sheetPin ? aLink.ref() + "." + str( aAt.pin->GetNumber() )
                                         : aLink.ref() + "." + aLink.pin();
     };
-    const std::map<std::string, std::string> netsBefore = pinNets();   // to see what it joined
+    std::map<std::string, std::string>       twin;      // the same pin in other instances
+    const std::map<std::string, std::string> netsBefore = pinNets( &twin );   // to see what it joined
     std::vector<std::pair<SCH_SCREEN*, BOX2I>> textPlaced;   // the labels / power symbols made here
 
     // the stubs made here (not on the screen until the commit): a later stub must not run into
@@ -1845,6 +1970,16 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
             continue;
         }
 
+        // "/CH1/OUT" is a net named after a sheet's port: a label can't take that name (KiCad
+        // keeps the "/" as text, a new net "{slash}CH1{slash}OUT")
+        if( link.net().find( '/' ) != std::string::npos )
+        {
+            out.add_errors( label + ": " + link.net() + " has a \"/\": a net named after its sheet path; a label "
+                            "of that name would be another net. Give the nets labels of plain names (sch_netlist "
+                            "shows which pins are on it)" );
+            continue;
+        }
+
         if( !findPin( link.ref(), link.pin(), at, err ) )
         {
             out.add_errors( err );
@@ -1864,6 +1999,7 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
         }
 
         asked[label] = link.net();
+        askedScreens.insert( at.screen );
 
         bool        wantNc = link.net() == "NC";
         std::string current = netNow[label];
@@ -2053,12 +2189,16 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
                 continue;
             }
 
-            SCH_SHEET_PATH parent = at.sheet;
-            parent.pop_back();
-            SCH_SHEET* owner = at.sheet.Last();
-
-            if( !owner->HasPin( wx( link.net() ) ) )
+            // every instance's sheet symbol of a file used more than once gets the sheet pin
+            for( const SCH_SHEET_PATH& inst : instancesOf( schematic()->Hierarchy(), at.screen ) )
             {
+                SCH_SHEET_PATH parent = inst;
+                parent.pop_back();
+                SCH_SHEET* owner = inst.Last();
+
+                if( owner->HasPin( wx( link.net() ) ) )
+                    continue;
+
                 if( modifiedSheets.insert( owner ).second )
                     commit.Modify( owner, parent.LastScreen() );
 
@@ -2136,17 +2276,29 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
         std::map<std::string, std::vector<std::string>> touched;   // "GND -> +1V8": pins not asked
         std::map<std::string, std::vector<std::string>> joined;    // "+5V|+1V8": pins asked +5V, on +1V8
 
+        // a pin asked in a sheet file used more than once is asked in every instance: the same
+        // stub and label are there (a local label: a net per instance)
+        std::map<std::string, std::string> askedAll = asked, askedTwin;
+
+        for( const auto& [key, net] : asked )
+            if( auto t = twin.find( key ); t != twin.end() )
+                askedTwin[t->second] = net;
+
+        for( const auto& [key, id] : twin )
+            if( auto t = askedTwin.find( id ); t != askedTwin.end() )
+                askedAll.emplace( key, t->second );
+
         for( const auto& [key, now] : netsAfter )
         {
             auto        was = netsBefore.find( key );
             std::string before = was == netsBefore.end() ? std::string() : was->second;
-            auto        ask = asked.find( key );
+            auto        ask = askedAll.find( key );
 
-            if( ask != asked.end() && ask->second == "NC" )
+            if( ask != askedAll.end() && ask->second == "NC" )
             {
                 continue;   // a no-connect flag
             }
-            else if( ask != asked.end() )
+            else if( ask != askedAll.end() )
             {
                 // a port's net may take the parent's name; others are named as asked
                 if( !ports.count( ask->second ) && last( now ) != ask->second )
@@ -2222,6 +2374,13 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::connectAll( const SchConn
 
         announce( wxS( "Agent: " ) + wx( out.history_label() ) );
 
+        for( SCH_SCREEN* screen : askedScreens )
+        {
+            if( std::string shared = sharedNote( schematic()->Hierarchy(), screen ); !shared.empty() )
+                out.add_notes( "connected " + shared + " (a local label is a net per instance: /<sheet>/NAME; "
+                               "a power symbol or global label joins them all)" );
+        }
+
         // the nets asked for: one a power symbol renames (and joins to others) is said here
         std::set<std::string> askedNets;
 
@@ -2272,7 +2431,13 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDisconnect( const H
         removed += n;
 
         if( n )
+        {
             out.set_done( out.done() + 1 );
+
+            if( std::string shared = sharedNote( schematic()->Hierarchy(), at.screen );
+                !shared.empty() && out.notes_size() < 4 )
+                out.add_notes( p.ref() + "." + p.pin() + ": " + shared );
+        }
     }
 
     if( removed )
@@ -2389,7 +2554,8 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
     SchConnectResponse out;
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     bool               sheetsGone = false;
-    int                wires = 0, labels = 0;
+    int                wires = 0, labels = 0, sheetsN = 0, partsN = 0;
+    const SCH_SHEET_LIST hierarchy = schematic()->Hierarchy();
 
     if( !aCtx.Request.wires().empty() || aCtx.Request.dangling() )
     {
@@ -2570,6 +2736,9 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
             commit.Remove( item, screen );
 
         out.set_done( out.done() + wires + labels );
+
+        if( std::string shared = sharedNote( hierarchy, screen ); !shared.empty() && !gone.empty() )
+            out.add_notes( "wires / labels deleted " + shared );
     }
 
     for( const std::string& ref : aCtx.Request.refs() )
@@ -2599,7 +2768,28 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
 
                 commit.Remove( sheet, parent.LastScreen() );
                 sheetsGone = true;
+                sheetsN++;
                 out.set_done( out.done() + 1 );
+
+                // its parts (and its sub-sheets'), in this instance
+                SCH_SHEET_PATH path = parent;
+                path.push_back( sheet );
+                int inside = 0;
+
+                for( const SCH_SHEET_PATH& p : hierarchy )
+                {
+                    if( p != path && !p.IsContainedWithin( path ) )
+                        continue;
+
+                    for( SCH_ITEM* item : p.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
+                        inside += static_cast<SCH_SYMBOL*>( item )->IsPower() ? 0 : 1;
+                }
+
+                const size_t n = instancesOf( hierarchy, sheet->GetScreen() ).size();
+                out.add_notes( "sheet " + ref + ": its " + std::to_string( inside ) + " part(s) went with it"
+                               + ( n > 1 ? "; " + str( wxFileName( sheet->GetScreen()->GetFileName() ).GetFullName() )
+                                                   + " stays in the other " + std::to_string( n - 1 ) + " instance(s)"
+                                         : "; its file stays on disk" ) );
             }
             else
             {
@@ -2624,15 +2814,31 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
             commit.Remove( symbol, sheet.LastScreen() );
         }
 
-        out.set_done( out.done() + 1 );
+        // in a sheet file used more than once the part goes from every instance
+        std::vector<SCH_SHEET_PATH> inst = instancesOf( hierarchy, symbols.front().second.LastScreen() );
+
+        if( inst.size() > 1 )
+        {
+            std::string refs;
+
+            for( const SCH_SHEET_PATH& p : inst )
+                refs += ( refs.empty() ? "" : " " ) + str( symbols.front().first->GetRef( &p, false ) );
+
+            if( out.notes_size() < 6 )
+                out.add_notes( ref + ": " + sharedNote( hierarchy, symbols.front().second.LastScreen() ) + " (" + refs
+                               + ")" );
+        }
+
+        partsN += (int) std::max<size_t>( inst.size(), 1 );
+        out.set_done( out.done() + (int) std::max<size_t>( inst.size(), 1 ) );
     }
 
     if( out.done() )
     {
-        int         parts = out.done() - wires - labels;
+        int         parts = partsN;
         std::string what;
 
-        for( const auto& [n, w] : { std::pair<int, const char*>{ parts, " part(s)" }, { wires, " wire(s)" }, { labels, " label(s) on nothing" } } )
+        for( const auto& [n, w] : { std::pair<int, const char*>{ sheetsN, " sheet(s)" }, { parts, " part(s)" }, { wires, " wire(s)" }, { labels, " label(s) on nothing" } } )
         {
             if( n )
                 what += ( what.empty() ? "" : ", " ) + std::to_string( n ) + w;
@@ -2716,8 +2922,9 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
                                               "sheet " + req.name() + " already exists there" ) );
     }
 
-    // Its file: as asked or "<name>.kicad_sch", next to the root schematic. A new file only:
-    // reusing a sheet file (several instances) is not supported here.
+    // Its file: as asked or "<name>.kicad_sch", next to the root schematic. A new file, or one
+    // that is a sheet of this schematic already: then another instance of it (its parts are
+    // shared, each instance numbers them on its own).
     const wxString ext = wxS( "." ) + wxString( FILEEXT::KiCadSchematicFileExtension );
     wxString       file = req.file().empty() ? name + ext : wx( req.file() );
     file.Replace( wxS( " " ), wxS( "_" ) );
@@ -2731,20 +2938,52 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
     if( !abs.IsAbsolute() )
         abs.MakeAbsolute( root.GetPath() );
 
-    if( abs.FileExists() )
-        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
-                                          str( abs.GetFullName() ) + " already exists; give another file name" ) );
+    SCH_SCREEN*    reused = nullptr;
+    SCH_SHEET_LIST before = schematic()->Hierarchy();
+    std::string    sheetFiles;
 
-    SCH_SCREENS screens( schematic()->Root() );
-
-    for( SCH_SCREEN* screen = screens.GetFirst(); screen; screen = screens.GetNext() )
+    for( SCH_SCREEN* s : screensOf( before ) )
     {
-        if( wxFileName( screen->GetFileName() ) == abs )
-            return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
-                                              str( abs.GetFullName() ) + " is already a sheet of this schematic" ) );
+        if( s == schematic()->RootScreen() )
+            continue;
+
+        if( wxFileName( s->GetFileName() ) == abs )
+            reused = s;
+
+        sheetFiles += ( sheetFiles.empty() ? "" : ", " ) + str( wxFileName( s->GetFileName() ).GetFullName() );
+    }
+
+    if( wxFileName( schematic()->RootScreen()->GetFileName() ) == abs )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
+                                          str( abs.GetFullName() ) + " is the root schematic; it can't be a sheet" ) );
+
+    if( !reused && abs.FileExists() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
+                                          str( abs.GetFullName() ) + " already exists and is no sheet of this schematic: "
+                                                  "give another file name"
+                                                  + ( sheetFiles.empty() ? std::string()
+                                                                         : " (or one of its sheet files for another "
+                                                                           "instance: " + sheetFiles + ")" ) ) );
+
+    std::optional<SCH_SHEET_PATH> model;   // an instance there already: size, pins, sub-sheets
+
+    if( reused )
+    {
+        for( size_t i = 0; i < parent->size(); ++i )
+        {
+            if( parent->at( i )->GetScreen() == reused )
+                return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST,
+                                                  str( abs.GetFullName() ) + " can't be put inside itself ("
+                                                          + str( parent->PathHumanReadable() ) + ")" ) );
+        }
+
+        model = instancesOf( before, reused ).front();
     }
 
     VECTOR2I size( snap( iu( req.width() > 0 ? req.width() : 50.8 ) ), snap( iu( req.height() > 0 ? req.height() : 25.4 ) ) );
+
+    if( model && req.width() <= 0 && req.height() <= 0 )
+        size = model->Last()->GetSize();
     VECTOR2I pos;
     std::string note;
 
@@ -2806,11 +3045,30 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
     rel.MakeRelativeTo( wxFileName( parentScreen->GetFileName() ).GetPath() );
     sheet->GetField( FIELD_T::SHEET_FILENAME )->SetText( rel.GetFullPath( wxPATH_UNIX ) );
 
-    auto* screen = new SCH_SCREEN( schematic() );
-    screen->SetFileName( abs.GetFullPath() );
-    screen->SetPageSettings( parentScreen->GetPageSettings() );
-    screen->SetContentModified();
-    sheet->SetScreen( screen );
+    if( reused )
+    {
+        sheet->SetScreen( reused );
+
+        // the model instance's sheet pins, at the same places on the frame
+        const SCH_SHEET* other = model->Last();
+
+        for( SCH_SHEET_PIN* op : other->GetPins() )
+        {
+            auto* pin = new SCH_SHEET_PIN( sheet, pos + ( op->GetPosition() - other->GetPosition() ), op->GetText() );
+            pin->SetShape( op->GetShape() );
+            pin->SetSide( op->GetSide() );
+            pin->SetPosition( pos + ( op->GetPosition() - other->GetPosition() ) );
+            sheet->AddPin( pin );
+        }
+    }
+    else
+    {
+        auto* screen = new SCH_SCREEN( schematic() );
+        screen->SetFileName( abs.GetFullPath() );
+        screen->SetPageSettings( parentScreen->GetPageSettings() );
+        screen->SetContentModified();
+        sheet->SetScreen( screen );
+    }
 
     SCH_SHEET_LIST hierarchy = schematic()->Hierarchy();
     SCH_SHEET_PATH instance = *parent;
@@ -2820,9 +3078,91 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
     sheet->AutoplaceFields( parentScreen, AUTOPLACE_AUTO );
 
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
+    std::string               numbered;
+    int                       parts = 0;
+
+    if( reused )
+    {
+        // the new instance's paths (its file's sub-sheets too) and its parts' references there:
+        // numbered as KiCad annotates a sheet, after every reference in use (one undo with the sheet)
+        std::vector<SCH_SHEET_PATH> paths;
+
+        for( const SCH_SHEET_PATH& p : before )
+        {
+            if( p != *model && !p.IsContainedWithin( *model ) )
+                continue;
+
+            SCH_SHEET_PATH np = instance;
+
+            for( size_t i = model->size(); i < p.size(); ++i )
+            {
+                np.push_back( p.at( i ) );
+
+                if( i + 1 == p.size() )
+                    np.SetPageNumber( wxString::Format( wxS( "%d" ), (int) ( before.size() + paths.size() + 1 ) ) );
+            }
+
+            paths.push_back( np );
+        }
+
+        SCH_REFERENCE_LIST           references;
+        SCH_MULTI_UNIT_REFERENCE_MAP locked;
+        SCH_REFERENCE_LIST           powerRefs;
+        before.GetSymbols( powerRefs, SYMBOL_FILTER_POWER );
+
+        for( const SCH_SHEET_PATH& np : paths )
+        {
+            for( SCH_ITEM* item : np.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
+            {
+                auto* symbol = static_cast<SCH_SYMBOL*>( item );
+                commit.Modify( symbol, np.LastScreen() );
+                symbol->SetRef( &np, symbol->GetPrefix() + wxS( "?" ) );
+
+                if( symbol->IsPower() )
+                    AnnotateNewSymbol( symbol, { np }, powerRefs, schematic()->Settings(), &hierarchy );
+                else
+                    parts++;
+            }
+
+            np.GetSymbols( references, SYMBOL_FILTER_NON_POWER );
+            np.GetMultiUnitSymbols( locked, SYMBOL_FILTER_NON_POWER );
+        }
+
+        if( references.GetCount() > 0 )
+        {
+            const SCHEMATIC_SETTINGS& set = schematic()->Settings();
+            AnnotateReferences( references, std::move( locked ), *schematic(), ANNOTATE_CURRENT_SHEET,
+                                (ANNOTATE_ORDER_T) set.m_AnnotateSortOrder, (ANNOTATE_ALGO_T) set.m_AnnotateMethod,
+                                set.m_AnnotateStartNum, false, []( SCH_REFERENCE& ) {} );
+        }
+
+        std::set<std::string> seen;
+
+        for( size_t i = 0; i < references.GetCount(); ++i )
+        {
+            const std::string r = str( references[i].GetSymbol()->GetRef( &references[i].GetSheetPath(), false ) );
+
+            if( seen.insert( r ).second && seen.size() <= 8 )
+                numbered += ( numbered.empty() ? "" : " " ) + r;
+        }
+
+        if( seen.size() > 8 )
+            numbered += " ... (" + std::to_string( seen.size() ) + " references)";
+    }
+
     commit.Add( sheet, parentScreen );
     wxString what = wxS( "add sheet " ) + name;
     pushRecorded( commit, what );
+
+    if( reused )
+    {
+        const size_t n = instancesOf( schematic()->Hierarchy(), reused ).size();
+        note += std::string( note.empty() ? "" : "; " ) + "another instance of "
+                + str( wxFileName( reused->GetFileName() ).GetFullName() ) + ", now " + std::to_string( n )
+                + ": its " + std::to_string( parts ) + " part(s) are in each (values, footprints and wiring shared; "
+                "references per instance), numbered here " + numbered + "; sheet pins as on "
+                + str( model->PathHumanReadable() );
+    }
 
     hierarchyChanged();
     rebuildConnectivity();
@@ -3052,9 +3392,16 @@ SCH_SYMBOL* KICADD_HANDLER_SCH::newPowerSymbol( const std::string& aNet, const V
     if( !symbol->GetPins( &sheet ).empty() )
         symbol->Move( aPos - symbol->GetPins( &sheet )[0]->GetPosition() );
 
-    symbol->SetRef( &sheet, wxS( "#PWR?" ) );
-    SCH_SHEET_LIST hierarchy = schematic()->Hierarchy();
-    AnnotateNewSymbol( symbol, { sheet }, aPowerRefs, schematic()->Settings(), &hierarchy );
+    // on a sheet file used more than once: a number in each instance
+    SCH_SHEET_LIST              hierarchy = schematic()->Hierarchy();
+    std::vector<SCH_SHEET_PATH> paths = instancesOf( hierarchy, sheet.LastScreen() );
+    std::erase_if( paths, [&]( const SCH_SHEET_PATH& p ) { return p == sheet; } );
+    paths.insert( paths.begin(), sheet );
+
+    for( const SCH_SHEET_PATH& p : paths )
+        symbol->SetRef( &p, wxS( "#PWR?" ) );
+
+    AnnotateNewSymbol( symbol, paths, aPowerRefs, schematic()->Settings(), &hierarchy );
     symbol->AutoplaceFields( sheet.LastScreen(), AUTOPLACE_AUTO );
     return symbol;
 }
@@ -3127,7 +3474,19 @@ HANDLER_RESULT<SchTitleBlockResponse> KICADD_HANDLER_SCH::handleTitleBlock( cons
             screen->SetContentModified();
         }
 
-        out.set_changed( (int) screens.size() );
+        // a title block is the file's: every sheet showing that file has it
+        int pages = 0;
+
+        for( const SCH_SHEET_PATH& path : schematic()->Hierarchy() )
+            pages += screens.count( path.LastScreen() ) ? 1 : 0;
+
+        out.set_changed( pages );
+
+        if( !req.all_sheets() )
+        {
+            if( std::string shared = sharedNote( schematic()->Hierarchy(), shown.LastScreen() ); !shared.empty() )
+                out.set_note( "set " + shared + " (a title block belongs to the file)" );
+        }
 
         // the editor: the frame redrawn, the title marked modified
         if( SCH_EDIT_FRAME* frame = editor() )
@@ -3182,7 +3541,8 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::moveSheet( const SchMove& aR
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, aReq.ref() + " is there already" ) );
 
     rebuildConnectivity();
-    const std::map<std::string, std::string> netsBefore = pinNets();
+    std::map<std::string, std::string>       twin;
+    const std::map<std::string, std::string> netsBefore = pinNets( &twin );
 
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     std::set<SCH_ITEM*>       moved;
@@ -3261,7 +3621,7 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::moveSheet( const SchMove& aR
     if( !recorded )
         m_redo = std::move( redo );
 
-    const std::vector<std::string> rewired = netChanges( netsBefore, pinNets(), false );
+    const std::vector<std::string> rewired = netChanges( netsBefore, pinNets(), false, &twin );
 
     if( !rewired.empty() && !aReq.allow_rewire() )
     {
@@ -3306,6 +3666,9 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::moveSheet( const SchMove& aR
     }
 
     announce( wxS( "Agent: " ) + what );
+
+    if( std::string shared = sharedNote( schematic()->Hierarchy(), screen ); !shared.empty() )
+        note += "; moved " + shared;
 
     SchPartResponse out;   // no symbol: the note says it
     out.set_note( note );
@@ -3371,7 +3734,8 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleMove( const HANDLER_CO
 
     // KiCad connects by coordinates: a pin, stub end or label put down on someone else's wire or
     // label joins that net without a word. Compared after the move.
-    const std::map<std::string, std::string> netsBefore = pinNets();
+    std::map<std::string, std::string>       twin;
+    const std::map<std::string, std::string> netsBefore = pinNets( &twin );
 
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     std::string              note;
@@ -3641,7 +4005,7 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleMove( const HANDLER_CO
     if( !recorded )
         m_redo = std::move( redo );
 
-    const std::vector<std::string> rewired = netChanges( netsBefore, pinNets(), false );
+    const std::vector<std::string> rewired = netChanges( netsBefore, pinNets(), false, &twin );
 
     if( !rewired.empty() && !req.allow_rewire() )
     {
@@ -3672,6 +4036,9 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleMove( const HANDLER_CO
         for( const SchPin& p : unit.pins() )
             *out.mutable_symbol()->add_pins() = p;
     }
+
+    if( std::string shared = sharedNote( schematic()->Hierarchy(), targets[0].second.LastScreen() ); !shared.empty() )
+        note += std::string( note.empty() ? "" : "; " ) + "moved " + shared;
 
     out.set_note( note );
     return out;
@@ -3715,7 +4082,8 @@ HANDLER_RESULT<SchWireResponse> KICADD_HANDLER_SCH::handleWire( const HANDLER_CO
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "the points are all the same (on the 1.27 mm grid)" ) );
 
     rebuildConnectivity();
-    const std::map<std::string, std::string> netsBefore = pinNets();
+    std::map<std::string, std::string>       twin;
+    const std::map<std::string, std::string> netsBefore = pinNets( &twin );
 
     // Where existing things connect: a new segment running over one of these points is split
     // there, so it connects (KiCad connects wire ends, not wire middles).
@@ -3829,7 +4197,7 @@ HANDLER_RESULT<SchWireResponse> KICADD_HANDLER_SCH::handleWire( const HANDLER_CO
     {
         std::vector<std::string> joined;
 
-        for( const std::string& change : netChanges( netsBefore, pinNets(), false ) )
+        for( const std::string& change : netChanges( netsBefore, pinNets(), false, &twin ) )
         {
             // "U6.3: /USB5_N -> /USB6_P": was on a named net
             const size_t      colon = change.find( ": " );
@@ -3869,6 +4237,10 @@ HANDLER_RESULT<SchWireResponse> KICADD_HANDLER_SCH::handleWire( const HANDLER_CO
         note += std::string( note.empty() ? "" : "; " ) + "the wire connects to nothing named: put a label on it "
                 "(sch_connect a pin on it) or end it on a pin";
     }
+
+    if( std::string shared = sharedNote( schematic()->Hierarchy(), screen ); !shared.empty() )
+        note += std::string( note.empty() ? "" : "; " ) + "drawn " + shared + " (the net and pins above: "
+                + str( sheet->PathHumanReadable() ) + ")";
 
     out.set_note( note );
     return out;
@@ -5086,6 +5458,9 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSetFields( const HA
     SchConnectResponse        out;
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     std::vector<std::string>  renamed;
+    const SCH_SHEET_LIST      hierarchy = schematic()->Hierarchy();
+    std::set<std::string>     changed;      // every instance's reference an edit reached
+    std::set<SCH_SYMBOL*>     sharedSaid;   // symbols in a shared sheet file, said once
 
     auto mandatory = []( const std::string& aName ) -> std::optional<FIELD_T>
     {
@@ -5142,9 +5517,40 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSetFields( const HA
             continue;
         }
 
+        bool shapes = false;   // fields other than the Reference: on the symbol, every instance
+
+        for( const auto& [name, text] : edit.fields() )
+            shapes |= upper( name ) != "REFERENCE";
+
+        shapes |= edit.remove_size() > 0;
+
         for( auto& [symbol, sheet] : symbols )
         {
             commit.Modify( symbol, sheet.LastScreen() );
+            changed.insert( str( symbol->GetRef( &sheet, false ) ) );
+
+            // a sheet file used more than once: the fields are the symbol's, so every instance's
+            // part changes; the Reference and the DNP / exclude flags are per instance
+            if( std::vector<SCH_SHEET_PATH> inst = instancesOf( hierarchy, sheet.LastScreen() );
+                shapes && inst.size() > 1 )
+            {
+                std::string refs;
+
+                for( const SCH_SHEET_PATH& p : inst )
+                {
+                    changed.insert( str( symbol->GetRef( &p, false ) ) );
+                    refs += ( refs.empty() ? "" : " " ) + str( symbol->GetRef( &p, false ) );
+                }
+
+                if( sharedSaid.insert( symbol ).second && out.notes_size() < 6 )
+                    out.add_notes( edit.ref() + ": " + sharedNote( hierarchy, sheet.LastScreen() ) + " (" + refs
+                                   + ") take the fields; only the Reference"
+                                   + ( edit.has_dnp() || edit.has_exclude_from_bom() || edit.has_exclude_from_board()
+                                                       || edit.has_exclude_from_sim() || edit.has_exclude_from_pos()
+                                               ? std::string( " and the DNP / exclude flags are" )
+                                               : std::string( " is" ) )
+                                   + " per instance" );
+            }
 
             if( newRef )
                 symbol->SetRef( &sheet, *newRef );
@@ -5211,6 +5617,10 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSetFields( const HA
 
         out.set_done( out.done() + 1 );
     }
+
+    // parts changed: every instance's that took the edit (R4 R15 R26 R37 for one shared symbol)
+    if( out.done() )
+        out.set_done( (int) changed.size() );
 
     if( out.done() )
     {

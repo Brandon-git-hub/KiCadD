@@ -155,6 +155,9 @@ TOOL_RESULT connectResult( const ks::SchConnectResponse& r, const std::string& a
     for( const std::string& w : r.warnings() )
         t += "\n  warning: " + w;
 
+    for( const std::string& n : r.notes() )
+        t += "\n  " + n;
+
     return { t, r.done() == 0 && r.errors_size() > 0 };
 }
 
@@ -975,6 +978,27 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 if( r.agent_paused() )
                     t += "\nnote: the user paused the agent's edits (Co-pilot panel): edits are refused until resumed; reads work";
 
+                // a sheet file used more than once: its instances share the parts (references
+                // per instance)
+                std::map<std::string, std::vector<std::string>> instances;
+
+                for( const ks::SchSheet& s : r.sheet_list() )
+                    instances[s.file()].push_back( s.path() );
+
+                for( auto& [file, paths] : instances )
+                {
+                    if( paths.size() < 2 )
+                        continue;
+
+                    std::sort( paths.begin(), paths.end() );
+                    t += "\nfile " + file + ": " + std::to_string( paths.size() ) + " instances (";
+
+                    for( size_t i = 0; i < paths.size(); ++i )
+                        t += ( i ? " " : "" ) + paths[i];
+
+                    t += "): parts, values and wiring shared, a reference per instance; an edit there changes all";
+                }
+
                 for( const ks::SchSheet& s : r.sheet_list() )
                     t += "\n" + sheetLine( s );
 
@@ -997,7 +1021,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "already is refused, with the units placed). Without x/y it goes to the next free spot. Returns "
             "its pins (number, name, type, side) to connect with sch_connect. block names the "
             "functional block the part belongs to (\"LDO\", \"MCU\", \"USB\"): auto_place keeps "
-            "each block's parts together on the board.", json::object(),
+            "each block's parts together on the board. On a sheet file used more than once (sheet: one "
+            "instance's name or path) the part is in every instance: ref is the one there, the others "
+            "are numbered (listed).", json::object(),
             [&aIpc]( const json& a )
             {
                 ks::SchAddPart req;
@@ -1094,7 +1120,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "e.g. {\"+5V\": [\"Power.VOUT\", \"U2.3\"]}. global uses global labels instead (every "
             "sheet sees the net by name). Nets in power get a power symbol instead of a label (GND, "
             "+3V3, VCC: global on every sheet, the usual way for supplies; ground-like names get a "
-            "ground symbol).", json::object(),
+            "ground symbol). A net name has no \"/\" (that is a sheet path: /CH1/OUT). Pins in a sheet "
+            "file used more than once are connected in every instance: a local label is a net per "
+            "instance (/CH1/X, /CH2/X), a power symbol or global label one net for all.", json::object(),
             [&aIpc]( const json& a )
             {
                 ks::SchConnect req;
@@ -1220,7 +1248,11 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "Add a hierarchical sheet (a new .kicad_sch file) on a sheet (default the root). Then put "
             "parts on it with sch_add_part sheet, connect them there with sch_connect, and make the "
             "nets that leave the sheet ports (sch_connect ports): they become sheet pins, wired on "
-            "the parent as SHEET.PIN.", json::object(),
+            "the parent as SHEET.PIN. file naming a sheet file this schematic has already adds another "
+            "instance of it (a repeated block: channels, phases): same parts, values, footprints and "
+            "wiring (one file), a reference per instance (numbered here as KiCad annotates), the same "
+            "sheet pins; its local nets are its own (/NAME/NET). Edits in that file then change every "
+            "instance (the replies say so); only references and DNP / exclude flags are per instance.", json::object(),
             [&aIpc]( const json& a )
             {
                 ks::SchAddSheet req;
@@ -1253,7 +1285,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 return TOOL_RESULT{ t, false };
             }, "", std::vector<params::PARAM>{
-                              params::String( "file", "default <name>.kicad_sch" ),
+                              params::String( "file", "default <name>.kicad_sch; a sheet file already here: another instance" ),
                               params::Number( "height", "mm, default 25.4; grows with its pins" ).Unit( "mm" ).Positive(),
                               params::String( "name", "e.g. Power; unique among its siblings" ).Required(),
                               params::String( "parent", "sheet name or path (default the root)" ),
@@ -1266,7 +1298,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "name deletes the sheet with everything on it, its file stays on disk), wires (a point "
             "[x, y] on a wire deletes that wire: its segments through bends, up to where it meets a "
             "pin, junction, label or another wire; labels and junctions left on nothing go with it), "
-            "dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling.", json::object(),
+            "dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling. "
+            "In a sheet file used more than once a part or wire goes from every instance; a sheet's name "
+            "deletes only that instance (the file stays in the others).", json::object(),
             [&aIpc]( const json& a )
             {
                 ks::SchDeleteParts req;
@@ -2791,7 +2825,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "fields; any other name is a user field (added hidden when missing; null removes it). "
             "Reference renumbers the part, all its units: {\"U3\": {\"Reference\": \"U7\"}} (to a free "
             "reference; sync_pcb then renames its footprint). Attributes: dnp, exclude_from_bom, exclude_from_board, exclude_from_sim, exclude_from_pos "
-            "(true / false). Refs that are not found are listed; the other parts are changed anyway.", json::object(),
+            "(true / false). Refs that are not found are listed; the other parts are changed anyway. "
+            "A part in a sheet file used more than once: its fields change in every instance (the "
+            "reply lists them); Reference and the attributes are per instance.", json::object(),
             [&aIpc]( const json& a )
             {
                 ks::SchSetFields req;
@@ -3263,6 +3299,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 std::string t = r.changed() ? "title block set on " + std::to_string( r.changed() ) + " sheet(s) (not saved: sch_save)\n"
                                             : std::string();
+
+                if( !r.note().empty() )
+                    t += r.note() + "\n";
                 t += "title block of " + r.sheet() + ": title \"" + r.title() + "\", rev \"" + r.revision() + "\", date \""
                      + r.date() + "\", company \"" + r.company() + "\"";
 

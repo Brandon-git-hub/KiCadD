@@ -173,6 +173,8 @@ def tests(a):
         ("xtalk", "headless", [], lambda w: py + [c("xtalk_e2e.py")] + b + d + ["--work", w]),
         ("zprofile", "headless", [], lambda w: py + [c("zprofile_e2e.py")] + b + d + ["--work", w]),
         ("hier", "headless", [], lambda w: py + [c("hier_e2e.py")] + b + k + ["--work", w]),
+        ("multi", "headless", [], lambda w: py + [c("multi_e2e.py")] + b + d + ["--work", w]
+         + (["--ngspice", a.ngspice] if os.path.isfile(a.ngspice) else [])),
         ("sch_edit", "headless", [], lambda w: py + [c("sch_edit_e2e.py")] + b + k + ["--work", w]),
         ("swap", "headless", [], lambda w: py + [c("swap_e2e.py")] + b + k + ["--work", w]),
         ("cleanup", "headless", [], lambda w: py + [c("cleanup_e2e.py")] + b + d + ["--work", w]),
