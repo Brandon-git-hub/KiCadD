@@ -2,7 +2,7 @@
      {{UPSTREAM}} is filled from patches/UPSTREAM_BASE; build info and SHA-256 are appended. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；51 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；53 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)（English: [docs/GUIDE.en.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.en.md)）。
@@ -11,9 +11,19 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **平台：** Windows x64（`kicadd-windows-x64.zip`）與 macOS 15 以上的 Apple silicon（`kicadd-macos-arm64.dmg`，含範例專案與 skill、內附 ngspice；未簽章，第一次開啟前請照 GUIDE 解除隔離）。Linux 可以自行從原始碼編譯，沒有 Intel Mac 版。
 - **不附 KiCad 官方元件庫：** 符號和封裝請用 `lcsc_fetch`、`lcsc_match` 從 LCSC 取得，或用 `lib_create_symbol`、`lib_create_footprint` 自建，也可以 `lib_register` 專案裡現有的庫。舊專案裡已經用過的符號（例如 `Device:R`），庫沒掛也能從電路圖內嵌的副本再放。
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
-- **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、多實例重複圖紙、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
+- **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.19）
+## 這一版（beta.20）
+- **多實例圖紙（同一個圖紙檔用好幾次）：** `sch_add_sheet {name: "CH2", file: "channel.kicad_sch"}` 用電路圖裡已有的圖紙檔，就是多一個實例。大小和 sheet pin 照第一個實例，零件依專案的編號設定自動編位號，加圖紙是一個 undo。根電路圖、圖紙自己、或磁碟上不屬於這張電路圖的檔案會拒絕，並列出可用的圖紙檔。
+- **和 KiCad 相同的共用規則：** 只有位號（和 DNP / exclude 旗標）各實例獨立；數值、封裝、接線、label、零件都共用。在共用圖紙裡 `sch_set_fields`、`sch_add_part`、`sch_connect`、`sch_move`、`sch_wire`、`sch_disconnect`、`sch_delete`、`sch_title_block` 改的是所有實例，回應會寫「all N instances」並列出各實例的位號。新增零件在每個實例都會編號（不再出現「R?」）。之前在共用圖紙裡 `sch_connect` 一律被拒，現在可以接線。
+- **名稱與查詢：** 區域網路各實例不同（`/CH1/IN`、`/CH2/IN`），短名稱對到多個時會要求給完整路徑；`sch_summary` 寫出「file X: N instances」；`sheet` 參數給圖紙檔名時，只有一個實例就直接用，多個則列出實例請擇一。`simulate` 區域裡短名稱對到兩個網路時，輸出用完整路徑。刪掉一個實例會說明它帶走多少零件，圖紙檔仍留在其他實例。
+- **`sch_connect` 網路名稱不能含「/」：** 之前會默默變成另一個網路（`{slash}`），現在直接拒絕。
+- **headless `sync_pcb` 不再存原理圖：** 網表直接從記憶體裡的電路圖產生（含未存的修改），dry run 和正式執行都不寫 `.kicad_sch`；存檔請用 `sch_save`。
+- **`audit` 差分對的 ESD 支線：** 經過過孔、接到零件其他焊盤的保護元件支線也會找到並排除，uncoupled 長度同樣不算；連接器不算保護元件。
+- **其他修正：** `sch_delete {dangling: true}` 不再把 ERC 標記當成連接；`cleanup_tracks` 的 dry run 和正式執行清掉的一樣多；`silk_tidy` 新增 `max_move`（從文字目前的位置算），`max_distance: 0` 也算限制；`lcsc_search {like}` 比較運放的通道數（單／雙／四），不同的標出並排在後面。
+- **測試：** 新增 `multi_e2e`（KiCad 自帶的 complex_hierarchy 與 multichannel demo）；`params_lint` 檢查每個工具讀的參數都在參數表裡。
+
+## beta.19
 - **網路類別的線寬套用到後來加的零件：** `set_rules` 指定 `PWR*` → Fat（0.6 mm）之後，再用 `add_footprint` 建立的 PWR 網路之前會用 0.25 mm 佈線（板子最小線寬），現在會用 0.6 mm（netclass 'Fat'）。
 - **`route` 接到走線中段：** 終點在既有走線的中段、而路徑剛好沿著那條線走時，之前會回報 blocked，現在接受。回應裡「沿既有走線的長度」只算真正在路徑上的部分（之前會把旁邊不相干的線段也算進去）。
 - **`cleanup_tracks` 處理部分重疊：** 同網路、同層、共線而部分重疊的走線，較窄（或較短）的那條會修到對方的端點為止；完全被另一條蓋住的會刪掉（`overlaps`，預設開）。`detail=true` 逐條列出清掉了什麼、在哪裡。

@@ -54,7 +54,6 @@ calls `tool_help {"name": "..."}` for the full description of one tool.
 |---|---|
 | Autorouting, diff pair / length tuning | **Not done, by design.** `route` lays one connection at a time. Diff pairs and lengths are **checked** by `audit`; tune them in the desktop editor with KiCad's own tools. |
 | STEP / GLB / STL, ODB++ / IPC-2581 | No OpenCASCADE; 3D models are VRML only |
-| Multi-instance sheets | Not yet (planned before 1.0) |
 | KiCad standard libraries | Not shipped: use LCSC parts, your own libraries, or the bundled demos |
 | Python plugins, Plugin and Content Manager, simulator window | Removed (`simulate` runs ngspice for the agent) |
 

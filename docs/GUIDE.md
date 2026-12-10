@@ -117,7 +117,6 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 | 編輯器裡的模擬視窗 | 沒有（精簡 build 不含）；Agent 用 `simulate` 跑 ngspice（`plot=true` 回傳圖）。`simulate` 不含 PCB 寄生；電源的安裝電感在 `pdn`，走線的傳輸線效應在 `reflection` |
 | STEP / GLB / STL 匯出 | 沒有 OpenCASCADE，3D 模型只讀 VRML（`.wrl`） |
 | ODB++ / IPC-2581 / DXF | 未支援（組裝圖已有：`export_assembly`） |
-| 同一個圖紙檔重複使用（多實例） | 還沒做（正式版前加入） |
 | Python 外掛、外掛與內容管理器（PCM）、首次啟動精靈、更新檢查 | 已拿掉 |
 | KiCad 官方元件庫 | 沒有附。請用立創編號、自建，或專案自己的庫。範例專案可以試（封裝已內嵌在板子裡）：Windows 在 `share\kicad\demos\`，macOS 在 dmg 的 `demos/`（先拷到可寫的資料夾再開）。 |
 | macOS Intel 版、Apple 簽章與公證 | 沒有（只有 Apple silicon，未簽章） |

@@ -74,7 +74,6 @@ More (headless use, the browser view, the Co-pilot panel): **[docs/GUIDE.en.md](
 - No KiCad standard libraries are shipped: use LCSC parts, your own libraries, or make parts with
   `lib_create_symbol` / `lib_create_footprint`.
 - No STEP / GLB / STL export: there is no OpenCASCADE, and 3D models are VRML only. No ODB++ / IPC-2581.
-- The same sheet file placed more than once (multi-instance sheets) is not supported yet.
 - Removed from this build: the Python plugins, the Plugin and Content Manager, the simulator window.
 
 ## Build from source
