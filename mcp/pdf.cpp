@@ -798,7 +798,7 @@ struct GRID
     }
 
     template <class F>
-    void near( PT p, F&& f ) const
+    void nearby( PT p, F&& f ) const
     {
         const int gx = int( std::floor( p.x / C ) ), gy = int( std::floor( p.y / C ) );
 
@@ -858,7 +858,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
             bool          meets = false;
 
             for( PT e : { s.a, s.b } )
-                grid.near( e, [&]( int j )
+                grid.nearby( e, [&]( int j )
                            {
                                meets = meets || ( j != i && ok[j] && pd->strokes[j].colour == s.colour
                                                   && distSeg( e, pd->strokes[j].a, pd->strokes[j].b ) < TOUCH );
@@ -877,7 +877,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
                 continue;
 
             const PT c = w.box.centre();
-            grid.near( c, [&]( int j )
+            grid.nearby( c, [&]( int j )
                        {
                            const STROKE& s = pd->strokes[j];
                            const double  dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, l2 = dx * dx + dy * dy;
@@ -953,7 +953,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
             {
                 const PT end = e ? s.b : s.a, other = e ? s.a : s.b;
                 bool     hit = false;
-                wires.near( end, [&]( int j ) { hit = hit || distSeg( end, pd->strokes[j].a, pd->strokes[j].b ) < TOUCH; } );
+                wires.nearby( end, [&]( int j ) { hit = hit || distSeg( end, pd->strokes[j].a, pd->strokes[j].b ) < TOUCH; } );
 
                 if( !hit )
                     continue;
@@ -961,7 +961,7 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
                 onWire[s.colour]++;
 
                 // what the other end sits on
-                all.near( other, [&]( int j )
+                all.nearby( other, [&]( int j )
                           {
                               if( j != i && pd->strokes[j].colour != wire && distSeg( other, pd->strokes[j].a, pd->strokes[j].b ) < TOUCH )
                                   atInner[pd->strokes[j].colour]++;
@@ -1724,7 +1724,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
     auto touches = [&]( PT p, auto&& pred )
     {
         int hit = -1;
-        grid.near( p, [&]( int j )
+        grid.nearby( p, [&]( int j )
                    {
                        if( hit < 0 && pred( j ) && distSeg( p, pd.strokes[j].a, pd.strokes[j].b ) < TOUCH )
                            hit = j;
@@ -1768,7 +1768,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         auto onBody = [&]( PT p )
         {
             bool hit = false;
-            grid.near( p, [&]( int j )
+            grid.nearby( p, [&]( int j )
                        {
                            if( hit || j == i || !graphic[j] )
                                return;
@@ -1841,7 +1841,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             g.join( i, sh.strokes.front() );
 
         for( PT e : { pd.strokes[i].a, pd.strokes[i].b } )
-            grid.near( e, [&]( int j )
+            grid.nearby( e, [&]( int j )
                        {
                            if( j != i && graphic[j] && distSeg( e, pd.strokes[j].a, pd.strokes[j].b ) < BODY_GAP )
                                g.join( i, j );
@@ -1884,21 +1884,21 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         // the group of a graphic stroke touching the curve's box (not a group whose box merely
         // holds it: the page frame's holds everything)
         int        found = -1;
-        const BOX  near = sh.box.grown( TOUCH + sh.width / 2 );
+        const BOX  nearby = sh.box.grown( TOUCH + sh.width / 2 );
         const PT   c = sh.box.centre();
 
-        grid.near( c, [&]( int j )
+        grid.nearby( c, [&]( int j )
                    {
                        if( found >= 0 || !graphic[j] || !groupOfRoot.count( g.find( j ) ) )
                            return;
 
                        const STROKE& st = pd.strokes[j];
-                       const PT      corners[4] = { { near.x0, near.y0 }, { near.x1, near.y0 }, { near.x0, near.y1 }, { near.x1, near.y1 } };
-                       bool          hit = near.distTo( st.a ) == 0 || near.distTo( st.b ) == 0;
+                       const PT      corners[4] = { { nearby.x0, nearby.y0 }, { nearby.x1, nearby.y0 }, { nearby.x0, nearby.y1 }, { nearby.x1, nearby.y1 } };
+                       bool          hit = nearby.distTo( st.a ) == 0 || nearby.distTo( st.b ) == 0;
 
                        // a long side crossing the box: does the segment pass between its corners?
                        for( int q = 0; q < 4 && !hit; ++q )
-                           hit = distSeg( corners[q], st.a, st.b ) < std::min( near.x1 - near.x0, near.y1 - near.y0 ) / 2;
+                           hit = distSeg( corners[q], st.a, st.b ) < std::min( nearby.x1 - nearby.x0, nearby.y1 - nearby.y0 ) / 2;
 
                        if( hit )
                            found = groupOfRoot[g.find( j )];
@@ -1924,7 +1924,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         // a thick line (a capacitor's plate) reaches half its width past its centre
         int    j = -1;
         double bestD = 1e9;
-        grid.near( p, [&]( int k )
+        grid.nearby( p, [&]( int k )
                    {
                        if( !graphic[k] )
                            return;
@@ -2109,7 +2109,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             if( pinOf[i] >= 0 && dist( e, pins[pinOf[i]].outer ) > TOUCH )
                 continue;
 
-            grid.near( e, [&]( int j )
+            grid.nearby( e, [&]( int j )
                        {
                            if( j == i || !cond[j] || distSeg( e, pd.strokes[j].a, pd.strokes[j].b ) >= TOUCH )
                                return;
@@ -2138,7 +2138,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
             // a no-connect cross: two slanted short strokes through the pin's end, each near its middle
             int diag = 0;
-            grid.near( p.outer, [&]( int k )
+            grid.nearby( p.outer, [&]( int k )
                        {
                            const STROKE& s = pd.strokes[k];
                            const PT      m{ ( s.a.x + s.b.x ) / 2, ( s.a.y + s.b.y ) / 2 };
@@ -2426,7 +2426,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
         for( double gx = b.x0 - 2; gx <= b.x1 + 2; gx += GRID::C )
             for( double gy = b.y0 - 2; gy <= b.y1 + 2; gy += GRID::C )
-                grid.near( PT{ gx, gy }, [&]( int i )
+                grid.nearby( PT{ gx, gy }, [&]( int i )
                            {
                                if( !cond[i] || pinOf[i] >= 0 )
                                    return;
@@ -2482,7 +2482,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         int       end = -1;
         PT        at{};
 
-        grid.near( sh.box.centre(), [&]( int i )
+        grid.nearby( sh.box.centre(), [&]( int i )
                    {
                        if( end >= 0 || !cond[i] || pinOf[i] >= 0 )
                            return;
@@ -2496,7 +2496,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         for( PT q : { PT{ sh.box.x0, sh.box.centre().y }, PT{ sh.box.x1, sh.box.centre().y }, PT{ sh.box.centre().x, sh.box.y0 },
                       PT{ sh.box.centre().x, sh.box.y1 } } )
             if( end < 0 )
-                grid.near( q, [&]( int i )
+                grid.nearby( q, [&]( int i )
                            {
                                if( end >= 0 || !cond[i] || pinOf[i] >= 0 )
                                    return;
@@ -2571,7 +2571,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
 
         std::vector<CAND> wc;
-        const BOX         near = gr.box;
+        const BOX         nearby = gr.box;
 
         for( int w = 0; w < (int) pd.words.size(); ++w )
         {
@@ -2582,7 +2582,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
             // close to the symbol (a power symbol's name), or further but on the line of one of its
             // connections (OrCAD leaves about 2 glyph heights between an off-page arrow and its name)
-            const double dd = near.distTo( wd.box );
+            const double dd = nearby.distTo( wd.box );
 
             if( dd > std::max( 1.0, wd.height * 3.2 ) )
                 continue;
@@ -2602,7 +2602,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                     continue;
             }
 
-            if( insideOnly && near.distTo( wd.box.centre() ) > 0 )
+            if( insideOnly && nearby.distTo( wd.box.centre() ) > 0 )
                 continue;
 
             for( int e = 0; e < (int) ends.size(); ++e )
@@ -2626,7 +2626,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         // no word: a symbol whose name is not drawn (KiCad hides GND's). The same shape elsewhere is
         // the same symbol: named by its shape, joined across the pages, shown as "GND?" / "SYMBOL?"
         // only a symbol with one connection (stacked off-page arrows touch each other, and one
-        // name for all their wires would join them) and no word near it at all (a name drawn
+        // name for all their wires would join them) and no word nearby it at all (a name drawn
         // but not matched must not be replaced by a guess)
         std::set<int> roots;
 
@@ -2844,7 +2844,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
         // close to a wire or a pin's end at least (far ones are notes, titles)
         bool nearWire = false;
-        grid.near( wd.box.centre(), [&]( int i ) { nearWire = nearWire || ( cond[i] && distSeg( wd.box.centre(), pd.strokes[i].a, pd.strokes[i].b ) < 3 ); } );
+        grid.nearby( wd.box.centre(), [&]( int i ) { nearWire = nearWire || ( cond[i] && distSeg( wd.box.centre(), pd.strokes[i].a, pd.strokes[i].b ) < 3 ); } );
 
         if( nearWire )
             out.unresolved.push_back( "'" + wd.text + "' " + at( aPage, wd.box.centre() ) + " " + hexColour( wd.colour ) );
@@ -3278,7 +3278,7 @@ TOOL_RESULT pdfNets( const json& a )
         {
             t += list( openPins, "pins on nothing, no no-connect mark" );
             t += list( dangling, "wire ends on nothing" );
-            t += list( unresolved, "name-like texts near a wire, on no net (pdf_render around them)" );
+            t += list( unresolved, "name-like texts nearby a wire, on no net (pdf_render around them)" );
             t += list( noRef, "bodies with pins but no reference" );
         }
         else if( !openPins.empty() || !dangling.empty() || !unresolved.empty() )
