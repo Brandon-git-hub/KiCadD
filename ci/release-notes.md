@@ -2,7 +2,7 @@
      {{UPSTREAM}} is filled from patches/UPSTREAM_BASE; build info and SHA-256 are appended. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；53 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；54 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史測試；macOS CI 跑 smoke test 與同一組 headless 測試；桌面版在 Windows、macOS 上只有人工試用。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)（English: [docs/GUIDE.en.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.en.md)）。
@@ -13,7 +13,34 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.20）
+## 這一版（beta.21）
+- **讀電路圖 PDF（沒有設計檔也能查電路）：** 要照別人的板子重做、看 datasheet 的參考設計、或設計檔已經找不到時，直接讀電路圖 PDF（任何 EDA 匯出的都可以），不必開專案：
+  - `pdf_open`：頁數、產生 PDF 的程式、有沒有文字層，以及每種顏色畫了什麼（猜哪個顏色是導線、腳、零件本體）。
+  - `pdf_find`：找文字和它在頁面上的位置（mm）。
+  - `pdf_render`：把一頁或一塊區域畫成圖，給 Agent 看。
+  - `pdf_nets`：從圖面重建零件、腳位、網路。最後的「to check」列出要確認的地方：一條網路有兩個名字、只接一支腳的具名網路、沒接到東西的腳和線端、像網路名稱卻不在任何網路上的文字。`parts`、`nets` 可以只看某些零件或網路，`show: "netlist"` 一次列出全部網路，方便和板子或另一份網表比對。
+- **建議用法：** 有疑問的地方先 `pdf_find` 找座標，再 `pdf_render {around, size}` 放大看圖決定，比再猜一輪可靠。結果請當成「從圖面讀出的」，不是原始設計的網表。skill 新增「A schematic PDF (no design files)」一節。
+- **準確度：** 用 KiCad 自帶 demo 匯出的 PDF，和原設計的網表逐對腳比對：
+
+  | Demo | 腳對腳 precision | recall | 名稱正確的網路 |
+  |---|---|---|---|
+  | pic_programmer | 1.00 | 0.46 | 10 |
+  | complex_hierarchy | 0.88 | 0.98 | 12 |
+  | video | 0.99 | 0.59 | 277 |
+  | interf_u | 1.00 | 0.39 | 100 |
+
+  接出來的連線幾乎都對；沒把握的連線不猜，留在「to check」給 Agent 看圖確認，所以大張圖會少接一部分（recall 0.39–0.59）。
+- **已知限制：**
+  - 沒有文字的接地符號只能叫 `GND?` 或 `SYMBOL?n`；圖上沒畫腳號的兩腳零件寫成 `~1`、`~2`（左或上是 `~1`）。
+  - 階層式設計裡同名的 local label 會跨頁接在一起，回應開頭會註明。
+  - 字型的 Unicode 對應表壞掉的文字（常見於中日韓字型；KiCad 自己的 PDF 裡的「-」也是）顯示成 `�` 並標註，保留原字，不猜是什麼字。
+  - 掃描的 PDF 沒有文字層，只能畫成圖看，沒有 OCR。
+  - 顏色猜錯時（`pdf_open` 會列出）用 `roles {wire, pin, body}` 指定。
+  - 其他 EDA（例如 OrCAD）匯出的 PDF 沒有標準答案可比，只做過抽查。
+- **隨附 PDFium：** 讀 PDF 用 [PDFium](https://pdfium.googlesource.com/pdfium/)（[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) 的 chromium/8206 版）。Windows 版多了 `bin/pdfium.dll`，macOS 版在 `KiCad.app/Contents/Frameworks/libpdfium.dylib`；授權（BSD-3-Clause，含 Apache-2.0 等寬鬆授權的部分）放在 `share/licenses/pdfium`（Windows）與 `Contents/SharedSupport/licenses/pdfium`（macOS）。
+- **測試：** 新增 `pdf_e2e`：執行時用 kicad-cli 匯出上面四個 demo 的 PDF，腳對腳 precision、recall 和名稱正確的網路數不能低於門檻，也測 `pdf_find`、`pdf_render`、零件與網路篩選和錯誤的輸入；Windows、macOS CI 都跑。
+
+## beta.20
 - **多實例圖紙（同一個圖紙檔用好幾次）：** `sch_add_sheet {name: "CH2", file: "channel.kicad_sch"}` 用電路圖裡已有的圖紙檔，就是多一個實例。大小和 sheet pin 照第一個實例，零件依專案的編號設定自動編位號，加圖紙是一個 undo。根電路圖、圖紙自己、或磁碟上不屬於這張電路圖的檔案會拒絕，並列出可用的圖紙檔。
 - **和 KiCad 相同的共用規則：** 只有位號（和 DNP / exclude 旗標）各實例獨立；數值、封裝、接線、label、零件都共用。在共用圖紙裡 `sch_set_fields`、`sch_add_part`、`sch_connect`、`sch_move`、`sch_wire`、`sch_disconnect`、`sch_delete`、`sch_title_block` 改的是所有實例，回應會寫「all N instances」並列出各實例的位號。新增零件在每個實例都會編號（不再出現「R?」）。之前在共用圖紙裡 `sch_connect` 一律被拒，現在可以接線。
 - **名稱與查詢：** 區域網路各實例不同（`/CH1/IN`、`/CH2/IN`），短名稱對到多個時會要求給完整路徑；`sch_summary` 寫出「file X: N instances」；`sheet` 參數給圖紙檔名時，只有一個實例就直接用，多個則列出實例請擇一。`simulate` 區域裡短名稱對到兩個網路時，輸出用完整路徑。刪掉一個實例會說明它帶走多少零件，圖紙檔仍留在其他實例。

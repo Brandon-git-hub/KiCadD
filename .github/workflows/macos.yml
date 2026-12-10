@@ -214,7 +214,7 @@ jobs:
           cd "$RUNNER_TEMP"
           SPICE_LIB_DIR="$GITHUB_WORKSPACE/$ng/share/ngspice" "$GITHUB_WORKSPACE/$ng/bin/ngspice" -b xspice.cir | tee xspice.out
           grep -qE 'v\(2\) = 2\.0+e\+00' xspice.out
-      - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, launch)
+      - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, launch, schematic PDFs)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -62,6 +62,7 @@ on:
       - 'client/si_e2e.py'
       - 'client/project_e2e.py'
       - 'client/launch_e2e.py'
+      - 'client/pdf_e2e.py'
       - 'client/run_all.py'
       - 'client/tools_e2e.py'
       - 'client/setup_e2e.py'
@@ -331,7 +332,7 @@ jobs:
         run: |
           python -I kicadd/client/smoke.py --bin dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/smoke"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project through kicadd-mcp)
+      - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, schematic PDFs through kicadd-mcp)
         # the tools themselves on Windows, on the installed folder: export_fab against kicad-cli,
         # board_render / sch_render, audit, set_rules, board_diff, silk_tidy (pic_programmer);
         # lcsc_match, fanout, undo refill, audit (stickhub, offline with the published parts index);
