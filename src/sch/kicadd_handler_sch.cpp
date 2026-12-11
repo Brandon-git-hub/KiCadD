@@ -3105,6 +3105,13 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
             paths.push_back( np );
         }
 
+        // Numbering looks every path up in the hierarchy (sheet numbers, shared suffixes): the
+        // new instance must be in it, or the lookup comes back null. The sheet goes onto its
+        // parent only while numbering; the commit below adds it for real (one undo).
+        parentScreen->Append( sheet );
+        schematic()->RefreshHierarchy();
+        hierarchy = schematic()->Hierarchy();
+
         SCH_REFERENCE_LIST           references;
         SCH_MULTI_UNIT_REFERENCE_MAP locked;
         SCH_REFERENCE_LIST           powerRefs;
@@ -3135,6 +3142,9 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
                                 (ANNOTATE_ORDER_T) set.m_AnnotateSortOrder, (ANNOTATE_ALGO_T) set.m_AnnotateMethod,
                                 set.m_AnnotateStartNum, false, []( SCH_REFERENCE& ) {} );
         }
+
+        parentScreen->Remove( sheet );
+        schematic()->RefreshHierarchy();
 
         std::set<std::string> seen;
 
