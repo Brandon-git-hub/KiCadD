@@ -786,7 +786,9 @@ For someone else's board, a datasheet's reference design, or a design whose sour
    no OCR, so say so.
 2. `pdf_nets`: the parts, pins and nets, plus a "to check" line. Read that line before using
    the nets. Look at its items rather than explaining them away: two names on one net, a named
-   net on one pin, pins on nothing, wire ends on nothing, name-like texts on no net.
+   net on one pin, pins on nothing, pins alone on a wire (no other pin, no name: as open as a
+   pin on nothing), wire ends on nothing, name-like texts on no net. Parts marked DNP are
+   read from KiCad's faded drawing: they are on the sheet but not fitted.
 3. **Look before trusting a guess.** Off-page names (TA0, PD_00), a ground symbol with no text
    (`GND?`, `SYMBOL?n`), or several labels close together around one wire: `pdf_find` the
    text for its position, then `pdf_render {around: [x, y], size: [30, 20]}` and decide from

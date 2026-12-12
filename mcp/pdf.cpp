@@ -486,7 +486,7 @@ const char* devEnv( const char* aName )
     {
         std::map<std::string, const char*> m;
 
-        for( const char* n : { "KICADD_PDF_DEBUG", "KICADD_PDF_DUMP", "KICADD_PDF_TRACE", "KICADD_PDF_TRACE_REF" } )
+        for( const char* n : { "KICADD_PDF_DEBUG", "KICADD_PDF_DUMP", "KICADD_PDF_TRACE", "KICADD_PDF_TRACE_REF", "KICADD_PDF_TRACE_NUM" } )
             m[n] = std::getenv( n );
 
         return m;
@@ -776,9 +776,35 @@ struct ROLES
     std::set<uint32_t> wire, pin, body;
     std::set<uint32_t> label;          ///< text colours whose words name nets on wires (empty: any)
     std::set<uint32_t> part;           ///< text colours of references (empty: any)
+    std::set<uint32_t> dimmed;         ///< KiCad's faded colours of a DNP part (in pin / body too)
+    std::map<uint32_t, uint32_t> undim;   ///< a faded colour → the colour it fades
+    std::set<std::string> repeated;    ///< reference-like texts drawn more than once: values, pin numbers
+    std::set<uint32_t> notLabel;       ///< text colours that never label a wire (KiCad's fields)
     bool               guessed = true;
     std::string        why;            ///< how they were guessed
 };
+
+
+/// KiCad's plot of a DNP part's colour: desaturated (HSL lightness), then halfway to the
+/// background (sch_pin.cpp / sch_shape.cpp / sch_field.cpp, aDimmed)
+uint32_t kicadDimmed( uint32_t c, uint32_t bg )
+{
+    const int r = ( c >> 16 ) & 255, g = ( c >> 8 ) & 255, b = c & 255;
+    const int l = ( std::max( { r, g, b } ) + std::min( { r, g, b } ) ) / 2;
+    auto mix = [&]( int ch ) { return ( l + ch + 1 ) / 2; };
+    return ( uint32_t( mix( ( bg >> 16 ) & 255 ) ) << 16 ) | ( uint32_t( mix( ( bg >> 8 ) & 255 ) ) << 8 ) | uint32_t( mix( bg & 255 ) );
+}
+
+
+/// a colour within a step or two of another (exports round the channels)
+bool nearColour( uint32_t a, uint32_t b )
+{
+    for( int sh : { 16, 8, 0 } )
+        if( std::abs( int( ( a >> sh ) & 255 ) - int( ( b >> sh ) & 255 ) ) > 2 )
+            return false;
+
+    return true;
+}
 
 
 std::string colourList( const std::set<uint32_t>& s )
@@ -828,7 +854,9 @@ constexpr double BODY_GAP = 0.25; // mm: pieces of one body (OrCAD draws a resis
 /// roles guessed from the pages' geometry: wires = the colour of the longest straight axis
 /// strokes; pins = the colour whose short axis strokes most often end on a wire; bodies = the
 /// colours at the pins' other ends
-ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
+void kicadRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages, const std::map<uint32_t, COLOUR_STATS>& aStats, ROLES& r );
+
+ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages, bool aKiCad )
 {
     ROLES                           r;
     std::map<uint32_t, COLOUR_STATS> st;
@@ -1003,14 +1031,154 @@ ROLES guessRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages )
         r.body = r.pin;
 
     r.why = "guessed from the geometry";
+
+    if( aKiCad )
+        kicadRoles( aPages, st, r );
+
     return r;
+}
+
+
+/// A KiCad PDF: its default colours rather than a guess when they are there (a design with many
+/// net-class colours can outscore the green wires), the net-class colours of wires, and the
+/// faded colours of DNP parts
+void kicadRoles( const std::vector<std::shared_ptr<PAGE_DATA>>& aPages, const std::map<uint32_t, COLOUR_STATS>& aStats, ROLES& r )
+{
+    constexpr uint32_t WIRE = 0x009600, PART = 0x840000, FILL = 0xFFFFC2, BUS = 0x000084;
+    // KiCad's default colours of what is no wire: bus, notes and graphics / no-connect, fields,
+    // references, pin numbers and names, sheets, hidden text
+    static const std::set<uint32_t> kicadOwn = { BUS, 0x0000C2, 0x840084, 0x006464, 0xA90000, 0x725600, 0x840000, 0xC2C2C2, 0x000000 };
+    auto axisCount = [&]( uint32_t c ) { auto it = aStats.find( c ); return it == aStats.end() ? 0 : it->second.axis; };
+
+    if( axisCount( WIRE ) >= 10 && axisCount( PART ) >= 10 )
+    {
+        r.wire = { WIRE };
+        r.pin = { PART };
+        r.body = { PART };
+        r.why = "KiCad's colours";
+
+        // references, values and fields, pin numbers, and their DNP fades: a wire's label is
+        // another colour (local #0F0F0F, global #840000, hierarchical #725600)
+        for( uint32_t c : { 0x006464u, 0x840084u, 0xA90000u } )
+        {
+            r.notLabel.insert( c );
+
+            for( uint32_t bg : { 0xF5F4EFu, 0xFFFFFFu } )
+                r.notLabel.insert( kicadDimmed( c, bg ) );
+        }
+
+        for( const auto& pd : aPages )
+            for( const SHAPE& sh : pd->shapes )
+                if( sh.colour == FILL && sh.filled )
+                    r.body.insert( FILL );
+    }
+
+    // DNP: every part colour faded against KiCad's background, or white (no colour theme)
+    for( uint32_t bg : { 0xF5F4EFu, 0xFFFFFFu } )
+    {
+        for( const auto* set : { &r.pin, &r.body } )
+            for( uint32_t c : std::set<uint32_t>( *set ) )
+            {
+                if( r.wire.count( c ) )
+                    continue;
+
+                const uint32_t d = kicadDimmed( c, bg );
+                r.dimmed.insert( d );
+                r.undim[d] = c;
+            }
+    }
+
+    // the exports round: take the faded colours as they appear in the document
+    std::set<uint32_t> present;
+
+    for( const auto& pd : aPages )
+        for( const SHAPE& sh : pd->shapes )
+            present.insert( sh.colour );
+
+    for( uint32_t c : present )
+        for( auto [d, from] : std::map<uint32_t, uint32_t>( r.undim ) )
+            if( c != d && nearColour( c, d ) )
+            {
+                r.dimmed.insert( c );
+                r.undim[c] = from;
+            }
+
+    // net-class colours: straight single pieces that meet a wire, a pin or each other at their ends
+    // a bus is drawn twice as thick as a wire: only the wires' own width
+    std::vector<double> widths;
+
+    for( const auto& pd : aPages )
+        for( const SHAPE& sh : pd->shapes )
+            if( r.wire.count( sh.colour ) && sh.stroked && !sh.curve && sh.width > 0 )
+                widths.push_back( sh.width );
+
+    std::nth_element( widths.begin(), widths.begin() + widths.size() / 2, widths.end() );
+    const double wireWidth = widths.empty() ? 0.15 : widths[widths.size() / 2];
+    std::map<uint32_t, int> pieces, meeting;
+
+    for( const auto& pd : aPages )
+    {
+        GRID grid;
+
+        for( int i = 0; i < (int) pd->strokes.size(); ++i )
+            grid.add( i, pd->strokes[i].a, pd->strokes[i].b );
+
+        for( int i = 0; i < (int) pd->strokes.size(); ++i )
+        {
+            const STROKE& s = pd->strokes[i];
+            const SHAPE&  sh = pd->shapes[s.path];
+
+            if( !sh.stroked || sh.curve || sh.closed || !s.axis || sh.pieces != 1 || kicadOwn.count( s.colour ) || r.wire.count( s.colour )
+                || r.pin.count( s.colour ) || r.body.count( s.colour ) || r.dimmed.count( s.colour ) || s.len() < 1.0
+                || std::abs( sh.width - wireWidth ) > 0.3 * wireWidth )
+                continue;
+
+            pieces[s.colour]++;
+            bool meets = false;
+
+            for( MMPT e : { s.a, s.b } )
+                grid.nearby( e, [&]( int j )
+                           {
+                               const STROKE& o = pd->strokes[j];
+
+                               if( meets || j == i || !o.axis || pd->shapes[o.path].curve )
+                                   return;
+
+                               const bool conductor = o.colour == s.colour || r.wire.count( o.colour );
+                               const bool pinEnd = r.pin.count( o.colour ) && ( dist( e, o.a ) < TOUCH || dist( e, o.b ) < TOUCH );
+                               meets = ( conductor && distSeg( e, o.a, o.b ) < TOUCH ) || pinEnd;
+                           } );
+
+            meeting[s.colour] += meets;
+        }
+    }
+
+    std::set<uint32_t> netClass;
+
+    for( auto [c, n] : pieces )
+        if( n >= 3 && meeting[c] * 10 >= n * 6 )
+            netClass.insert( c );
+
+    r.wire.insert( netClass.begin(), netClass.end() );
+
+    if( !netClass.empty() )
+        r.why += ", net-class wire colours";
+
+    for( auto [d, from] : r.undim )
+    {
+        if( r.pin.count( from ) )
+            r.pin.insert( d );
+
+        if( r.body.count( from ) )
+            r.body.insert( d );
+    }
 }
 
 
 /// roles: the agent's {wire, pin, body, label, part} (each a colour or a list), the rest guessed
 std::string rolesArg( const json& a, const std::vector<std::shared_ptr<PAGE_DATA>>& aPages, ROLES& aOut )
 {
-    aOut = guessRoles( aPages );
+    aOut = guessRoles( aPages, producerGuess( meta( "Creator" ), meta( "Producer" ), *aPages.front() ).starts_with( "KiCad" ) );
 
     if( !a.contains( "roles" ) )
         return "";
@@ -1177,7 +1345,7 @@ TOOL_RESULT pdfOpen( const json& a )
         }
     }
 
-    ROLES       roles = guessRoles( pages );
+    ROLES       roles = guessRoles( pages, producerGuess( creator, producer, p0 ).starts_with( "KiCad" ) );
     const bool  detail = a.value( "detail", false );
     int         shown = 0;
     std::string rows;
@@ -1194,7 +1362,9 @@ TOOL_RESULT pdfOpen( const json& a )
 
         std::string role;
 
-        if( roles.wire.count( c ) )
+        if( roles.dimmed.count( c ) )
+            role = " = DNP fade?";
+        else if( roles.wire.count( c ) )
             role = " = wires?";
         else if( roles.pin.count( c ) && roles.body.count( c ) )
             role = " = pins + bodies?";
@@ -1239,8 +1409,20 @@ TOOL_RESULT pdfOpen( const json& a )
         rows += "  ... " + std::to_string( order.size() - shown ) + " more colours (detail)\n";
 
     t += "colours (strokes / words):\n" + rows;
-    t += "roles " + roles.why + ": wire " + colourList( roles.wire ) + ", pin " + colourList( roles.pin ) + ", body "
-         + colourList( roles.body ) + " (pdf_nets roles {wire, pin, body, label, part} overrides)\n";
+    auto unfaded = [&]( const std::set<uint32_t>& c )
+    {
+        std::set<uint32_t> o;
+
+        for( uint32_t x : c )
+            if( !roles.dimmed.count( x ) )
+                o.insert( x );
+
+        return colourList( o );
+    };
+
+    t += "roles " + roles.why + ": wire " + colourList( roles.wire ) + ", pin " + unfaded( roles.pin ) + ", body "
+         + unfaded( roles.body ) + ( roles.dimmed.empty() ? "" : " (+ their DNP fades)" )
+         + " (pdf_nets roles {wire, pin, body, label, part} overrides)\n";
     return { t };
 }
 
@@ -1547,6 +1729,15 @@ const std::regex& refRe()
 }
 
 
+/// a reference with a long or mixed-case prefix ("Module301", "Battery1"): only in the
+/// references' colour
+const std::regex& refWideRe()
+{
+    static const std::regex re( R"(^[A-Z][A-Za-z_]{1,11}[0-9]{1,4}[A-Z]?$)" );
+    return re;
+}
+
+
 /// a plain number (a pin's, or a page's grid): never a name
 const std::regex& numRe()
 {
@@ -1593,6 +1784,8 @@ struct NAME
     std::string how;                  ///< "label" / "symbol" / "ground symbol" / "unnamed symbol"
     MMPT          where;
     bool        ground = false;       ///< an unnamed symbol hanging below its wire (a ground's shape)
+    std::string shape;                ///< a named symbol's shape ("\x01" + hash): teaches its unnamed twins
+    int         sym = -1;             ///< the symbol group it came from (this page)
 };
 
 /// an unnamed symbol's name before the document is seen whole: "\x01" + its shape's hash
@@ -1613,6 +1806,7 @@ struct PAGE_NETS
     int                     page = 0;
     std::vector<NET_PART>   nets;
     std::map<std::string, std::string> parts;   ///< ref → value
+    std::set<std::string>   dnp;                ///< parts drawn faded: KiCad's DNP
     std::map<std::string, std::vector<std::pair<std::string, int>>> partPins;   ///< ref → (pin, net index)
     int                     pins = 0, hidden = 0, unconnected = 0, ncMarked = 0;
     std::vector<std::string> unresolved;   ///< "p1 (x, y) text 'FOO' near no wire"
@@ -1638,7 +1832,7 @@ bool knownPrefix( const std::string& s )
 {
     static const std::set<std::string> known = { "R", "C", "L", "D", "Q", "U", "J", "P", "K", "F", "Y", "X", "T", "SW", "TP", "FB",
                                                  "CN", "JP", "LED", "IC", "BT", "RV", "VR", "Z", "ZD", "TR", "M", "S", "H", "MH", "FID",
-                                                 "RN", "RR", "RA", "CR", "BZ", "LS", "MK", "DS", "PS", "TC", "EC", "CE", "CP", "VD", "VT", "XT", "G" };
+                                                 "RN", "RR", "RA", "CR", "BZ", "LS", "MK", "DS", "PS", "TC", "EC", "CE", "CP", "VD", "VT", "XT", "G", "W", "MT", "MP", "NT" };
     size_t i = 0;
 
     while( i < s.size() && std::isalpha( (unsigned char) s[i] ) )
@@ -1830,9 +2024,138 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         pins.push_back( p );
     }
 
+    std::vector<std::pair<int, int>> pinChain;   ///< (pin stroke, its continuation)
+
+    // a pin that goes on in line past its outer end (KiCad 10's capacitor: a short line from the
+    // plate, then the pin itself): the pin reaches the far end, the piece is its conductor
+    {
+        std::set<int> ambiguousSet( ambiguous.begin(), ambiguous.end() );
+
+        for( PIN& p : pins )
+        {
+            for( int step = 0; step < 3; ++step )
+            {
+                const STROKE& ps = pd.strokes[p.stroke];
+                const bool    vertical = std::abs( ps.a.x - ps.b.x ) < 0.02;
+                int           next = -1;
+
+                grid.nearby( p.outer, [&]( int j )
+                           {
+                               const STROKE& o = pd.strokes[j];
+
+                               if( next >= 0 || j == p.stroke || pinOf[j] >= 0 || ambiguousSet.count( j ) || !isPinCandidate( j ) || !graphic[j] )
+                                   return;
+
+                               if( ( std::abs( o.a.x - o.b.x ) < 0.02 ) != vertical )
+                                   return;
+
+                               if( dist( o.a, p.outer ) < TOUCH || dist( o.b, p.outer ) < TOUCH )
+                                   next = j;
+                           } );
+
+                if( next < 0 )
+                    break;
+
+                // only onto a wire: a piece whose far end is on a shape is that
+                // shape's own (a power symbol's stem drawn on the pin's end)
+                const STROKE& o = pd.strokes[next];
+                const MMPT    farEnd = dist( o.a, p.outer ) < TOUCH ? o.b : o.a;
+                bool          onShape = false;
+
+                grid.nearby( farEnd, [&]( int j )
+                           {
+                               onShape = onShape || ( j != next && graphic[j] && distSeg( farEnd, pd.strokes[j].a, pd.strokes[j].b ) < TOUCH + pd.shapes[pd.strokes[j].path].width / 2 );
+                           } );
+
+                for( int k : curveShapes )
+                    onShape = onShape || pd.shapes[k].box.grown( TOUCH ).distTo( farEnd ) == 0;
+
+                bool onWire = false;
+
+                grid.nearby( farEnd, [&]( int j ) { onWire = onWire || ( isWire( j ) && distSeg( farEnd, pd.strokes[j].a, pd.strokes[j].b ) < TOUCH ); } );
+
+                if( onShape || !onWire )
+                    break;
+
+                if( devEnv( "KICADD_PDF_DEBUG" ) )
+                    std::fprintf( stderr, "chain pin (%.1f,%.1f)->(%.1f,%.1f) on to (%.1f,%.1f)\n", p.inner.x, p.inner.y, p.outer.x, p.outer.y, farEnd.x, farEnd.y );
+
+                p.outer = farEnd;
+                graphic[next] = 0;   // a conductor now, joined to the pin end to end
+                pinOf[next] = pinOf[p.stroke];
+                pinChain.push_back( { p.stroke, next } );
+            }
+        }
+    }
+
+    // a thick body stub read as a pin and a thin pin read backwards (its "body" the power symbol
+    // on its end) meeting outer end to outer end on one line: one pin of the part, from the body
+    // to the symbol (an op-amp's supply pin drawn down to GND)
+    {
+        std::vector<char> dead( pins.size(), 0 );
+
+        for( int a = 0; a < (int) pins.size(); ++a )
+        {
+            if( dead[a] )
+                continue;
+
+            PIN&          p = pins[a];
+            const STROKE& ps = pd.strokes[p.stroke];
+            const bool    vertical = std::abs( ps.a.x - ps.b.x ) < 0.02;
+
+            for( int b = 0; b < (int) pins.size(); ++b )
+            {
+                if( b == a || dead[b] || dist( pins[b].outer, p.outer ) >= TOUCH )
+                    continue;
+
+                const STROKE& os = pd.strokes[pins[b].stroke];
+
+                if( ( std::abs( os.a.x - os.b.x ) < 0.02 ) != vertical
+                    || pd.shapes[ps.path].width <= pd.shapes[os.path].width + 0.04 )
+                    continue;
+
+                if( devEnv( "KICADD_PDF_DEBUG" ) )
+                    std::fprintf( stderr, "stub pin (%.1f,%.1f)->(%.1f,%.1f) on to (%.1f,%.1f)\n", p.inner.x, p.inner.y, p.outer.x, p.outer.y,
+                                  pins[b].inner.x, pins[b].inner.y );
+
+                p.outer = pins[b].inner;
+                pinChain.push_back( { p.stroke, pins[b].stroke } );
+                dead[b] = 1;
+                break;
+            }
+        }
+
+        if( std::find( dead.begin(), dead.end(), 1 ) != dead.end() )
+        {
+            std::vector<PIN> kept;
+            std::vector<int> to( pins.size(), -1 );
+
+            for( int k = 0; k < (int) pins.size(); ++k )
+                if( !dead[k] )
+                {
+                    to[k] = (int) kept.size();
+                    kept.push_back( pins[k] );
+                }
+
+            // a dead pin's stroke is the pin it joined
+            for( auto [x, y] : pinChain )
+                if( pinOf[y] >= 0 && dead[pinOf[y]] )
+                    pinOf[y] = pinOf[x];
+
+            for( int i = 0; i < N; ++i )
+                if( pinOf[i] >= 0 )
+                    pinOf[i] = to[pinOf[i]];
+
+            pins = std::move( kept );
+        }
+    }
+
     // graphics minus pins → groups of touching shapes
     for( const PIN& p : pins )
         graphic[p.stroke] = 0;
+
+    for( auto [x, y] : pinChain )
+        graphic[y] = 0;
 
     for( int i : ambiguous )
         graphic[i] = 0;
@@ -1978,29 +2301,91 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                 pins[k].bubble = size;
         }
 
+        if( const char* tr = devEnv( "KICADD_PDF_TRACE" ) )
+        {
+            double tx = 0, ty = 0;
+
+            if( std::sscanf( tr, "%lf,%lf", &tx, &ty ) == 2 && dist( pins[k].inner, { tx, ty } ) < 0.5 )
+                std::fprintf( stderr, "pin (%.2f,%.2f)->(%.2f,%.2f) group %d\n", pins[k].inner.x, pins[k].inner.y, pins[k].outer.x, pins[k].outer.y, pins[k].group );
+        }
+
         if( pins[k].group >= 0 )
             groups[pins[k].group].pins.push_back( k );
     }
 
+    // two or more such strokes between the same two shapes: the sides of one outline (a tube's
+    // envelope between its arcs), not pins
+    std::map<std::pair<int, int>, int> between;
+
+    for( int i : ambiguous )
+    {
+        const int ga = groupAt( pd.strokes[i].a ), gb = groupAt( pd.strokes[i].b );
+
+        if( ga >= 0 && gb >= 0 && ga != gb )
+            between[{ std::min( ga, gb ), std::max( ga, gb ) }]++;
+    }
+
     // a stroke between two shapes: a pin of the one with pins (a part), its outer end on the
     // other (a symbol drawn right on the pin)
+    // an edge back among the graphics: its shape's (pins ending on it find that shape)
+    auto edgeOf = [&]( int i, int gk )
+    {
+        graphic[i] = 1;
+        groupOfRoot[g.find( i )] = gk;
+        groups[gk].box.add( BOX{ std::min( pd.strokes[i].a.x, pd.strokes[i].b.x ), std::min( pd.strokes[i].a.y, pd.strokes[i].b.y ),
+                                 std::max( pd.strokes[i].a.x, pd.strokes[i].b.x ), std::max( pd.strokes[i].a.y, pd.strokes[i].b.y ) } );
+    };
+
+    std::vector<std::pair<int, int>> edges;   ///< (stroke, group): made graphics once all are seen
+
     for( int i : ambiguous )
     {
         const STROKE& s = pd.strokes[i];
         const int     ga = groupAt( s.a ), gb = groupAt( s.b );
 
-        if( ga < 0 || gb < 0 || ga == gb )
+        if( ga < 0 || gb < 0 )
             continue;
 
-        if( groups[ga].pins.size() == groups[gb].pins.size() )
+        if( ga == gb )
         {
-            // no pin: an edge of one shape (an off-page arrow's top), which joins its halves
-            reunite.push_back( { ga, gb } );
-            graphic[i] = 1;
+            edges.push_back( { i, ga } );   // both ends on one shape: its edge (an op-amp's back)
             continue;
         }
 
-        const bool aIsPart = groups[ga].pins.size() > groups[gb].pins.size();
+        if( between[{ std::min( ga, gb ), std::max( ga, gb ) }] >= 2 )
+        {
+            reunite.push_back( { ga, gb } );
+            edges.push_back( { i, ga } );
+            continue;
+        }
+
+        // a piece of a part drawn apart from it (a capacitor's second plate): next to a group with pins
+        auto besidePart = [&]( int gk )
+        {
+            for( int x = 0; x < (int) groups.size(); ++x )
+                if( x != gk && !groups[x].pins.empty() && groups[x].box.distTo( groups[gk].box ) < 1.3 )
+                    return true;
+
+            return false;
+        };
+
+        bool aIsPart = groups[ga].pins.size() > groups[gb].pins.size();
+
+        if( groups[ga].pins.size() == groups[gb].pins.size() )
+        {
+            const bool pa = besidePart( ga ), pb = besidePart( gb );
+
+            if( pa == pb )
+            {
+                // no pin: an edge of one shape (an off-page arrow's top), which joins its halves
+                reunite.push_back( { ga, gb } );
+                edges.push_back( { i, ga } );
+                continue;
+            }
+
+            aIsPart = pa;   // the plate's pin, its outer end on a symbol (KiCad's GND on a capacitor)
+        }
+
         PIN        p;
         p.stroke = i;
         p.inner = aIsPart ? s.a : s.b;
@@ -2011,15 +2396,49 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         pins.push_back( p );
     }
 
+    for( auto [i, gk] : edges )
+        edgeOf( i, gk );
+
+    // pins ending on such an edge: their shape now
+    if( !edges.empty() )
+        for( int k = 0; k < (int) pins.size(); ++k )
+            if( pins[k].group < 0 )
+            {
+                pins[k].group = groupAt( pins[k].inner );
+
+                if( pins[k].group >= 0 )
+                    groups[pins[k].group].pins.push_back( k );
+            }
+
     // pieces of one part drawn apart (a capacitor's two plates, a crystal's can): groups with
     // pins whose boxes come within 1.3 mm become one
     {
         DSU gm( groups.size() );
 
+        // pieces of one part are of a size; a capacitor beside a chip's body is not the chip's
+        auto akin = [&]( int x, int y )
+        {
+            auto area = [&]( const BOX& b ) { return std::max( 0.25, ( b.x1 - b.x0 ) * ( b.y1 - b.y0 ) ); };
+            const double ax = area( groups[x].box ), ay = area( groups[y].box );
+            return std::max( ax, ay ) < 20 * std::min( ax, ay );
+        };
+
         for( int x = 0; x < (int) groups.size(); ++x )
             for( int y = x + 1; y < (int) groups.size(); ++y )
-                if( !groups[x].pins.empty() && !groups[y].pins.empty() && groups[x].box.distTo( groups[y].box ) < 1.3 )
+                if( !groups[x].pins.empty() && !groups[y].pins.empty() && groups[x].box.distTo( groups[y].box ) < 1.3 && akin( x, y ) )
                     gm.join( x, y );
+                else if( groups[x].pins.size() == 1 && groups[y].pins.size() == 1 && groups[x].box.distTo( groups[y].box ) < 2.0 )
+                {
+                    // a capacitor's two thick plates: one pin each, on one line, pointing apart
+                    const PIN& px = pins[groups[x].pins[0]];
+                    const PIN& py = pins[groups[y].pins[0]];
+                    const bool vx = std::abs( px.inner.x - px.outer.x ) < 0.02, vy = std::abs( py.inner.x - py.outer.x ) < 0.02;
+                    const bool inLine = vx == vy && ( vx ? std::abs( px.inner.x - py.inner.x ) < 0.05 : std::abs( px.inner.y - py.inner.y ) < 0.05 );
+                    const double apart = dist( px.outer, py.outer ) - dist( px.inner, py.inner );
+
+                    if( inLine && apart > 0.5 )
+                        gm.join( x, y );
+                }
 
         for( auto [x, y] : reunite )
             gm.join( x, y );
@@ -2133,10 +2552,29 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         }
     }
 
+    for( auto [a, b] : pinChain )
+        c.join( a, b );
+
+
+    // a no-connect cross: two slanted short strokes through a point, each near its middle
+    auto ncCross = [&]( MMPT at )
+    {
+        int diag = 0;
+        grid.nearby( at, [&]( int k )
+                   {
+                       const STROKE& s = pd.strokes[k];
+                       const MMPT      m{ ( s.a.x + s.b.x ) / 2, ( s.a.y + s.b.y ) / 2 };
+
+                       if( !s.axis && s.len() < 4 && distSeg( at, s.a, s.b ) < TOUCH * 2 && dist( m, at ) < s.len() * 0.2 )
+                           ++diag;
+                   } );
+        return diag >= 2;
+    };
+
     for( PIN& p : pins )
     {
         p.net = c.find( p.stroke );
-        p.connected = touches( p.outer, [&]( int j ) { return cond[j] && j != p.stroke; } ) >= 0;
+        p.connected = touches( p.outer, [&]( int j ) { return cond[j] && j != p.stroke && pinOf[j] != pinOf[p.stroke]; } ) >= 0;
 
         if( !p.connected )
         {
@@ -2146,18 +2584,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             if( j >= 0 )
                 p.connected = true;
 
-            // a no-connect cross: two slanted short strokes through the pin's end, each near its middle
-            int diag = 0;
-            grid.nearby( p.outer, [&]( int k )
-                       {
-                           const STROKE& s = pd.strokes[k];
-                           const MMPT      m{ ( s.a.x + s.b.x ) / 2, ( s.a.y + s.b.y ) / 2 };
-
-                           if( !s.axis && s.len() < 4 && distSeg( p.outer, s.a, s.b ) < TOUCH * 2 && dist( m, p.outer ) < s.len() * 0.2 )
-                               ++diag;
-                       } );
-
-            if( diag >= 2 )
+            if( ncCross( p.outer ) )
                 p.nc = true;
         }
     }
@@ -2177,6 +2604,87 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         }
     }
 
+    // a small piece with a pin or two drawn inside a larger part (a tube's cathode in its
+    // envelope): that part's, before any text is matched
+    for( int o = 0; o < (int) groups.size(); ++o )
+    {
+        GROUP& og = groups[o];
+
+        if( og.pins.empty() || og.pins.size() > 3 || og.ground || !og.box.valid() )
+            continue;
+
+        const double area = std::max( 0.01, ( og.box.x1 - og.box.x0 ) * ( og.box.y1 - og.box.y0 ) );
+
+        for( int t = 0; t < (int) groups.size(); ++t )
+        {
+            GROUP& tg = groups[t];
+
+            if( t == o || tg.pins.empty() || !tg.box.valid() || ( tg.box.x1 - tg.box.x0 ) * ( tg.box.y1 - tg.box.y0 ) < area * 4 )
+                continue;
+
+            const BOX in = tg.box.grown( 0.3 );
+
+            if( in.distTo( MMPT{ og.box.x0, og.box.y0 } ) > 0 || in.distTo( MMPT{ og.box.x1, og.box.y1 } ) > 0 )
+                continue;
+
+            for( int pk : og.pins )
+            {
+                pins[pk].group = t;
+                tg.pins.push_back( pk );
+            }
+
+            tg.strokes.insert( tg.strokes.end(), og.strokes.begin(), og.strokes.end() );
+            tg.touching.insert( tg.touching.end(), og.touching.begin(), og.touching.end() );
+            og.pins.clear();
+            og.strokes.clear();
+            og.touching.clear();
+            og.box = BOX();
+            break;
+        }
+    }
+
+    // a "pin" whose end reaches, by a short bar of the part's colour, the inner end of another pin
+    // of its part: a line inside the symbol (a dual diode's anodes to their common pin), no pin
+    for( int gk = 0; gk < (int) groups.size(); ++gk )
+    {
+        GROUP& gr = groups[gk];
+
+        if( gr.pins.size() < 3 )
+            continue;
+
+        std::set<int> innerRoots;   // conductors touching a pin's inner end, not that pin's own
+
+        for( int q : gr.pins )
+            grid.nearby( pins[q].inner, [&]( int j )
+                       {
+                           if( cond[j] && j != pins[q].stroke && pinOf[j] < 0 && !isWire( j ) && distSeg( pins[q].inner, pd.strokes[j].a, pd.strokes[j].b ) < TOUCH )
+                               innerRoots.insert( c.find( j ) );
+                       } );
+
+        std::vector<int> kept;
+
+        for( int pk : gr.pins )
+        {
+            // its outer end back on its own part's lines, meeting no wire
+            const bool home = groupAt( pins[pk].outer ) == gk
+                              && touches( pins[pk].outer, [&]( int j ) { return isWire( j ); } ) < 0;
+
+            if( ( home || innerRoots.count( c.find( pins[pk].stroke ) ) ) && std::none_of( gr.pins.begin(), gr.pins.end(), [&]( int q )
+                                                                                { return q != pk && dist( pins[q].inner, pins[pk].outer ) < TOUCH; } ) )
+            {
+                if( devEnv( "KICADD_PDF_DEBUG" ) )
+                    std::fprintf( stderr, "inner line, no pin: (%.1f,%.1f)->(%.1f,%.1f)\n", pins[pk].inner.x, pins[pk].inner.y, pins[pk].outer.x, pins[pk].outer.y );
+
+                pins[pk].group = -1;
+                continue;
+            }
+
+            kept.push_back( pk );
+        }
+
+        gr.pins = kept;
+    }
+
     // --- words: references, values, pin numbers, names
     std::vector<char> used( pd.words.size(), 0 );
 
@@ -2188,24 +2696,80 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         double d;
         int    w, g;
         bool   pinName;   ///< also reads as the name of a pin (a last resort)
+        bool   wide = false;   ///< only the long-prefix form: the references' colour only
     };
     std::vector<CAND> cand;
+
+    // a reference heads its fields (KiCad: reference, value, then other fields, line under line);
+    // the part is past the stack's foot or beside it, not over its head
+    std::map<int, BOX> stacks;
+    std::map<int, int> stackLines;
+
+    auto stackOf = [&]( int w, int& lines )
+    {
+        const WORD& wd = pd.words[w];
+        BOX         st = wd.box;
+        lines = 0;
+
+        if( std::abs( std::fmod( wd.angle, 360.0 ) ) > 1 )
+            return st;
+
+        for( bool grew = true; grew && lines < 3; )
+        {
+            grew = false;
+
+            for( int o = 0; o < (int) pd.words.size(); ++o )
+            {
+                const WORD& ow = pd.words[o];
+                const BOX&  q = ow.box;
+
+                if( o == w || std::abs( std::fmod( ow.angle, 360.0 ) ) > 1 || ow.height > wd.height * 1.5 || q.y0 < st.y1 - 0.2 || q.y0 > st.y1 + wd.height * 0.8
+                    || std::min( q.x1, st.x1 ) - std::max( q.x0, st.x0 ) <= 0 )
+                    continue;
+
+                st.add( q );
+                lines++;
+                grew = true;
+                break;
+            }
+        }
+
+        return st;
+    };
 
     for( int w = 0; w < (int) pd.words.size(); ++w )
     {
         const WORD& wd = pd.words[w];
 
-        if( !std::regex_match( wd.text, refRe() ) || !colourOk( roles.part, wd.colour ) || isPackage( wd.text ) )
+        const bool narrow = std::regex_match( wd.text, refRe() );
+
+        if( !( narrow || std::regex_match( wd.text, refWideRe() ) ) || !colourOk( roles.part, wd.colour ) || isPackage( wd.text ) )
             continue;
+
+        stacks[w] = stackOf( w, stackLines[w] );
 
         for( int k = 0; k < (int) groups.size(); ++k )
         {
             if( groups[k].pins.empty() || groups[k].ground )
                 continue;
 
+            // one pin: a test point ("TP3") or a power symbol drawn like one (VCC's circle on a
+            // stem), which takes no value or name as its reference
+            if( groups[k].pins.size() == 1 && !knownPrefix( wd.text ) )
+                continue;
+
             const BOX& b = groups[k].box;
             const double size = std::max( b.x1 - b.x0, b.y1 - b.y0 );
-            const double d = b.distTo( wd.box );
+            double       d = b.distTo( wd.box );
+
+            if( stackLines[w] > 0 )
+            {
+                // measured from the stack; a part over the stack's head is a neighbour's
+                d = std::min( d, b.distTo( stacks[w] ) );
+
+                if( wd.box.centre().y > b.y1 && b.distTo( wd.box ) < 3 )
+                    d += 3;
+            }
 
             // beside a pin's inner end, inside the body: a pin name ("RA1", "GP2"), not the reference
             bool pinName = false;
@@ -2230,10 +2794,71 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             if( const char* tr = devEnv( "KICADD_PDF_TRACE_REF" ); tr && wd.text == tr )   // development
                 std::fprintf( stderr, "ref? %s group %d box %.1f,%.1f-%.1f,%.1f d %.2f pinName %d\n", wd.text.c_str(), k, b.x0, b.y0, b.x1, b.y1, d, pinName );
 
-            if( d < std::max( 6.0, size * 0.8 ) )
+            if( d < std::max( 8.0, size * 0.8 ) )
                 // both touching: the usual designator, then the one that does not read as a value
                 // ("BT812" has a battery's prefix)
-                cand.push_back( { knownPrefix( wd.text ) ? d + ( looksLikeValue( wd.text ) ? 0.5 : 0.0 ) : d * 6.0 + ( looksLikeValue( wd.text ) ? 6.0 : 3.0 ), w, k, pinName } );
+                cand.push_back( { ( knownPrefix( wd.text ) ? d + ( looksLikeValue( wd.text ) ? 0.5 : 0.0 ) : d * 6.0 + ( looksLikeValue( wd.text ) ? 6.0 : 3.0 ) )
+                                          + ( narrow ? 0.0 : 3.0 ),
+                                  w, k, pinName, !narrow } );
+        }
+    }
+
+    // the side a reference takes of its part (KiCad: right of an upright capacitor), learnt from
+    // the plain cases (one part near the word, one word near the part) per body orientation; a
+    // word on a rare side loses to one on the usual side (a row of capacitors, each reference
+    // between two bodies)
+    {
+        auto sideOf = [&]( const CAND& cd )
+        {
+            const BOX& b = groups[cd.g].box;
+            const MMPT   c = pd.words[cd.w].box.centre();
+            // upright: its pins vertical (an upright capacitor's plates are wide), else its box
+            int        tall = ( b.y1 - b.y0 ) > ( b.x1 - b.x0 ) ? 1 : 0;
+            int        vert = 0, hor = 0;
+
+            for( int pk : groups[cd.g].pins )
+                ( std::abs( pins[pk].inner.x - pins[pk].outer.x ) < 0.02 ? vert : hor )++;
+
+            if( vert != hor )
+                tall = vert > hor ? 1 : 0;
+
+            const int  side = c.x > b.x1 ? 1 : c.x < b.x0 ? 2 : c.y > b.y1 ? 3 : c.y < b.y0 ? 4 : 0;
+            return tall * 8 + side;
+        };
+
+        std::map<int, int> nearW, nearG;   // close candidates per word / per group
+
+        for( const CAND& cd : cand )
+            if( cd.d < 3 && !cd.pinName )
+            {
+                nearW[cd.w]++;
+                nearG[cd.g]++;
+            }
+
+        std::map<int, int> sides, perTall;
+
+        for( const CAND& cd : cand )
+            if( cd.d < 3 && !cd.pinName && nearW[cd.w] == 1 && nearG[cd.g] == 1 && sideOf( cd ) % 8 )
+            {
+                sides[sideOf( cd )]++;
+                perTall[sideOf( cd ) / 8]++;
+            }
+
+        if( devEnv( "KICADD_PDF_DEBUG" ) )
+            for( auto [sd, n] : sides )
+                std::fprintf( stderr, "ref side %s %d: %d\n", sd / 8 ? "upright" : "lying", sd % 8, n );
+
+        for( CAND& cd : cand )
+        {
+            const int sd = sideOf( cd );
+
+            const int all = perTall[sd / 8], here = sides[sd];
+
+            if( sd % 8 && ( ( all >= 5 && here * 4 < all ) || ( all >= 3 && here == 0 ) ) )
+                cd.d += 1.0;
+
+            if( const char* tr = devEnv( "KICADD_PDF_TRACE_REF" ); tr && pd.words[cd.w].text == tr && cd.d < 10 )
+                std::fprintf( stderr, "ref side? %s group %d side %d d %.2f\n", tr, cd.g, sd, cd.d );
         }
     }
 
@@ -2269,9 +2894,44 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
     if( devEnv( "KICADD_PDF_DEBUG" ) )
         std::fprintf( stderr, "refs: colour %s %d of %d%s\n", hexColour( refColour ).c_str(), trialTop, trialAll, oneColour ? " (one colour)" : "" );
 
+    // one colour for the references: another colour is no reference (a BGA's pin numbers, a
+    // label), save the references' own colour faded (KiCad's DNP)
+    auto refColourOk = [&]( uint32_t c )
+    {
+        if( c == refColour )
+            return true;
+
+        if( !roles.dimmed.empty() )
+            for( uint32_t bg : { 0xF5F4EFu, 0xFFFFFFu } )
+                if( nearColour( c, kicadDimmed( refColour, bg ) ) )
+                    return true;
+
+        return false;
+    };
+
+    std::erase_if( cand, [&]( const CAND& cd )
+                   { return ( oneColour && !refColourOk( pd.words[cd.w].colour ) ) || ( cd.wide && ( trialTop == 0 || !refColourOk( pd.words[cd.w].colour ) ) ); } );
+
+    // a text drawn more than once is rarely a reference (references are unique; values and pin
+    // names repeat: "OPA2333" on both units, "ECC83"): only where nothing better is near
+    std::vector<CAND> repeatedCand;
+
     for( CAND& cd : cand )
-        if( cd.pinName || ( oneColour && pd.words[cd.w].colour != refColour ) )
+        if( roles.repeated.count( pd.words[cd.w].text ) )
+            cd.d += 8;
+
+    for( CAND& cd : cand )
+    {
+        if( cd.pinName )
             cd.d += 50;
+
+        // a two-terminal designator (R, C, L, FB) on a part with three pins or more, or on one pin:
+        // a neighbour's (a potentiometer next to a capacitor, a power arrow above one)
+        static const std::regex twoTerminal( R"(^(R|C|L|FB)[0-9]+$)" );
+
+        if( groups[cd.g].pins.size() != 2 && std::regex_match( pd.words[cd.w].text, twoTerminal ) )
+            cd.d += 4;
+    }
 
     std::stable_sort( cand.begin(), cand.end(), []( const CAND& x, const CAND& y ) { return x.d < y.d; } );
     std::map<uint32_t, int> refColours;   ///< colours of the references found (a reference-like
@@ -2283,6 +2943,77 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             std::fprintf( stderr, "ref! %s group %d d %.2f used %d taken '%s'\n", tr, cd.g, cd.d, used[cd.w], groups[cd.g].ref.c_str() );
 
         if( used[cd.w] || !groups[cd.g].ref.empty() )
+            continue;
+
+        groups[cd.g].ref = pd.words[cd.w].text;
+        used[cd.w] = 1;
+        refColours[pd.words[cd.w].colour]++;
+    }
+
+    // a piece with pins and no reference inside a named part's outline (a tube's cathode below
+    // its envelope, one diode of a BAV99): that part's
+    for( int o = 0; o < (int) groups.size(); ++o )
+    {
+        GROUP& og = groups[o];
+
+        if( !og.ref.empty() || og.pins.empty() || og.ground || og.pins.size() > 6 )
+            continue;
+
+        int    best = -1;
+        double bd = 1e9;
+
+        for( int t = 0; t < (int) groups.size(); ++t )
+        {
+            const GROUP& tg = groups[t];
+
+            if( t == o || tg.ref.empty() )
+                continue;
+
+            // the part's outline: its box and the pinless shapes over it (a tube's envelope)
+            BOX hull = tg.box;
+
+            bool extended = false;
+
+            for( const GROUP& sg : groups )
+                if( sg.pins.empty() && sg.ref.empty() && sg.box.distTo( tg.box.grown( 0.5 ) ) == 0
+                    && std::any_of( sg.strokes.begin(), sg.strokes.end(), [&]( int si ) { return pd.shapes[pd.strokes[si].path].curve; } ) )
+                {
+                    hull.add( sg.box );
+                    extended = true;
+                }
+
+            const double d = tg.box.distTo( og.box );
+            const BOX    within = hull.grown( 0.3 );
+            const bool   inside = extended && d < 8 && within.distTo( MMPT{ og.box.x0, og.box.y0 } ) == 0
+                                && within.distTo( MMPT{ og.box.x1, og.box.y1 } ) == 0;
+
+            if( ( d < 1.5 || inside ) && d < bd )
+                bd = d, best = t;
+        }
+
+        if( best < 0 )
+            continue;
+
+        GROUP& tg = groups[best];
+
+        for( int pk : og.pins )
+        {
+            pins[pk].group = best;
+            tg.pins.push_back( pk );
+        }
+
+        tg.box.add( og.box );
+        tg.strokes.insert( tg.strokes.end(), og.strokes.begin(), og.strokes.end() );
+        tg.touching.insert( tg.touching.end(), og.touching.begin(), og.touching.end() );
+        og.pins.clear();
+        og.strokes.clear();
+        og.touching.clear();
+        og.box = BOX();
+    }
+
+    for( const CAND& cd : repeatedCand )
+    {
+        if( used[cd.w] || !groups[cd.g].ref.empty() || groups[cd.g].pins.empty() || cd.pinName )
             continue;
 
         groups[cd.g].ref = pd.words[cd.w].text;
@@ -2312,12 +3043,23 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         {
             const WORD& wd = pd.words[w];
 
-            if( used[w] || !ref || wd.colour != ref->colour || std::regex_match( wd.text, pinNumRe() ) )
+            // inside the body: a pin's name ("OUT" in an op-amp), never the value
+            if( used[w] || !ref || wd.colour != ref->colour || std::regex_match( wd.text, pinNumRe() ) || gr.box.distTo( wd.box.centre() ) == 0 )
                 continue;
 
             const double d = ref->box.distTo( wd.box );
 
-            if( d < ref->height * 2.5 && d < bd )
+            if( d >= ref->height * 2.5 || d >= bd )
+                continue;
+
+            // nearer a symbol without a reference than this part: the symbol's name ("+12V" by a
+            // capacitor's reference, its power arrow just above)
+            const double own = gr.box.distTo( wd.box );
+
+            if( std::any_of( groups.begin(), groups.end(), [&]( const GROUP& o )
+                             { return &o != &gr && o.ref.empty() && o.pins.size() <= 1 && o.box.distTo( wd.box ) < own; } ) )
+                continue;
+
             {
                 bd = d;
                 best = w;
@@ -2331,6 +3073,22 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         }
     }
 
+    // a colour, or it faded (KiCad's DNP parts) either way
+    auto sameOrFaded = [&]( uint32_t c, uint32_t main )
+    {
+        if( c == main )
+            return true;
+
+        if( roles.dimmed.empty() )
+            return false;
+
+        for( uint32_t bg : { 0xF5F4EFu, 0xFFFFFFu } )
+            if( nearColour( c, kicadDimmed( main, bg ) ) || nearColour( main, kicadDimmed( c, bg ) ) )
+                return true;
+
+        return false;
+    };
+
     // pin numbers: short numbers beside a pin; first any colour, then only the commonest one
     auto assignNumbers = [&]( std::optional<uint32_t> aColour )
     {
@@ -2340,7 +3098,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         {
             const WORD& wd = pd.words[w];
 
-            if( used[w] || !std::regex_match( wd.text, pinNumRe() ) || ( aColour && wd.colour != *aColour ) )
+            if( used[w] || !std::regex_match( wd.text, pinNumRe() ) || ( aColour && !sameOrFaded( wd.colour, *aColour ) ) )
                 continue;
 
             for( int k = 0; k < (int) pins.size(); ++k )
@@ -2348,7 +3106,8 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                 if( !pins[k].number.empty() )
                     continue;
 
-                const STROKE& s = pd.strokes[pins[k].stroke];
+                // the whole pin, from the body to its end (a pin joined from two pieces)
+                const STROKE s{ pins[k].inner, pins[k].outer };
                 const MMPT      cw = wd.box.centre();
                 double        d = distSeg( cw, s.a, s.b );
 
@@ -2361,6 +3120,15 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
                 if( horiz ? cw.y > s.a.y : cw.x > s.a.x )
                     d *= 3;
+
+                if( const char* tr = devEnv( "KICADD_PDF_TRACE_NUM" ) )   // development
+                {
+                    double tx = 0, ty = 0;
+
+                    if( std::sscanf( tr, "%lf,%lf", &tx, &ty ) == 2 && dist( cw, { tx, ty } ) < 3 )
+                        std::fprintf( stderr, "num? '%s' at %.1f,%.1f %s pin (%.1f,%.1f)-(%.1f,%.1f) d %.2f\n", wd.text.c_str(), cw.x, cw.y,
+                                      hexColour( wd.colour ).c_str(), s.a.x, s.a.y, s.b.x, s.b.y, d );
+                }
 
                 pc.push_back( { d, w, k } );
             }
@@ -2406,10 +3174,15 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         for( auto& [col, n] : colours )
         {
             tot += n;
+            int with = 0;   // this colour and its fades
 
-            if( n > top )
+            for( auto& [c2, n2] : colours )
+                if( sameOrFaded( c2, col ) )
+                    with += n2;
+
+            if( with > top )
             {
-                top = n;
+                top = with;
                 main = col;
             }
         }
@@ -2420,12 +3193,48 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
     // --- names
     std::map<int, std::vector<NAME>> names;   // conductor root → names
 
+    // a word running on into another on its line (a value with its rating, "CSTCE16M0V53-R0
+    // 16MHz"): a phrase, no net's name (a label or a power symbol's name stands alone)
+    auto inPhrase = [&]( int w )
+    {
+        const WORD&  wd = pd.words[w];
+        const bool   vertical = std::abs( std::fmod( wd.angle, 180.0 ) ) == 90;
+        const BOX&   b = wd.box;
+
+        for( int o = 0; o < (int) pd.words.size(); ++o )
+        {
+            const WORD& ow = pd.words[o];
+
+            // a rating: a number with a unit (16MHz, 10k, 100nF, 50V, 1%); two power symbols side by
+            // side ("VCC +5V") are no phrase
+            static const std::regex rating( R"(^[0-9]+([.,][0-9]+)?[0-9]*\s*(p|n|u|µ|m|k|K|M|G)?(F|H|Hz|HZ|hz|V|A|W|R|Ω|ohm|%)?$)" );
+
+            if( o == w || ow.angle != wd.angle || std::abs( ow.height - wd.height ) > wd.height * 0.15 || !std::regex_match( ow.text, rating )
+                || std::regex_match( ow.text, numRe() ) )
+                continue;
+
+            const BOX&   q = ow.box;
+            const double gapAlong = vertical ? std::max( q.y0 - b.y1, b.y0 - q.y1 ) : std::max( q.x0 - b.x1, b.x0 - q.x1 );
+            const double offLine = vertical ? std::abs( q.centre().x - b.centre().x ) : std::abs( q.centre().y - b.centre().y );
+
+            if( gapAlong > -0.05 && gapAlong < wd.height * 0.8 && offLine < wd.height * 0.25 )
+            {
+                if( devEnv( "KICADD_PDF_DEBUG" ) )
+                    std::fprintf( stderr, "phrase '%s' + '%s' at %.1f,%.1f\n", wd.text.c_str(), ow.text.c_str(), b.centre().x, b.centre().y );
+
+                return true;
+            }
+        }
+
+        return false;
+    };
+
     // labels: a word lying along a wire (just above or on it, parallel to it)
     for( int w = 0; w < (int) pd.words.size(); ++w )
     {
         const WORD& wd = pd.words[w];
 
-        if( used[w] || !colourOk( roles.label, wd.colour ) || !nameLike( wd.text ) || std::regex_match( wd.text, numRe() ) || ( std::regex_match( wd.text, refRe() ) && refColours[wd.colour] * 4 >= (int) groups.size() ) || mostlyOdd( wd ) || wd.cjk )
+        if( used[w] || !colourOk( roles.label, wd.colour ) || ( roles.label.empty() && roles.notLabel.count( wd.colour ) ) || !nameLike( wd.text ) || std::regex_match( wd.text, numRe() ) || ( std::regex_match( wd.text, refRe() ) && refColours[wd.colour] * 4 >= (int) groups.size() ) || mostlyOdd( wd ) || wd.cjk )
             continue;
 
         const bool vertical = std::abs( std::fmod( wd.angle, 180.0 ) ) == 90;
@@ -2433,6 +3242,9 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         double     bd = 1e9;
         const BOX& b = wd.box;
         const double tol = std::max( 0.4, wd.height * 0.6 );
+
+        if( inPhrase( w ) )
+            continue;
 
         for( double gx = b.x0 - 2; gx <= b.x1 + 2; gx += GRID::C )
             for( double gy = b.y0 - 2; gy <= b.y1 + 2; gy += GRID::C )
@@ -2470,6 +3282,39 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                                {
                                    bd = d;
                                    best = i;
+                               }
+                           } );
+
+        // or across a wire's free end, the word starting (or ending) at it (KiCad's label on an
+        // upright stub reads level)
+        if( best < 0 )
+            for( double gx = b.x0 - 1; gx <= b.x1 + 1; gx += GRID::C )
+                grid.nearby( MMPT{ gx, b.centre().y }, [&]( int i )
+                           {
+                               if( best >= 0 || !cond[i] || pinOf[i] >= 0 )
+                                   return;
+
+                               const STROKE& s = pd.strokes[i];
+                               const bool    horiz = std::abs( s.a.y - s.b.y ) < 0.02;
+
+                               if( horiz != vertical )
+                                   return;
+
+                               for( MMPT e : { s.a, s.b } )
+                               {
+                                   const double along = vertical ? std::min( std::abs( e.y - b.y0 ), std::abs( e.y - b.y1 ) )
+                                                                 : std::min( std::abs( e.x - b.x0 ), std::abs( e.x - b.x1 ) );
+                                   const bool   level = vertical ? e.x > b.x0 - tol && e.x < b.x1 + tol : e.y > b.y0 - tol && e.y < b.y1 + tol;
+                                   const MMPT   other = e.x == s.a.x && e.y == s.a.y ? s.b : s.a;
+                                   const bool   away = vertical ? ( other.y < b.y0 ) != ( other.y > b.y1 ) && ( other.y < b.y0 || other.y > b.y1 )
+                                                                : ( other.x < b.x0 ) != ( other.x > b.x1 ) && ( other.x < b.x0 || other.x > b.x1 );
+
+                                   if( along < 0.8 && level && away
+                                       && touches( e, [&]( int j ) { return j != i && ( cond[j] || graphic[j] ); } ) < 0 )
+                                   {
+                                       best = i;
+                                       return;
+                                   }
                                }
                            } );
 
@@ -2552,12 +3397,30 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
     // symbols (groups without a reference): their words go to the conductors meeting them,
     // nearest first (stacked off-page arrows share one group)
+    struct SYM_CAND
+    {
+        double d;
+        int    w, k, e;
+    };
+    std::vector<SYM_CAND>                                symWords;
+    std::map<int, std::vector<std::pair<MMPT, int>>> symEnds;
+
     for( int k = 0; k < (int) groups.size(); ++k )
     {
         GROUP& gr = groups[k];
 
         if( !gr.ref.empty() )
             continue;   // a part
+
+        // numbered pins: a part whose reference is not drawn (a unit of a multi-unit part), whose
+        // words are its pins' names, no net's
+        int numbered = 0;
+
+        for( int pk : gr.pins )
+            numbered += !pins[pk].number.empty();
+
+        if( numbered >= 2 )
+            continue;
 
         // pins but no reference: stacked off-page arrows with stubs, or a part whose reference
         // was not found; only words inside it name its ends (a part's value is outside)
@@ -2587,7 +3450,7 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         {
             const WORD& wd = pd.words[w];
 
-            if( used[w] || !nameLike( wd.text ) || mostlyOdd( wd ) || wd.cjk || std::regex_match( wd.text, numRe() ) || std::regex_match( wd.text, refRe() ) )
+            if( used[w] || !nameLike( wd.text ) || mostlyOdd( wd ) || wd.cjk || std::regex_match( wd.text, numRe() ) || std::regex_match( wd.text, refRe() ) || inPhrase( w ) )
                 continue;
 
             // close to the symbol (a power symbol's name), or further but on the line of one of its
@@ -2595,6 +3458,11 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             const double dd = nearby.distTo( wd.box );
 
             if( dd > std::max( 1.0, wd.height * 3.2 ) )
+                continue;
+
+            // a part's own word (its value, a pin's name): nearer that part than this symbol
+            if( dd > 0 && std::any_of( groups.begin(), groups.end(), [&]( const GROUP& o )
+                                       { return &o != &gr && !o.ref.empty() && o.box.distTo( wd.box ) < dd; } ) )
                 continue;
 
             if( dd > std::max( 1.0, wd.height * 1.5 ) )
@@ -2615,23 +3483,53 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
             if( insideOnly && nearby.distTo( wd.box.centre() ) > 0 )
                 continue;
 
-            for( int e = 0; e < (int) ends.size(); ++e )
-                wc.push_back( { wd.box.distTo( ends[e].first ), w, e } );
-        }
+            // a one-end symbol's name lies past its body, away from where it connects (KiCad's GND
+            // name under it, a rotated one's beside it): a word off that line is a neighbour's
+            // (a connector's value beside the GND on its pins)
+            double off = 0;
 
-        std::sort( wc.begin(), wc.end(), []( const CAND& x, const CAND& y ) { return x.d < y.d; } );
-        std::set<int> done;
+            if( ends.size() == 1 )
+            {
+                const MMPT   bc = gr.box.centre(), wc0 = wd.box.centre();
+                const double vx = bc.x - ends[0].first.x, vy = bc.y - ends[0].first.y, vl = std::hypot( vx, vy );
+                const double ux = wc0.x - bc.x, uy = wc0.y - bc.y, ul = std::hypot( ux, uy );
+
+                if( vl > 0.3 && ul > 0.3 && ( ux * vx + uy * vy ) / vl < 0.5 * ul )
+                    off = 3.0;
+            }
+
+            for( int e = 0; e < (int) ends.size(); ++e )
+                wc.push_back( { wd.box.distTo( ends[e].first ) + off, w, e } );
+        }
 
         for( const CAND& cd : wc )
-        {
-            if( used[cd.w] || done.count( cd.g ) )
-                continue;
+            symWords.push_back( { cd.d, cd.w, k, cd.g } );
 
-            // one word per end; a symbol with one word names every end
-            names[ends[cd.g].second].push_back( { pd.words[cd.w].text, "symbol", pd.words[cd.w].box.centre() } );
-            used[cd.w] = 1;
-            done.insert( cd.g );
-        }
+        symEnds[k] = ends;
+    }
+
+    // every symbol's words at once, nearest first: a word between two symbols names the nearer
+    // (a GND drawn without its name next to a VCC's name)
+    std::sort( symWords.begin(), symWords.end(), []( const SYM_CAND& x, const SYM_CAND& y ) { return x.d < y.d; } );
+    std::map<int, std::set<int>> symDone;
+
+    for( const SYM_CAND& cd : symWords )
+    {
+        if( used[cd.w] || symDone[cd.k].count( cd.e ) )
+            continue;
+
+        // one word per end; a symbol with one word names every end
+        NAME nm{ pd.words[cd.w].text, "symbol", pd.words[cd.w].box.centre() };
+        nm.sym = cd.k;
+        names[symEnds[cd.k][cd.e].second].push_back( nm );
+        used[cd.w] = 1;
+        symDone[cd.k].insert( cd.e );
+    }
+
+    for( auto& [k, ends] : symEnds )
+    {
+        GROUP&               gr = groups[k];
+        const std::set<int>& done = symDone[k];
 
         // no word: a symbol whose name is not drawn (KiCad hides GND's). The same shape elsewhere is
         // the same symbol: named by its shape, joined across the pages, shown as "GND?" / "SYMBOL?"
@@ -2646,17 +3544,34 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         bool wordNear = false;
 
         for( const WORD& wd : pd.words )
-            wordNear = wordNear || ( !used[&wd - &pd.words[0]] && !mostlyOdd( wd ) && !std::regex_match( wd.text, numRe() ) && gr.box.distTo( wd.box ) < std::max( 1.0, wd.height * 3.2 ) );
+        {
+            const double dw = gr.box.distTo( wd.box );
 
-        if( done.empty() && !wordNear && roots.size() == 1 && gr.pins.size() <= 1 && gr.strokes.size() >= 2 && gr.strokes.size() <= 40
-            && gr.box.x1 - gr.box.x0 < 12 && gr.box.y1 - gr.box.y0 < 12 )
+            if( wordNear || used[&wd - &pd.words[0]] || mostlyOdd( wd ) || std::regex_match( wd.text, numRe() )
+                || wd.text.find( ':' ) != std::string::npos /* a footprint */ || dw >= std::max( 1.0, wd.height * 3.2 ) )
+                continue;
+
+            // a part's own word (a pin's name "A", "K"): nearer that part than this symbol
+            bool partsWord = false;
+
+            for( const GROUP& other : groups )
+                partsWord = partsWord || ( &other != &gr && !other.ref.empty() && other.box.distTo( wd.box ) < dw );
+
+            wordNear = !partsWord;
+        }
+
+        const bool shaped = roots.size() == 1 && gr.pins.size() <= 1 && gr.strokes.size() >= 2 && gr.strokes.size() <= 40
+                            && gr.box.x1 - gr.box.x0 < 12 && gr.box.y1 - gr.box.y0 < 12
+                            && std::max( gr.box.x1 - gr.box.x0, gr.box.y1 - gr.box.y0 ) >= 1.5;   // a mark (a label's arrow tip) is no symbol
+        std::string sig;
+
+        if( shaped )
         {
             const MMPT                 o = ends.front().first;
             std::vector<std::string> pieces;
 
             // the pieces relative to where the wire meets it, in the quarter turn that sorts first
             // (a ground drawn turned is the same ground; a mirror image is not taken for it)
-            std::string sig;
 
             for( int turn = 0; turn < 4; ++turn )
             {
@@ -2693,6 +3608,19 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
                     sig = one;
             }
 
+        }
+
+        // a named one teaches its shape's name to the same shape drawn without it (KiCad hides
+        // GND's name on some and shows it on others)
+        if( shaped && !done.empty() )
+            for( auto& [pt, root] : ends )
+                for( NAME& nm : names[root] )
+                    if( nm.sym == k )
+                        nm.shape = std::string( 1, SHAPE_NAME ) + std::to_string( std::hash<std::string>{}( sig ) );
+
+        if( done.empty() && !wordNear && shaped )
+        {
+            const MMPT o = ends.front().first;
             // hanging below the wire, widest at the top: a ground
             double topW = 0, botW = 0;
             const double mid = ( gr.box.y0 + gr.box.y1 ) / 2;
@@ -2707,6 +3635,10 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
             const bool below = gr.box.centre().y > o.y + 0.3;
             const bool ground = gr.ground || ( below && topW > 0.8 && topW >= botW );
+
+            if( devEnv( "KICADD_PDF_DEBUG" ) )
+                std::fprintf( stderr, "unnamed p%d at %.1f,%.1f shape %s ground %d box %.1fx%.1f\n", aPage + 1, gr.box.centre().x, gr.box.centre().y,
+                              std::to_string( std::hash<std::string>{}( sig ) ).substr( 0, 6 ).c_str(), ground, gr.box.x1 - gr.box.x0, gr.box.y1 - gr.box.y0 );
 
             for( auto& [pt, root] : ends )
                 names[root].push_back( { std::string( 1, SHAPE_NAME ) + std::to_string( std::hash<std::string>{}( sig ) ), "unnamed symbol",
@@ -2763,6 +3695,18 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
         }
 
         out.parts[gr.ref] = gr.value;
+
+        // drawn in faded colours: KiCad's DNP (its cross is in a colour of its own)
+        if( !roles.dimmed.empty() )
+        {
+            int faded = 0;
+
+            for( int si : gr.strokes )
+                faded += roles.dimmed.count( pd.strokes[si].colour ) > 0;
+
+            if( faded * 2 > (int) gr.strokes.size() )
+                out.dnp.insert( gr.ref );
+        }
         std::vector<int> mine = gr.pins;
         // hidden numbers: "~1", "~2" left / top first
         std::sort( mine.begin(), mine.end(), [&]( int x, int y )
@@ -2829,8 +3773,37 @@ PAGE_NETS netsOfPage( int aPage, const PAGE_DATA& pd, const ROLES& roles )
 
             if( !other && groupAt( e ) < 0 )
             {
-                // a label's own stub (KiCad labels sit on a wire end) is fine when named
+                // a label's own stub (KiCad labels sit on a wire end): its name there, or a flag's
+                // outline (global, hierarchical labels) on it; no broken connection
                 const int root = c.find( i );
+                bool      labelled = false;
+
+                if( names.count( root ) )
+                    for( const WORD& wd : pd.words )
+                        if( !labelled && wd.box.grown( 1.5 ).distTo( e ) == 0 )
+                            for( const NAME& nm : names[root] )
+                                labelled = labelled || nm.text == wd.text;
+
+                for( const SHAPE& sh : pd.shapes )
+                    if( !labelled && sh.closed && !roles.wire.count( sh.colour ) && std::max( sh.box.x1 - sh.box.x0, sh.box.y1 - sh.box.y0 ) < 60
+                        && sh.box.grown( TOUCH + sh.width / 2 ).distTo( e ) == 0 )
+                        labelled = true;
+
+                // a bus entry's end on its bus (drawn thicker, no wire colour)
+                const bool onBus = touches( e, [&]( int j )
+                                            { return j != i && !roles.wire.count( pd.strokes[j].colour ) && pd.shapes[pd.strokes[j].path].width > pd.shapes[pd.strokes[i].path].width * 1.5; } ) >= 0;
+
+                // a stroke of the wire colour on it (a slanted bus entry is none of the conductors)
+                const bool onEntry = touches( e, [&]( int j ) { return j != i && roles.wire.count( pd.strokes[j].colour ); } ) >= 0;
+
+                // the free end of a stub that carries its own label (KiCad's ERC lets it be)
+                if( names.count( root ) )
+                    for( const NAME& nm : names[root] )
+                        labelled = labelled || ( nm.how == "label" && distSeg( nm.where, pd.strokes[i].a, pd.strokes[i].b ) < 2.5 );
+
+                if( labelled || onBus || onEntry || ncCross( e ) )
+                    continue;
+
                 std::string why = at( aPage, e );
 
                 if( names.count( root ) )
@@ -2906,6 +3879,20 @@ TOOL_RESULT pdfNets( const json& a )
     // pages → nets, joined by name across pages (a flat netlist)
     std::vector<PAGE_NETS> per;
 
+    // reference-like texts drawn more than once in the document
+    {
+        std::map<std::string, int> seen;
+
+        for( const auto& pd : all )
+            for( const WORD& w : pd->words )
+                if( std::regex_match( w.text, refRe() ) || std::regex_match( w.text, refWideRe() ) )
+                    seen[w.text]++;
+
+        for( auto& [t, n] : seen )
+            if( n > 1 )
+                roles.repeated.insert( t );
+    }
+
     for( int pi : pages )
         per.push_back( netsOfPage( pi, *all[pi], roles ) );
 
@@ -2928,15 +3915,57 @@ TOOL_RESULT pdfNets( const json& a )
         std::map<std::string, std::string> rename;
         int                                grounds = 0, others = 0;
 
+        // the name the same shape carries where it is drawn: one name, or one that 4 in 5 of
+        // them carry (a shape shared evenly by two names, a plain arrow, teaches nothing)
+        std::map<std::string, std::map<std::string, int>> taught;
+
+        for( const PAGE_NETS& p : per )
+            for( const NET_PART& np : p.nets )
+                for( const NAME& nm : np.names )
+                    if( !nm.shape.empty() )
+                        taught[nm.shape][nm.text]++;
+
+        if( devEnv( "KICADD_PDF_DEBUG" ) )
+        {
+            for( auto& [h, cg] : order )
+                std::fprintf( stderr, "unnamed shape %s x%d ground %d\n", h.substr( 1, 6 ).c_str(), cg.first, cg.second );
+
+            for( auto& [h, ns] : taught )
+                for( auto& [n, c] : ns )
+                    std::fprintf( stderr, "taught shape %s = %s x%d\n", h.substr( 1, 6 ).c_str(), n.c_str(), c );
+        }
+
         for( auto& [h, cg] : order )
-            rename[h] = cg.second ? ( ++grounds == 1 ? std::string( "GND?" ) : "GND?" + std::to_string( grounds ) )
-                                  : "SYMBOL?" + std::to_string( ++others );
+        {
+            std::string best;
+            int         top = 0, all = 0;
+
+            if( auto it = taught.find( h ); it != taught.end() )
+                for( auto& [n, c] : it->second )
+                {
+                    all += c;
+
+                    if( c > top )
+                        top = c, best = n;
+                }
+
+            if( top > 0 && top * 5 >= all * 4 )
+                rename[h] = best;
+            else
+                rename[h] = cg.second ? ( ++grounds == 1 ? std::string( "GND?" ) : "GND?" + std::to_string( grounds ) )
+                                      : "SYMBOL?" + std::to_string( ++others );
+        }
 
         for( PAGE_NETS& p : per )
             for( NET_PART& np : p.nets )
                 for( NAME& nm : np.names )
                     if( !nm.text.empty() && nm.text[0] == SHAPE_NAME )
+                    {
+                        if( rename[nm.text].find( '?' ) == std::string::npos )
+                            nm.how = "unnamed symbol, the shape of " + rename[nm.text] + " elsewhere";
+
                         nm.text = rename[nm.text];
+                    }
     }
 
     std::vector<NET>  nets;
@@ -2952,16 +3981,76 @@ TOOL_RESULT pdfNets( const json& a )
 
     join = DSU( pieces.size() );
 
-    for( int k = 0; k < (int) pieces.size(); ++k )
+    // joined by name, pieces with one name first; never a ground with a supply (a name read onto
+    // the wrong wire would join whole power nets): such a piece joins one side,
+    // and its other name shows as a net with two names
+    std::vector<int> joinOrder( pieces.size() );
+    std::iota( joinOrder.begin(), joinOrder.end(), 0 );
+    std::stable_sort( joinOrder.begin(), joinOrder.end(), [&]( int x, int y )
+                      { return per[pieces[x].first].nets[pieces[x].second].names.size() < per[pieces[y].first].nets[pieces[y].second].names.size(); } );
+
+    std::map<int, std::set<std::string>> supplies;   // root → its supply names ("" = a ground)
+
+    auto powerOf = []( const std::string& n ) -> std::optional<std::string>
+    {
+        static const std::regex ground( R"(^(.*[^A-Z])?(GND|VSS|GROUND)([^A-Z].*)?$|^0V$)", std::regex::icase );
+        static const std::regex supply( R"(^([+-][0-9.]+V.*|[+-]?V(CC|DD|EE|BAT|BUS|SYS|IN)[A-Z0-9_.]*|\+[A-Z0-9_.]+|[0-9]+V[0-9]+.*)$)", std::regex::icase );
+        std::string t = n;
+
+        while( !t.empty() && t.back() == '?' )
+            t.pop_back();
+
+        if( std::regex_match( t, ground ) )
+            return std::string();
+
+        if( std::regex_match( t, supply ) )
+            return t;
+
+        return std::nullopt;
+    };
+
+    auto clash = [&]( const std::set<std::string>& a, const std::set<std::string>& b )
+    {
+        // a ground ("") with a supply; two supplies on one wire are one net in KiCad (VCC = +5V)
+        auto ground = []( const std::set<std::string>& s ) { return s.count( "" ) > 0; };
+        auto supply = []( const std::set<std::string>& s ) { return s.size() > ( s.count( "" ) ? 1u : 0u ); };
+        return ( ground( a ) && supply( b ) ) || ( supply( a ) && ground( b ) );
+    };
+
+    for( int k : joinOrder )
     {
         for( const NAME& nm : per[pieces[k].first].nets[pieces[k].second].names )
         {
+            const int rk = join.find( k );
+
+            if( auto pw = powerOf( nm.text ) )
+            {
+                std::set<std::string> mine = { *pw };
+
+                if( clash( supplies[rk], mine ) )
+                    continue;   // this piece is already another power net's: not this name's too
+
+                supplies[rk].insert( *pw );
+            }
+
             auto it = byName.find( nm.text );
 
             if( it == byName.end() )
+            {
                 byName[nm.text] = k;
-            else
-                join.join( k, it->second );
+                continue;
+            }
+
+            const int ro = join.find( it->second );
+
+            if( ro == rk || clash( supplies[rk], supplies[ro] ) )
+                continue;
+
+            join.join( k, it->second );
+            const int r = join.find( k );
+            std::set<std::string> both = supplies[rk];
+            both.insert( supplies[ro].begin(), supplies[ro].end() );
+            supplies[r] = both;
         }
     }
 
@@ -2994,12 +4083,13 @@ TOOL_RESULT pdfNets( const json& a )
     }
 
     // --- counts
-    int parts = 0, pinCount = 0, hidden = 0, open = 0, ncMarked = 0;
+    int parts = 0, dnpCount = 0, pinCount = 0, hidden = 0, open = 0, ncMarked = 0;
     std::vector<std::string> unresolved, dangling, noRef, openPins;
 
     for( const PAGE_NETS& p : per )
     {
         parts += (int) p.parts.size();
+        dnpCount += (int) p.dnp.size();
         pinCount += p.pins;
         hidden += p.hidden;
         open += p.unconnected;
@@ -3011,6 +4101,7 @@ TOOL_RESULT pdfNets( const json& a )
     }
 
     int named = 0, unnamedWithPins = 0, singlePin = 0, conflicts = 0;
+    std::vector<std::string> alone;   ///< pins whose net has no other pin and no name
 
     for( const NET& n : nets )
     {
@@ -3023,16 +4114,33 @@ TOOL_RESULT pdfNets( const json& a )
         else if( !n.pins.empty() )
         {
             ++unnamedWithPins;
+
+            // one pin on a wire that reaches no other pin and no name: as unconnected as a pin on
+            // nothing (a wire drawn a hair short of its part, a missed power symbol)
+            if( n.pins.size() == 1 )
+                alone.push_back( *n.pins.begin() + " " + at( n.page, n.where ) );
         }
     }
 
     std::string t = docName() + ( pages.size() == 1 ? " page " + std::to_string( pages[0] + 1 ) : " pages 1-" + std::to_string( g_doc->pages ) ) + ": "
-                    + std::to_string( parts ) + " parts, " + std::to_string( pinCount ) + " pins"
+                    + std::to_string( parts ) + " parts" + ( dnpCount ? " (" + std::to_string( dnpCount ) + " DNP: faded)" : "" ) + ", "
+                    + std::to_string( pinCount ) + " pins"
                     + ( hidden ? " (" + std::to_string( hidden ) + " numbers hidden: ~1 ~2 left/top first)" : "" ) + ", "
                     + std::to_string( named ) + " named nets, " + std::to_string( unnamedWithPins ) + " unnamed\n";
-    t += "roles (" + std::string( roles.guessed ? "guessed" : "given" ) + "): wire " + colourList( roles.wire ) + ", pin " + colourList( roles.pin )
-         + ", body " + colourList( roles.body ) + ( roles.label.empty() ? "" : ", label " + colourList( roles.label ) )
-         + ( roles.part.empty() ? "" : ", part " + colourList( roles.part ) ) + "\n";
+    auto unfaded = [&]( const std::set<uint32_t>& c )
+    {
+        std::set<uint32_t> o;
+
+        for( uint32_t x : c )
+            if( !roles.dimmed.count( x ) )
+                o.insert( x );
+
+        return colourList( o );
+    };
+
+    t += "roles (" + std::string( roles.guessed ? "guessed" : "given" ) + "): wire " + colourList( roles.wire ) + ", pin " + unfaded( roles.pin )
+         + ", body " + unfaded( roles.body ) + ( roles.label.empty() ? "" : ", label " + colourList( roles.label ) )
+         + ( roles.part.empty() ? "" : ", part " + colourList( roles.part ) ) + ( roles.dimmed.empty() ? "" : " (+ their DNP fades)" ) + "\n";
 
     // a colour given that nothing is drawn in: a typo, or another page's colours
     if( !roles.guessed )
@@ -3068,7 +4176,7 @@ TOOL_RESULT pdfNets( const json& a )
 
     t += "to check: " + std::to_string( conflicts ) + " net(s) with two names, " + std::to_string( singlePin ) + " named net(s) on one pin, "
          + std::to_string( open ) + " pin(s) on nothing" + ( ncMarked ? " (+" + std::to_string( ncMarked ) + " marked no-connect)" : "" ) + ", "
-         + std::to_string( dangling.size() ) + " wire end(s) on nothing, " + std::to_string( unresolved.size() ) + " name-like text(s) on no net, "
+         + std::to_string( alone.size() ) + " pin(s) alone on a wire, " + std::to_string( dangling.size() ) + " wire end(s) on nothing, " + std::to_string( unresolved.size() ) + " name-like text(s) on no net, "
          + std::to_string( noRef.size() ) + " bod(ies) without a reference\n";
 
     if( pages.size() > 1 || g_doc->pages > 1 )
@@ -3151,7 +4259,8 @@ TOOL_RESULT pdfNets( const json& a )
                 if( ++shown > limit )
                     break;
 
-                std::string l = ref + ( value.empty() ? "" : " " + value ) + " (p" + std::to_string( p.page + 1 ) + "):";
+                std::string l = ref + ( value.empty() ? "" : " " + value ) + ( p.dnp.count( ref ) ? " DNP" : "" ) + " (p"
+                                + std::to_string( p.page + 1 ) + "):";
 
                 for( const auto& [num, n] : p.partPins.at( ref ) )
                 {
@@ -3287,13 +4396,14 @@ TOOL_RESULT pdfNets( const json& a )
         if( show == "issues" )
         {
             t += list( openPins, "pins on nothing, no no-connect mark" );
+            t += list( alone, "pins alone on a wire (no other pin, no name)" );
             t += list( dangling, "wire ends on nothing" );
             t += list( unresolved, "name-like texts nearby a wire, on no net (pdf_render around them)" );
             t += list( noRef, "bodies with pins but no reference" );
         }
-        else if( !openPins.empty() || !dangling.empty() || !unresolved.empty() )
+        else if( !openPins.empty() || !alone.empty() || !dangling.empty() || !unresolved.empty() )
         {
-            t += "(show \"issues\" lists the pins on nothing, wire ends, texts on no net)\n";
+            t += "(show \"issues\" lists the pins on nothing or alone, wire ends, texts on no net)\n";
         }
     }
 
@@ -3356,8 +4466,8 @@ void AddPdfTools( std::vector<TOOL>& aTools )
             "pages (right for a flat design; a hierarchical one's local labels of one name join wrongly). A "
             "reconstruction, not the design: it reports what it could not place so you can look (pdf_render) "
             "rather than trust it. Default: counts, the colour roles used, what to check (nets with two names, "
-            "named nets on one pin, pins on nothing, wire ends on nothing, name-like texts on no net) and the "
-            "largest nets. parts [\"U3\", \"R1*\"]: each pin and its net. nets [globs]: those nets with where each "
+            "named nets on one pin, pins on nothing, pins alone on a wire, wire ends on nothing, name-like texts "
+            "on no net) and the largest nets. A DNP part (KiCad draws it faded) is read and marked DNP. parts [\"U3\", \"R1*\"]: each pin and its net. nets [globs]: those nets with where each "
             "name came from. show \"nets\" / \"unnamed\" / \"issues\", or \"netlist\" (every net: name, tab, pins; "
             "to compare with a netlist). Pin numbers that are not drawn (two-pin parts) are ~1 ~2, left/top first. "
             "An unnamed symbol is GND? or SYMBOL?n (one shape, one name). A glyph the font does not decode shows as "

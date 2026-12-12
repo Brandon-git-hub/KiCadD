@@ -3,9 +3,14 @@ kicad-cli here (no PDF is kept in the repository): the netlist pdf_nets reads of
 scored against the one kicad-cli exports from the schematic. Floors, not exact numbers: the
 reading is geometric and each fix moves it a little; a fall below a floor is a regression.
 
-  pin pairs   two numbered pins on one net: precision (a wrong join) and recall (a missed one)
+  pin pairs   two pins on one net: precision (a wrong join) and recall (a missed one) over every
+              pair of the truth, read or not; hidden numbers ("R7.~1") are matched to the truth's
+              the way that agrees most with their net. Parts the truth lacks (a DNP part left
+              out of the netlist) count neither way
   names       true named nets whose pins land on a net of that name ("~{X}", "X-" and a "-" the
               font maps to nothing read alike: a quirk of KiCad's PDF fonts)
+  references  the truth's references read (a part whose reference KiCad hides, a test point's,
+              is missed)
 
 usage: python3 -I pdf_e2e.py --build BUILD --demos DEMOS_DIR --work DIR
 
@@ -23,12 +28,17 @@ shutil.rmtree(work, ignore_errors=True); os.makedirs(work)
 kicad_cli, kicadd_mcp, env = binaries(os.path.abspath(a.build))
 fails = []
 
-# demo, schematic, floors: (pin-pair precision, recall, named nets right)
+# demo, schematic, floors: (pin-pair precision, recall, named nets right, share of references read)
 DEMOS = [
-    ("pic_programmer", "pic_programmer.kicad_sch", 0.97, 0.40, 9),
-    ("complex_hierarchy", "complex_hierarchy.kicad_sch", 0.85, 0.90, 11),
-    ("video", "video.kicad_sch", 0.95, 0.50, 240),
-    ("interf_u", "interf_u.kicad_sch", 0.97, 0.35, 90),
+    ("pic_programmer", "pic_programmer.kicad_sch", 0.97, 0.78, 9, 0.95),
+    ("complex_hierarchy", "complex_hierarchy.kicad_sch", 0.85, 0.84, 11, 0.95),
+    ("video", "video.kicad_sch", 0.95, 0.82, 240, 0.95),
+    ("interf_u", "interf_u.kicad_sch", 0.97, 0.50, 90, 0.95),
+    ("cm5_minima", "CM5_MINIMA_3.kicad_sch", 0.94, 0.58, 44, 0.85),
+    ("royalblue54L_feather", "RoyalBlue54L-Feather.kicad_sch", 0.95, 0.50, 11, 0.75),
+    ("ecc83", "ecc83-pp.kicad_sch", 0.95, 0.85, 0, 0.75),
+    ("openair-max", "One-Air-Max.kicad_sch", 0.95, 0.81, 63, 0.93),
+    ("multichannel", "multichannel_mixer.kicad_sch", 0.90, 0.71, 3, 0.85),
 ]
 
 
@@ -93,9 +103,10 @@ def score(T, E):
         for ps in nets:
             s |= set(itertools.combinations(sorted(p for p in ps if ".~" not in p), 2))
         return s
-    seen = set(p for _, ps in E for p in ps if ".~" not in p)
-    t = set(x for x in pairs(T.values()) if x[0] in seen and x[1] in seen)
-    e = pairs([ps for _, ps in E])
+    tref = {p.split(".")[0] for ps in T.values() for p in ps}
+    eref = {p.split(".")[0] for _, ps in E for p in ps}
+    t = pairs(T.values())
+    e = pairs([{p for p in ps if p.split(".")[0] in tref} for _, ps in E])
     tp = len(t & e)
     right = 0
     for name, pins in T.items():
@@ -105,7 +116,7 @@ def score(T, E):
         best = max(E, key=lambda x: len(x[1] & pins), default=None)
         if best and best[1] & pins and norm(short) in [norm(n) for n in best[0].split("=")]:
             right += 1
-    return tp / max(1, len(e)), tp / max(1, len(t)), right
+    return tp / max(1, len(e)), tp / max(1, len(t)), right, len(tref & eref) / max(1, len(tref))
 
 
 m = Mcp([kicadd_mcp, "--stdio", "--socket", os.path.join(work, "none.sock")], env)
@@ -117,7 +128,7 @@ try:
         sys.exit(0)
     check(all(t in tools for t in ("pdf_open", "pdf_find", "pdf_render", "pdf_nets")), "pdf_open, pdf_find, pdf_render, pdf_nets listed")
 
-    for demo, sch, fp, fr, fn in DEMOS:
+    for demo, sch, fp, fr, fn, fref in DEMOS:
         print(f"[{demo}]")
         src = os.path.join(a.demos, demo, sch)
         pdf, net = os.path.join(work, demo + ".pdf"), os.path.join(work, demo + ".net")
@@ -135,11 +146,27 @@ try:
             check(False, "pdf_nets netlist: " + t[:120]); continue
         T = truth_nets(net)
         E = map_hidden(T, read_netlist(t))
-        p, r, n = score(T, E)
-        print(f"       pin pairs precision {p:.2f} recall {r:.2f}, {n} named nets right")
+        p, r, n, rf = score(T, E)
+        print(f"       pin pairs precision {p:.2f} recall {r:.2f}, {n} named nets right, references {rf:.2f}")
         check(p >= fp, f"pin-pair precision {p:.2f} >= {fp}")
         check(r >= fr, f"pin-pair recall {r:.2f} >= {fr}")
         check(n >= fn, f"named nets right {n} >= {fn}")
+        check(rf >= fref, f"references read {rf:.2f} >= {fref}")
+
+    # the cases a tester's sheet showed, in the demos: a dual op-amp's supply pins drawn upright with
+    # their numbers turned (multichannel), an upright capacitor straight onto +12V and GND, a row
+    # of capacitors each with its reference between two bodies, DNP parts faded (cm5_minima)
+    print("[multichannel, cm5_minima: op-amp supply pins, capacitors, DNP]")
+    err, t = m.tool("pdf_nets", {"path": os.path.join(work, "multichannel.pdf"), "parts": ["IC2", "C12"]})
+    check(not err and re.search(r"^IC2 .*\b8=\+12V\b.*\b4=GND\b", t, re.M) is not None, "IC2: turned pin numbers 8 and 4 read, on +12V and GND")
+    check(not err and re.search(r"^C12 .*\b1=GND 2=\+12V\b", t, re.M) is not None, "C12: on GND and +12V (the +12V word is no value of it)")
+    err, t = m.tool("pdf_nets", {"path": os.path.join(work, "cm5_minima.pdf"), "parts": ["C709", "C710", "C711"]})
+    check(not err and all(re.search(rf"^{r} .*GND", t, re.M) for r in ("C709", "C710", "C711")), "C709, C710, C711: each reference on its own capacitor")
+    check(not err and re.search(r"\(\d+ DNP: faded\)", t) is not None, "DNP parts counted")
+    err, t = m.tool("pdf_nets", {"path": os.path.join(work, "cm5_minima.pdf"), "show": "issues"})
+    wends = re.search(r"(\d+) wire end\(s\) on nothing", t)
+    check(not err and wends is not None and int(wends.group(1)) <= 10, f"wire ends on labels, buses and no-connects not listed ({wends.group(1) if wends else '?'})")
+    check(not err and "pin(s) alone on a wire" in t, "pins alone on a wire counted")
 
     # pic_programmer: the other tools, and what an agent does with them (find, then look closer)
     print("[pic_programmer: find, render, parts]")
