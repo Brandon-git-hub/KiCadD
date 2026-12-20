@@ -183,7 +183,7 @@ def main():
         m.tool("undo", {}); m.tool("undo", {}); m.tool("undo", {})
 
         print("[names]")
-        err, t = m.tool("pcb_text", {"add": [{"text": "S", "at": [130, 70], "layer": "F.SilkS"}]})
+        err, t = m.tool("pcb_shapes", {"add": [{"text": "S", "at": [130, 70], "layer": "F.SilkS"}]})
         check(not err and "F.Silkscreen" in t, "pcb_text layer F.SilkS: " + t.splitlines()[0][:60])
         m.tool("undo", {})
         err, t = m.tool("pcb_set_fields", {"refs": ["C*"], "set": {"silk": "ref_only"}})
@@ -221,7 +221,7 @@ def main():
 
         print("[rename]")
         err, t = m.tool("project", {"open": os.path.join(fresh, "fresh.kicad_pcb"), "discard": True})
-        err, t = m.tool("pcb_text", {"add": [{"text": "X", "at": [130, 70]}]})
+        err, t = m.tool("pcb_shapes", {"add": [{"text": "X", "at": [130, 70]}]})
         err, t = m.tool("project", {"rename": "fresh2"})
         names = sorted(os.listdir(fresh))
         check(not err and "renamed fresh -> fresh2" in t, "rename: " + t.splitlines()[0][:120])

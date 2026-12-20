@@ -229,6 +229,31 @@ def main():
         check("[corners " in t and "(assumed)" not in t.split(c4 + " ")[1].split("\n")[0] or "±5% (assumed)" in t,
               "corners: spread of the -3 dB point; C4's tolerance assumed (5%, C0G) and said")
 
+        print("[attach: the agent's own SPICE on the region's nets (beta.23)]")
+        # an ideal 2 V supply straight on SIG: OUT at 2 V
+        err, t = sim({"around": [r2], "attach": "V1 {SIG} 0 dc 2", "probes": ["OUT"], "netlist": True})
+        v = num(t, r"\n  OUT: ([\d.]+) V")
+        check(not err and v and abs(v - 2.0) < 1e-3, f"attach V1 {{SIG}} 0 dc 2: OUT {v} V")
+        check("attach: 1 element(s) on SIG" in t and ".subckt kd_attach kd_pin0" in t and "Xkd_attach " in t,
+              "said, and in the netlist as a subckt")
+        # through a 1k source resistance: the RC's corner moves to 1/(2π·2k·100n)
+        err, t = sim({"around": [r2], "attach": ["Rs {SIG} n1 1k", "V1 n1 0 dc 0 ac 1"], "ac": {"from": 10, "to": "1Meg"},
+                      "probes": ["OUT"]})
+        f3 = re.search(r"\n  OUT: .*-3 dB at ([\d.]+ [kM]?)Hz", t)
+        want = 1 / (2 * math.pi * 2e3 * 100e-9)
+        check(not err and f3 and abs(si(f3.group(1)) - want) / want < 0.02,
+              f"a 1k source resistance in attach (nodes n1, V1, Rs its own): -3 dB {f3 and f3.group(1)}Hz, 1/(2π·2k·C) {want:.0f} Hz")
+        for args, want_err in (({"attach": "V1 {NOPE} 0 dc 1"}, "{NOPE}:"),
+                               ({"attach": "V1 {SIG} 0 dc 1\n.tran 1u 1m"}, ".TRAN is the run's"),
+                               ({"attach": "V1 n1 0 dc 1"}, "no {NET} in it"),
+                               ({"attach": ".include \"nowhere.lib\"\nX1 {SIG} 0 foo"}, "no file")):
+            err, t = sim(dict({"around": [r2], "probes": ["OUT"]}, **args))
+            check(err and want_err in t, f"attach {args['attach'][:30]!r}: refused, " + t.strip()[:90])
+        # .param and an expression in braces stay SPICE's
+        err, t = sim({"around": [r2], "attach": ".param vs=3\nV1 {SIG} 0 dc {vs*1}", "probes": ["OUT"]})
+        v = num(t, r"\n  OUT: ([\d.]+) V")
+        check(not err and v and abs(v - 3.0) < 1e-3, f"{{vs*1}} with .param vs=3 left to SPICE: OUT {v} V " + ("" if not err else t[:100]))
+
         print("[own model]")
         err, t = sim({"refs": [r3, r4], "sources": {"SIG2": 3}})
         print("      ", "\n       ".join(t.splitlines()[-4:]))

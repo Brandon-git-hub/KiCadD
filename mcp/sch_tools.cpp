@@ -1298,7 +1298,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "name deletes the sheet with everything on it, its file stays on disk), wires (a point "
             "[x, y] on a wire deletes that wire: its segments through bends, up to where it meets a "
             "pin, junction, label or another wire; labels and junctions left on nothing go with it), "
-            "dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling. "
+            "dangling=true (every wire with an end on nothing, every label on nothing: ERC's label_dangling, and every group of "
+            "wires, labels and power symbols that reaches no part's pin, sheet pin or hierarchical label: a GND symbol left by "
+            "sch_disconnect; a group with a global label is kept and listed). dry_run: what would go, each group said. sheet: for wires / dangling. "
             "In a sheet file used more than once a part or wire goes from every instance; a sheet's name "
             "deletes only that instance (the file stays in the others).", json::object(),
             [&aIpc]( const json& a )
@@ -1323,6 +1325,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 req.set_dangling( a.value( "dangling", false ) );
                 req.set_sheet( str( a, "sheet" ) );
+                req.set_dry_run( a.value( "dry_run", false ) );
 
                 if( req.refs().empty() && req.wires().empty() && !req.dangling() )
                     return fail( "give refs, wires or dangling=true" );
@@ -1335,9 +1338,14 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 // "delete 1 part(s), 2 wire(s)" -> "deleted 1 part(s), 2 wire(s)"
                 const std::string& label = r.history_label();
+
+                if( req.dry_run() )
+                    return connectResult( r, label.empty() ? "to delete (dry run)" : label.substr( 0, label.find( " (dry run" ) ) + " (dry run)" );
+
                 return connectResult( r, label.rfind( "delete ", 0 ) == 0 ? "deleted: " + label.substr( 7 ) : "deleted" );
             }, "", std::vector<params::PARAM>{
                               params::Boolean( "dangling" ),
+                              params::Boolean( "dry_run" ),
                               params::Strings( "refs" ),
                               params::String( "sheet" ),
                               params::Array( "wires", params::Array( "", params::Number( "" ) ) ) }} );
@@ -2124,6 +2132,234 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Number( "x" ).Unit( "mm" ),
                               params::Number( "y" ).Unit( "mm" ) }} );
 
+    aTools.push_back( { "sch_text",
+            "The schematic's notes: texts, text boxes and graphics (rect, circle, arc, poly, line; e.g. a box round a "
+            "block with its title). Never labels, wires or parts (sch_connect, sch_wire). No arguments: everything, "
+            "with ids and sheets; sheet, area [x0, y0, x1, y1] (wholly inside, on sheet: default the root), kinds [text, textbox, rect, circle, "
+            "arc, poly, line] narrow it. add: [{text, at: [x, y], size (mm, default 1.27), angle (0 / 90 / 180 / 270), "
+            "justify, bold, italic}] for a text, or {kind, points [[x, y], ...] (rect / textbox 2 corners, line 2, "
+            "arc 3: start, a point on it, end, circle its centre + radius, poly 2 or more), width (mm, 0 the "
+            "default), style (solid / dash / dot / dash_dot), fill, text (a text box)}; on sheet (default the root). "
+            "edit: [{id | match (a text's words), and new values, by: [dx, dy]}]; remove: [id | {match}]. "
+            "move_by [dx, dy] moves the selection (area / kinds / sheet), e.g. a block's box and title together; "
+            "remove_selected=true deletes it. One undoable edit (undo target=schematic); a sheet file used more "
+            "than once changes in every instance (said).", json::object(),
+            [&aIpc]( const json& a )
+            {
+                ks::SchText req;
+                std::string bad;
+
+                auto spec = [&]( const json& aIn, ks::SchTextSpec* aOut, const std::string& aWhat )
+                {
+                    if( aIn.is_string() )
+                    {
+                        aOut->set_id( aIn.get<std::string>() );
+                        return;
+                    }
+
+                    if( !aIn.is_object() )
+                    {
+                        bad = aWhat + ": an object";
+                        return;
+                    }
+
+                    aOut->set_id( aIn.value( "id", std::string() ) );
+                    aOut->set_match( aIn.value( "match", std::string() ) );
+                    aOut->set_kind( aIn.value( "kind", std::string() ) );
+
+                    auto num = [&]( const char* aKey, auto aSet )
+                    {
+                        if( aIn.contains( aKey ) && aIn[aKey].is_number() )
+                            aSet( aIn[aKey].get<double>() );
+                    };
+
+                    auto flag = [&]( const char* aKey, auto aSet )
+                    {
+                        if( aIn.contains( aKey ) && aIn[aKey].is_boolean() )
+                            aSet( aIn[aKey].get<bool>() );
+                    };
+
+                    if( aIn.contains( "text" ) )    aOut->set_text( aIn.value( "text", std::string() ) );
+                    if( aIn.contains( "justify" ) ) aOut->set_justify( aIn.value( "justify", std::string() ) );
+                    if( aIn.contains( "style" ) )   aOut->set_style( aIn.value( "style", std::string() ) );
+
+                    num( "radius", [&]( double v ) { aOut->set_radius( v ); } );
+                    num( "size", [&]( double v ) { aOut->set_size( v ); } );
+                    num( "angle", [&]( double v ) { aOut->set_angle( v ); } );
+                    num( "width", [&]( double v ) { aOut->set_width( v ); } );
+                    flag( "fill", [&]( bool v ) { aOut->set_fill( v ); } );
+                    flag( "bold", [&]( bool v ) { aOut->set_bold( v ); } );
+                    flag( "italic", [&]( bool v ) { aOut->set_italic( v ); } );
+
+                    auto pts = [&]( const json& aList )
+                    {
+                        for( const json& p : aList )
+                        {
+                            if( !p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number() )
+                            {
+                                bad = aWhat + ": points [[x, y], ...] mm";
+                                return;
+                            }
+
+                            aOut->add_points( p[0].get<double>() );
+                            aOut->add_points( p[1].get<double>() );
+                        }
+                    };
+
+                    if( aIn.contains( "at" ) )
+                        pts( json::array( { aIn["at"] } ) );
+
+                    if( aIn.contains( "points" ) )
+                        pts( aIn["points"].is_array() ? aIn["points"] : json::array( { nullptr } ) );
+
+                    if( aIn.contains( "by" ) )
+                    {
+                        const json& v = aIn["by"];
+
+                        if( !v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number() )
+                            bad = aWhat + ": by is [dx, dy] mm";
+                        else
+                            aOut->add_by( v[0].get<double>() ), aOut->add_by( v[1].get<double>() );
+                    }
+                };
+
+                auto items = [&]( const char* aKey )
+                {
+                    json v = a.contains( aKey ) ? a[aKey] : json::array();
+                    return v.is_array() ? v : json::array( { v } );
+                };
+
+                int n = 0;
+
+                for( const json& s : items( "add" ) )
+                    spec( s, req.add_add(), "add " + std::to_string( ++n ) );
+
+                n = 0;
+
+                for( const json& s : items( "edit" ) )
+                    spec( s, req.add_edit(), "edit " + std::to_string( ++n ) );
+
+                for( const json& s : items( "remove" ) )
+                    spec( s, req.add_remove(), "remove" );
+
+                for( const json& k : items( "kinds" ) )
+                {
+                    if( k.is_string() )
+                        req.add_kinds( k.get<std::string>() );
+                }
+
+                req.set_sheet( str( a, "sheet" ) );
+
+                if( a.contains( "area" ) )
+                {
+                    const json& v = a["area"];
+
+                    if( !v.is_array() || v.size() != 4 || !std::all_of( v.begin(), v.end(), []( const json& x ) { return x.is_number(); } ) )
+                        bad = "area is [x0, y0, x1, y1] mm";
+                    else
+                        for( const json& x : v )
+                            req.add_area( x.get<double>() );
+                }
+
+                if( a.contains( "move_by" ) )
+                {
+                    const json& v = a["move_by"];
+
+                    if( !v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number() )
+                        bad = "move_by is [dx, dy] mm";
+                    else
+                        req.add_move_by( v[0].get<double>() ), req.add_move_by( v[1].get<double>() );
+                }
+
+                req.set_remove_selected( a.value( "remove_selected", false ) );
+
+                if( !bad.empty() )
+                    return fail( bad );
+
+                ks::SchTextResponse r;
+                std::string         err;
+
+                if( !aIpc.Call( req, r, err ) )
+                    return fail( err );
+
+                auto mm = []( double aV )
+                {
+                    char buf[32];
+                    std::snprintf( buf, sizeof( buf ), "%.3f", aV );
+                    std::string v = buf;
+                    v.erase( v.find_last_not_of( '0' ) + 1 );
+
+                    if( v.back() == '.' )
+                        v.pop_back();
+
+                    return v == "-0" ? std::string( "0" ) : v;
+                };
+
+                const bool listing = req.add().empty() && req.edit().empty() && req.remove().empty() && req.move_by().empty()
+                                     && !req.remove_selected();
+                const int  cap = a.value( "detail", false ) ? INT_MAX : 60;
+                std::string t;
+
+                if( listing )
+                    t = r.items().empty() ? std::string( "no texts or graphics there" )
+                                          : std::to_string( r.items_size() ) + " item(s) (id kind sheet points mm ...):";
+                else
+                    t = r.history_label().empty() ? "nothing changed" : r.history_label() + " (undo target=schematic takes it back)";
+
+                int shown = 0;
+
+                for( const ks::SchTextItem& i : r.items() )
+                {
+                    if( shown++ >= cap )
+                        break;
+
+                    std::string pts;
+
+                    for( int k = 0; k + 1 < i.points_size(); k += 2 )
+                        pts += ( pts.empty() ? "" : " " ) + mm( i.points( k ) ) + "," + mm( i.points( k + 1 ) );
+
+                    t += "\n  " + i.id() + " " + i.kind() + " " + i.sheet() + " " + pts
+                         + ( i.radius() > 0 ? " r" + mm( i.radius() ) : "" )
+                         + ( i.kind() != "text" && i.width() > 0 ? " w" + mm( i.width() ) : "" ) + ( i.fill() ? " filled" : "" )
+                         + ( i.text().empty() ? "" : " \"" + i.text().substr( 0, 60 ) + "\" " + mm( i.size() ) + "mm" )
+                         + ( !i.text().empty() && i.angle() != 0 ? " " + mm( i.angle() ) + "deg" : "" )
+                         + ( !i.text().empty() && i.justify() != "left" && i.kind() == "text" ? " " + i.justify() : "" );
+                }
+
+                if( shown > cap )
+                    t += "\n  ... " + std::to_string( r.items_size() - cap ) + " more (sheet / area / kinds narrow it; detail=true lists all)";
+
+                if( r.moved() )
+                    t += "\nmoved " + std::to_string( r.moved() ) + " item(s)";
+
+                for( const std::string& rm : r.removed() )
+                    t += "\n  removed " + rm;
+
+                if( !r.missing().empty() )
+                {
+                    t += "\nnot found:";
+
+                    for( const std::string& m : r.missing() )
+                        t += " " + m + ";";
+
+                    t.pop_back();
+                }
+
+                for( const std::string& note : r.notes() )
+                    t += "\nnote: " + note;
+
+                return TOOL_RESULT{ t + "\n", !listing && r.history_label().empty() && !r.missing().empty() };
+            }, "", std::vector<params::PARAM>{
+                              params::Array( "add", params::Any( "", {} ) ),
+                              params::Array( "area", params::Number( "" ), "[x0, y0, x1, y1] mm" ),
+                              params::Boolean( "detail" ),
+                              params::Array( "edit", params::Any( "", {} ) ),
+                              params::Strings( "kinds" ),
+                              params::Array( "move_by", params::Number( "" ), "[dx, dy] mm" ),
+                              params::Array( "remove", params::Any( "", {} ) ),
+                              params::Boolean( "remove_selected" ),
+                              params::String( "sheet" ) }} );
+
     aTools.push_back( { "sch_wire",
             "Draw a wire through points [[x, y], ...] (mm, snapped to the 1.27 mm grid), one segment "
             "per pair; give corner points for right angles. A point on a pin, label or wire connects "
@@ -2838,8 +3074,15 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     ks::SchFieldEdit* e = req.add_parts();
                     e->set_ref( aRef );
 
-                    for( const auto& [key, v] : aSet.items() )
+                    for( const auto& [rawKey, v] : aSet.items() )
                     {
+                        // the attributes in any case when true / false ("DNP": true is dnp; beta.23)
+                        std::string key = rawKey, lower = rawKey;
+                        std::transform( lower.begin(), lower.end(), lower.begin(), ::tolower );
+
+                        if( v.is_boolean() && ( lower == "dnp" || lower.rfind( "exclude_from_", 0 ) == 0 ) )
+                            key = lower;
+
                         if( key == "dnp" || key.rfind( "exclude_from_", 0 ) == 0 )
                         {
                             if( !v.is_boolean() )
@@ -2871,7 +3114,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                         }
                         else
                         {
-                            bad = key + ": a field's text is a string (null removes it)";
+                            bad = key + ": a field's text is a string (null removes it); attributes are dnp, exclude_from_bom, "
+                                        "exclude_from_board, exclude_from_sim, exclude_from_pos: true / false";
                         }
                     }
                 };

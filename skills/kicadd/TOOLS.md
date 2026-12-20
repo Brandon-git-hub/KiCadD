@@ -66,7 +66,7 @@ Arguments:
 
 Get an LCSC part's footprint, symbol and 3D model into the project libraries, with stock and price.
 
-Get the footprint and schematic symbol of an LCSC part (e.g. C8734) from the JLCEDA/EasyEDA Official Library: converted to KiCad, saved to the project library LCSC (lcsc.pretty + lcsc.kicad_sym, added to fp-lib-table and sym-lib-table; the symbol's Footprint field points at the footprint), cached for offline use. Returns both lib_ids, size, pad numbers/positions and any pin/pad mismatch. Its 3D model (EasyEDA's, converted to VRML in lcsc.3dshapes/, placed as EasyEDA places it) comes along for the 3D viewer unless model=false. add_footprint with lcsc does this by itself. Pin types: unspecified ones from their names, supplies the data typed bidirectional too (said); pin_types {pin number or name: type} sets others (input, output, bidirectional, tri_state, passive, power_in, power_out, open_collector, no_connect ...) in the library symbol. Copper pads with no number (a USB-C shell) take the symbol's one pin with no pad (EH), or unnumbered_pads=<pin>; said.
+Get the footprint and schematic symbol of an LCSC part (e.g. C8734) from the JLCEDA/EasyEDA Official Library: converted to KiCad, saved to the project library LCSC (lcsc.pretty + lcsc.kicad_sym, added to fp-lib-table and sym-lib-table; the symbol's Footprint field points at the footprint), cached for offline use. Returns both lib_ids, size, pad numbers/positions and any pin/pad mismatch. Its 3D model (EasyEDA's, converted to VRML in lcsc.3dshapes/, placed as EasyEDA places it) comes along for the 3D viewer unless model=false. add_footprint with lcsc does this by itself. Pin types: unspecified ones from their names, supplies the data typed bidirectional too (said); pin_types {pin number or name: type} sets others (input, output, bidirectional, tri_state, passive, power_in, power_out, open_collector, no_connect ...) in the library symbol. Copper pads with no number (a USB-C shell) take the symbol's one pin with no pad (EH), or unnumbered_pads=<pin>; said. Silkscreen lines EasyEDA draws over the pads are cut back to 0.05 mm from the mask opening, the count said (trim_silk: false keeps them); only what goes into lcsc.pretty, never a placed footprint.
 
 Arguments:
 
@@ -74,6 +74,7 @@ Arguments:
 - `model` (boolean): the 3D model too (default true)
 - `pin_types` (map): set pin types: {"VREG_VOUT": "power_out", "12": "input"}
 - `refresh` (boolean): Fetch again; replaces an edited footprint / 3D model
+- `trim_silk` (boolean): default true
 - `unnumbered_pads` (string): number shell pads with no number as this pin
 
 ## add_footprint
@@ -98,6 +99,7 @@ Arguments:
 - `nets` (map): Pad number -> net name, e.g. {"1": "+3V3", "2": "GND"}
 - `ref` (string): Reference, e.g. C301 or C? (default: prefix of like)
 - `rotate` (number, °): Orientation, degrees CCW
+- `trim_silk` (boolean): lcsc: default true
 - `value` (string): Value, e.g. 100nF
 - `x` (number, mm, required): Position X, mm
 - `y` (number, mm, required): Position Y, mm
@@ -257,7 +259,7 @@ Arguments:
 
 List, create, change, reshape or remove copper pours.
 
-Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline. Each is one undoable edit, refilled afterwards unless refill=false.
+Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline "board": the zones chosen (ids, nets, layers, all) take the board outline as it is now, their settings kept (board_outline / pcb_shapes do it for the zones that were the old outline). Each is one undoable edit, refilled afterwards unless refill=false.
 
 Parameter notes:
 
@@ -283,7 +285,7 @@ Arguments:
 - `layers` (strings): Layer names, e.g. ["F.Cu", "In1.Cu"]
 - `min_width` (number, mm, > 0)
 - `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
-- `outline` (array): the chosen zone's new outline, [[x, y], ...] in mm
+- `outline` (array): [[x, y], ...] mm, or "board"
 - `priority` (integer, >= 0)
 - `rect` (array): the chosen zone's new outline, [x0, y0, x1, y1] in mm
 - `refill` (boolean)
@@ -293,9 +295,9 @@ Arguments:
 
 ## board_outline
 
-Draw the board outline (rect / circle), cut-outs and mounting holes, as one undoable edit.
+Draw the board outline (rect / circle / polygon), cut-outs and mounting holes, as one undoable edit.
 
-Draw the board outline on Edge.Cuts (the old board-level Edge.Cuts shapes are replaced unless keep_old): rect [x0, y0, x1, y1] with corner_radius, or circle [cx, cy, diameter] (mm, Y down). cutouts: [{rect, corner_radius} | {circle}] inside it. Mounting holes: hole_inset (4 holes of hole_diameter, default 3.2 = M3, each centre hole_inset mm in from the outline's corner along x and along y: its box's corner, a rounded corner's too; the hole's edge is half its diameter nearer the edge) and / or holes [[x, y, d], {x, y, diameter, plated, net}]: NPTH, or plated with a ring (e.g. to GND); they become footprints H1, H2 ... out of the BOM and the CPL; one where a part already has a hole is left out. Reports the size, area, the parts now outside or on a cut-out, and warns of holes on parts or tracks and of tracks a cut-out or the outline cuts. One undoable edit. Then zones create for a pour.
+Draw the board outline on Edge.Cuts (the old board-level Edge.Cuts shapes are replaced unless keep_old): rect [x0, y0, x1, y1] with corner_radius, circle [cx, cy, diameter], or polygon [[x, y], [x, y, r], ...] (any shape, corners in order; r rounds that corner, e.g. a USB-C tab: [[0, 0, 2], [40, 0, 2], [40, 30, 2], [26, 30], [26, 36, 1], [14, 36, 1], [14, 30], [0, 30, 2]]) (mm, Y down). cutouts: [{rect, corner_radius} | {circle} | {polygon}] inside it. Zones that were the old outline get the new one (zones_follow=false: not; zones of their own shape are listed and left), refilled. To change part of an outline: pcb_shapes. Mounting holes: hole_inset (4 holes of hole_diameter, default 3.2 = M3, each centre hole_inset mm in from the outline's corner along x and along y: its box's corner, a rounded corner's too; the hole's edge is half its diameter nearer the edge) and / or holes [[x, y, d], {x, y, diameter, plated, net}]: NPTH, or plated with a ring (e.g. to GND); they become footprints H1, H2 ... out of the BOM and the CPL; one where a part already has a hole is left out. Reports the size, area, the parts now outside or on a cut-out, and warns of holes on parts or tracks and of tracks a cut-out or the outline cuts. One undoable edit. Then zones create for a pour.
 
 Arguments:
 
@@ -306,7 +308,9 @@ Arguments:
 - `hole_inset` (number, mm, >= 0)
 - `holes` (array)
 - `keep_old` (boolean)
+- `polygon` (array): [[x, y, r?], ...] mm
 - `rect` (array)
+- `zones_follow` (boolean)
 
 ## board_transform
 
@@ -321,18 +325,25 @@ Arguments:
 - `dx` (number, mm): mm
 - `dy` (number, mm): mm, Y down
 
-## pcb_text
+## pcb_shapes
 
-List, add, change, move or remove board texts (not part fields), as one undoable edit.
+Board graphics and texts (Edge.Cuts, silk, fab): list, add, change, move by area, remove; one undo.
 
-Board texts (not a part's fields: pcb_set_fields). No arguments: the list, with ids (layer: one layer only). add: [{text, at: [x, y], layer (default F.SilkS), size (mm, height), thickness, angle (deg), justify (left / center / right), locked}]; edit: [{id | match, and any of text, at, by: [dx, dy], layer, size, thickness, angle, justify, locked}]; remove: [id | {match}]. match is the text as written; ${VARS} (e.g. ${REVISION}) stay as written and the list shows what they give. A back layer reads mirrored, as in the editor. One undoable edit for the whole call.
+Board-level graphics and texts on any non-copper layer (Edge.Cuts, silkscreen, fab, user ...; not a part's own: pcb_set_fields). No arguments: everything there (shapes, text boxes, texts) with ids; area [x0, y0, x1, y1] (items wholly inside), layers / layer, kinds [line, arc, circle, rect, poly, text, textbox] narrow it. add: shapes {kind, layer (default F.SilkS), points [[x, y], ...] (line 2, rect 2 corners, arc 3: start, a point on it, end; circle its centre + radius; poly >= 3), width (mm; default the layer's), fill, corner_radius (rect)} and texts {text, at: [x, y], layer, size (mm, height), thickness, angle (deg), justify (left / center / right), locked}. edit: [{id, and new points / radius / width / fill / layer / by: [dx, dy] / locked}] for a shape, [{id | match, and any of text, at, by, layer, size, thickness, angle, justify, locked}] for a text. remove: [id | {match}]. move_by [dx, dy]: everything the selection (area / layers / kinds) holds, e.g. a silkscreen table with its box and arrows: {"area": [100, 80, 130, 95], "layers": ["F.SilkS"], "move_by": [5, 0]}; remove_selected=true deletes it instead. Edge.Cuts edits (a tab on the outline: remove its line, add the new lines and arcs) report the outline after (closed or not, size, parts and tracks off it), and the zones that were the old outline get the new one (zones_follow=false: not), others are listed and left; refilled after. match is the text as written; ${VARS} stay as written and the list shows what they give. A back layer reads mirrored, as in the editor. One undoable edit for the whole call. A whole new outline: board_outline (rect / circle / polygon).
 
 Arguments:
 
 - `add` (array)
+- `area` (array): [x0, y0, x1, y1] mm: items wholly inside
+- `detail` (boolean)
 - `edit` (array)
+- `kinds` (strings)
 - `layer` (string)
+- `layers` (strings)
+- `move_by` (array): [dx, dy] mm
 - `remove` (array)
+- `remove_selected` (boolean)
+- `zones_follow` (boolean)
 
 ## board_setup
 
@@ -676,11 +687,12 @@ Arguments:
 
 Delete parts, sheets or wires from the schematic.
 
-Delete from the schematic: refs (parts, with their wire stubs and labels; a sheet's name deletes the sheet with everything on it, its file stays on disk), wires (a point [x, y] on a wire deletes that wire: its segments through bends, up to where it meets a pin, junction, label or another wire; labels and junctions left on nothing go with it), dangling=true (every wire with an end on nothing, and every label on nothing: ERC's label_dangling). sheet: for wires / dangling. In a sheet file used more than once a part or wire goes from every instance; a sheet's name deletes only that instance (the file stays in the others).
+Delete from the schematic: refs (parts, with their wire stubs and labels; a sheet's name deletes the sheet with everything on it, its file stays on disk), wires (a point [x, y] on a wire deletes that wire: its segments through bends, up to where it meets a pin, junction, label or another wire; labels and junctions left on nothing go with it), dangling=true (every wire with an end on nothing, every label on nothing: ERC's label_dangling, and every group of wires, labels and power symbols that reaches no part's pin, sheet pin or hierarchical label: a GND symbol left by sch_disconnect; a group with a global label is kept and listed). dry_run: what would go, each group said. sheet: for wires / dangling. In a sheet file used more than once a part or wire goes from every instance; a sheet's name deletes only that instance (the file stays in the others).
 
 Arguments:
 
 - `dangling` (boolean)
+- `dry_run` (boolean)
 - `refs` (strings)
 - `sheet` (string)
 - `wires` (array)
@@ -756,6 +768,24 @@ Arguments:
 - `unit` (integer, >= 1)
 - `x` (number, mm)
 - `y` (number, mm)
+
+## sch_text
+
+Schematic notes: texts, text boxes, boxes / lines / circles; list, add, change, move by area, remove; one undo.
+
+The schematic's notes: texts, text boxes and graphics (rect, circle, arc, poly, line; e.g. a box round a block with its title). Never labels, wires or parts (sch_connect, sch_wire). No arguments: everything, with ids and sheets; sheet, area [x0, y0, x1, y1] (wholly inside, on sheet: default the root), kinds [text, textbox, rect, circle, arc, poly, line] narrow it. add: [{text, at: [x, y], size (mm, default 1.27), angle (0 / 90 / 180 / 270), justify, bold, italic}] for a text, or {kind, points [[x, y], ...] (rect / textbox 2 corners, line 2, arc 3: start, a point on it, end, circle its centre + radius, poly 2 or more), width (mm, 0 the default), style (solid / dash / dot / dash_dot), fill, text (a text box)}; on sheet (default the root). edit: [{id | match (a text's words), and new values, by: [dx, dy]}]; remove: [id | {match}]. move_by [dx, dy] moves the selection (area / kinds / sheet), e.g. a block's box and title together; remove_selected=true deletes it. One undoable edit (undo target=schematic); a sheet file used more than once changes in every instance (said).
+
+Arguments:
+
+- `add` (array)
+- `area` (array): [x0, y0, x1, y1] mm
+- `detail` (boolean)
+- `edit` (array)
+- `kinds` (strings)
+- `move_by` (array): [dx, dy] mm
+- `remove` (array)
+- `remove_selected` (boolean)
+- `sheet` (string)
 
 ## sch_wire
 
@@ -912,7 +942,7 @@ Arguments:
 
 Simulate a region of the schematic in ngspice (op, tran, ac, dc) with models from the parts' data; measurements, optional plot.
 
-Simulate a region of the schematic with ngspice (headless): the parts named, a sheet, or around parts / nets through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with around ["U1"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), LDOs and op-amps (behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a model are left out and their nets cut there (said). sources {net: volts or a SPICE source: "dc 5 ac 1", "pulse(0 5 0 1u 1u 5m 10m)", "sin(5 0.05 100k)"} to ground, or null / "none": no source there; supplies not given and not made in the region (an LDO's output, a subckt's power output pin) get the voltage their name says (+3V3) and that is said. loads {net: amps, a SPICE current source ("pulse(0.1 1 1m 1u 1u 1m 2m)") or "10 ohm"}. analysis: op (default), tran {stop, step?, window?: the last part measured, default the last 20%}, ac {from, to, points per decade} (needs a source with ac 1) or dc {source: a net of sources (volts) or loads (amps), from, to, step}: that source swept (I-V curves: the source's current against its voltage). probes: nets to measure (default the loads', the regulators' outputs, else the region's nets). Measured: op the voltages; tran the average, ripple p-p and min / max over the window, a step's overshoot, 10-90% rise and settling (settle_pct, default 2), a sketch line; ac the gain at the lowest frequency, its peak and the -3 dB frequency; the sources' currents and power, inductors' peak and rms current (with Isat / Irated), regulators' output current. No verdicts: compare them with your own targets. corners true: two more runs, all low and all high: every R / C / L at the same end of its tolerance together (from the data, else assumed and said). Not a worst case or Monte Carlo: in a ratio (a divider, matched RCs) the ends cancel; set one part's value with models to try a mix. MLCC DC bias comes from an op run first (for tran its average over the window): right for linear circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp, iin_clamp (an op-amp input's current limit past a rail, A) ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [["1", "2"], ...] (a jumper or header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative to the project, or the ".subckt ... .ends" text itself) + pins (the subckt's pin order as pin numbers or names)}} override what the data gives. netlist true adds the netlist made. rshunt: every node's leak to ground (ngspice .option rshunt, default 1T Ω, said in the answer; "off" for none, which fails on a floating node), e.g. higher for pA-level circuits. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; dc: the probes and the sources' currents against the swept value; corners as faint lines of the same colour). Model checks: after an op / tran / dc run, physics the result should obey is checked (a regulator's output over its input, stuck at Vin - dropout over its setpoint, current backwards through a pass element / an off MOSFET / a diode outside breakdown, an op-amp output past its rails or driving with its supply at 0 V, an LDO delivering with its input at 0 V, a source absorbing, a source feeding only regulators / op-amps / capacitors that delivers over 3 x the loads and their rated outputs): a breach adds a "model check:" line with the numbers and the fixed limit. It flags a result that may be the model's, not the design. Rail pumping is the circuit's: a regulator's output over its setpoint with its pass element off and its input there, with what drives current into the rail (an LDO does not sink). Ratings: after op / tran / dc, each part's stress against its rating (resistor power, capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout; an op-amp input past a rail: its pin, net, the rail and the current into it, against iin_clamp when given, else no verdict): from the data, models {ref: {power, voltage, if, vr, pd, vds, id, vin_max, iin_clamp}} override; power and current steady (tran: the window's average), voltage the peak. derating {glob: %} lists the parts over their limit; without it the highest 5 and any over 100%. A part with no rating in the data is said, not passed. Not modelled (each answer says it in short, per model): resistor: tempco (the value is the same at any temperature); parasitic L / C (flat to any frequency). capacitor: temperature (C, ESR and the DC bias loss at 25 °C); ageing (class 2 MLCCs lose C over time (a few % per decade of hours)); bias in tran / ac (C_eff is set once from the op (or the window's average) and stays fixed while the voltage moves) [dc_bias]; ESR vs frequency (one ESR at every frequency) [esr]; leakage, reverse bias (a polarised capacitor is a capacitor either way round (reverse bias is said)). inductor: saturation (the inductance holds at any current (Isat is said with the peak)); core loss (only the DCR dissipates) [dcr]; temperature (DCR at 25 °C). ferrite bead: impedance curve (a resistor at its DCR: no filtering at any frequency) [kind l + l, dcr]; DC saturation. diode: junction capacitance (switches instantly apart from trr); reverse recovery shape (trr (when given) as a transit time only) [trr]; reverse leakage (no Ir: reverse current is the model's IS only); temperature (Vf at 25 °C). Zener: knee shape (breakdown is exponential at Izt, then Zzt per amp) [izt, zzt]; junction capacitance; temperature (Vz at 25 °C (its tempco not applied)). MOSFET: level 1 (square law; no subthreshold conduction, Rds(on) set at one Vgs) [rds_on, vgs_th]; temperature (Rds(on) at 25 °C (it rises about 1.5-2 x hot)); avalanche (no breakdown at Vds(max)); capacitance vs voltage (Ciss / Coss / Crss fixed). LDO: thermal shutdown (an overload stays at the current limit indefinitely); output discharge (off, the output decays through the load only); reverse current (output above input: leakage only (a part without reverse protection conducts through its body diode)); dropout vs load (one dropout at every current) [dropout]; noise. op-amp: input common-mode range (the inputs work from rail to rail); output current limit (25 Ω output resistance only); phase reversal; second pole (one pole: no phase margin, no ringing from it) [gbw]; CMRR / PSRR, noise. LDO soft start and current limit: said with the part when not known (soft_start, ilim).
+Simulate a region of the schematic with ngspice (headless): the parts named, a sheet, or around parts / nets through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with around ["U1"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), LDOs and op-amps (behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a model are left out and their nets cut there (said). sources {net: volts or a SPICE source: "dc 5 ac 1", "pulse(0 5 0 1u 1u 5m 10m)", "sin(5 0.05 100k)"} to ground, or null / "none": no source there; supplies not given and not made in the region (an LDO's output, a subckt's power output pin) get the voltage their name says (+3V3) and that is said. loads {net: amps, a SPICE current source ("pulse(0.1 1 1m 1u 1u 1m 2m)") or "10 ohm"}. analysis: op (default), tran {stop, step?, window?: the last part measured, default the last 20%}, ac {from, to, points per decade} (needs a source with ac 1) or dc {source: a net of sources (volts) or loads (amps), from, to, step}: that source swept (I-V curves: the source's current against its voltage). probes: nets to measure (default the loads', the regulators' outputs, else the region's nets). Measured: op the voltages; tran the average, ripple p-p and min / max over the window, a step's overshoot, 10-90% rise and settling (settle_pct, default 2), a sketch line; ac the gain at the lowest frequency, its peak and the -3 dB frequency; the sources' currents and power, inductors' peak and rms current (with Isat / Irated), regulators' output current. No verdicts: compare them with your own targets. corners true: two more runs, all low and all high: every R / C / L at the same end of its tolerance together (from the data, else assumed and said). Not a worst case or Monte Carlo: in a ratio (a divider, matched RCs) the ends cancel; set one part's value with models to try a mix. MLCC DC bias comes from an op run first (for tran its average over the window): right for linear circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp, iin_clamp (an op-amp input's current limit past a rail, A) ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [["1", "2"], ...] (a jumper or header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative to the project, or the ".subckt ... .ends" text itself) + pins (the subckt's pin order as pin numbers or names)}} override what the data gives. attach: your own SPICE lines for what is outside the region (an ideal supply with its source resistance, a cable, a test load), {NET} for the region's nets and 0 for ground: "Rs {VIN} n1 0.2\nV1 n1 0 dc 12" (a 12 V supply through 0.2 Ω); other node and element names stay its own (it goes in as a subckt), a relative .include is from the project, analysis cards are refused; a supply it is on gets no source from its name. netlist true adds the netlist made. rshunt: every node's leak to ground (ngspice .option rshunt, default 1T Ω, said in the answer; "off" for none, which fails on a floating node), e.g. higher for pA-level circuits. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; dc: the probes and the sources' currents against the swept value; corners as faint lines of the same colour). Model checks: after an op / tran / dc run, physics the result should obey is checked (a regulator's output over its input, stuck at Vin - dropout over its setpoint, current backwards through a pass element / an off MOSFET / a diode outside breakdown, an op-amp output past its rails or driving with its supply at 0 V, an LDO delivering with its input at 0 V, a source absorbing, a source feeding only regulators / op-amps / capacitors that delivers over 3 x the loads and their rated outputs): a breach adds a "model check:" line with the numbers and the fixed limit. It flags a result that may be the model's, not the design. Rail pumping is the circuit's: a regulator's output over its setpoint with its pass element off and its input there, with what drives current into the rail (an LDO does not sink). Ratings: after op / tran / dc, each part's stress against its rating (resistor power, capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout; an op-amp input past a rail: its pin, net, the rail and the current into it, against iin_clamp when given, else no verdict): from the data, models {ref: {power, voltage, if, vr, pd, vds, id, vin_max, iin_clamp}} override; power and current steady (tran: the window's average), voltage the peak. derating {glob: %} lists the parts over their limit; without it the highest 5 and any over 100%. A part with no rating in the data is said, not passed. Not modelled (each answer says it in short, per model): resistor: tempco (the value is the same at any temperature); parasitic L / C (flat to any frequency). capacitor: temperature (C, ESR and the DC bias loss at 25 °C); ageing (class 2 MLCCs lose C over time (a few % per decade of hours)); bias in tran / ac (C_eff is set once from the op (or the window's average) and stays fixed while the voltage moves) [dc_bias]; ESR vs frequency (one ESR at every frequency) [esr]; leakage, reverse bias (a polarised capacitor is a capacitor either way round (reverse bias is said)). inductor: saturation (the inductance holds at any current (Isat is said with the peak)); core loss (only the DCR dissipates) [dcr]; temperature (DCR at 25 °C). ferrite bead: impedance curve (a resistor at its DCR: no filtering at any frequency) [kind l + l, dcr]; DC saturation. diode: junction capacitance (switches instantly apart from trr); reverse recovery shape (trr (when given) as a transit time only) [trr]; reverse leakage (no Ir: reverse current is the model's IS only); temperature (Vf at 25 °C). Zener: knee shape (breakdown is exponential at Izt, then Zzt per amp) [izt, zzt]; junction capacitance; temperature (Vz at 25 °C (its tempco not applied)). MOSFET: level 1 (square law; no subthreshold conduction, Rds(on) set at one Vgs) [rds_on, vgs_th]; temperature (Rds(on) at 25 °C (it rises about 1.5-2 x hot)); avalanche (no breakdown at Vds(max)); capacitance vs voltage (Ciss / Coss / Crss fixed). LDO: thermal shutdown (an overload stays at the current limit indefinitely); output discharge (off, the output decays through the load only); reverse current (output above input: leakage only (a part without reverse protection conducts through its body diode)); dropout vs load (one dropout at every current) [dropout]; noise. op-amp: input common-mode range (the inputs work from rail to rail); output current limit (25 Ω output resistance only); phase reversal; second pole (one pole: no phase margin, no ringing from it) [gbw]; CMRR / PSRR, noise. LDO soft start and current limit: said with the part when not known (soft_start, ilim).
 
 Arguments:
 
@@ -936,6 +966,7 @@ Arguments:
   - `dc.from` (SI value, required)
   - `dc.to` (SI value, required)
   - `dc.step` (SI value, > 0)
+- `attach` (string): SPICE; {NET}: a net
 - `plot` (boolean)
 - `probes` (strings)
 - `settle_pct` (number, 0.01 - 50, default 2)
@@ -1083,12 +1114,12 @@ Arguments:
 
 A PDF page or region (mm, or around a text) as a picture: look before trusting pdf_nets.
 
-A PDF page, or part of one, as a picture: region [x0, y0, x1, y1] (mm from the page's top-left, as pdf_find / pdf_nets give them) or around a text ("U3", the first one on the page) or a point [x, y] with size [w, h] mm (default 60 x 40). dpi default 110 for the whole page, 300 for a region (at most 2400 px a side). Look before trusting a guess: a label between two wires, an off-page name, a ground symbol without a name.
+A PDF page, or part of one, as a picture: region [x0, y0, x1, y1] (mm from the page's top-left, as pdf_find / pdf_nets give them) or around a text ("U3": the first one; no page given: on the first page it is on) or a point [x, y] with size [w, h] mm (default 60 x 40). dpi default 110 for the whole page, 300 for a region (at most 2400 px a side). Look before trusting a guess: a label between two wires, an off-page name, a ground symbol without a name.
 
 Arguments:
 
 - `path` (string): default: the last opened
-- `page` (integer, >= 1, default 1): 1-based
+- `page` (integer, >= 1): default 1 / around's
 - `region` (array): [x0, y0, x1, y1] mm
 - `around` (string): a text, or [x, y] mm
 - `size` (number): [w, h] mm (default [60, 40])
@@ -1098,7 +1129,7 @@ Arguments:
 
 Find text in a PDF (substring, glob, /regex/): page, position mm, colour.
 
-Find text on a PDF's pages: references, net names, values, part numbers. A substring blind to case unless exact; * ? as globs; /re/ a regular expression. Each hit: the word, its page and centre (mm from the top-left), colour and height. Then pdf_render around it to see it.
+Find text on a PDF's pages: references, net names, values, part numbers. A substring blind to case unless exact; * ? as globs; /re/ a regular expression (ECMAScript, case ignored too: /^fig/ finds Fig; a leading (?i) is allowed and does nothing). Each hit: the word, its page and centre (mm from the top-left), colour and height. Then pdf_render around it to see it.
 
 Arguments:
 

@@ -104,6 +104,8 @@ message SchSummary
   repeated SchSheet sheet_list = 6;   // the hierarchical sheets (root aside)
   bool   modified         = 7;   // some sheet differs from its file on disk
   bool   agent_paused     = 8;   // the user paused the agent's edits (desktop Co-pilot panel)
+  int32  undo_size        = 9;   // the agent's schematic undo steps (beta.23: what a reload drops)
+  int32  redo_size        = 10;
 }
 
 // Place a symbol: from a library (lib_id "Device:R") or an LCSC part (lcsc "C25804": fetched,
@@ -211,6 +213,7 @@ message SchDeleteParts
   repeated SchPoint wires = 2;
   bool dangling = 3;
   string sheet = 4;
+  bool dry_run = 5;   // beta.23: what would go, nothing changed
 }
 
 // The netlist of the schematic open in the server (headless), unsaved edits included, as KiCad's
@@ -632,4 +635,65 @@ message SchSvgResponse
   repeated SchSvgNet      nets     = 6;
   repeated SchSvgSheetRef sheets   = 7;   // every sheet, in page order
   repeated SchSvgSheetRef children = 8;   // the sheet symbols on this page (with box)
+}
+
+// beta.23 sch_text: the schematic's notes: texts, text boxes and graphics (rect / circle / arc /
+// poly shapes, graphic lines), never labels, wires or symbols. No add / edit / remove / move: the
+// list (sheet, area, kinds narrow it). Items are found by id (a unique start of the KIID) or, a
+// text, by match (what it says). One undoable edit for the whole call. Returns SchTextResponse
+message SchTextSpec
+{
+  string          id      = 1;
+  string          match   = 2;
+  string          kind    = 3;    // add: text, textbox, rect, circle, arc, poly, line
+  optional string text    = 4;
+  repeated double points  = 5;    // [x, y] pairs mm: text 1 (where), textbox / rect 2 corners, line 2,
+                                  // arc 3 (start, on it, end), circle 1 (centre), poly >= 2
+  optional double radius  = 6;
+  optional double size    = 7;    // text height mm
+  optional double angle   = 8;    // a text: 0, 90, 180, 270
+  optional string justify = 9;    // left, center, right
+  optional double width   = 10;   // line width mm (0: the default)
+  optional bool   fill    = 11;
+  repeated double by      = 12;   // edit: a move
+  optional bool   bold    = 13;
+  optional bool   italic  = 14;
+  optional string style   = 15;   // solid, dash, dot, dash_dot
+}
+
+message SchText
+{
+  repeated SchTextSpec add    = 1;
+  repeated SchTextSpec edit   = 2;
+  repeated SchTextSpec remove = 3;
+  string               sheet  = 4;    // add (default the root) and the selection; the list: every sheet when not given
+  repeated double      area   = 5;    // [x0, y0, x1, y1] mm: items wholly inside
+  repeated string      kinds  = 6;
+  repeated double      move_by = 7;   // [dx, dy] mm: the selection moved
+  bool                 remove_selected = 8;
+}
+
+message SchTextItem
+{
+  string id      = 1;
+  string kind    = 2;
+  string text    = 3;
+  repeated double points = 4;
+  double radius  = 5;
+  double size    = 6;
+  double angle   = 7;
+  string justify = 8;
+  double width   = 9;
+  bool   fill    = 10;
+  string sheet   = 11;   // its sheet's path
+}
+
+message SchTextResponse
+{
+  repeated SchTextItem items   = 1;   // the list, or the ones added / changed
+  repeated string      removed = 2;
+  repeated string      missing = 3;
+  repeated string      notes   = 4;
+  string history_label = 5;
+  int32  moved         = 6;
 }

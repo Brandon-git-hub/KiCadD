@@ -180,6 +180,26 @@ try:
     check(not err and len(imgs) == 1 and 400 < w < 600, f"pdf_render around VPP: one PNG, {w} px wide at 300 dpi")
     err, t, imgs = m.tool_images("pdf_render", {"page": 2})
     check(not err and len(imgs) == 1, "pdf_render a whole page")
+    # (beta.23) around a text with no page: the page it is on, not page 1 only
+    err, t = m.tool("pdf_find", {"text": "/^[A-Z]+[0-9]+$/", "limit": 400})
+    where = {}
+    for word, pg in re.findall(r"^\s*(\S+)\s+p(\d+) \(", t, re.M):
+        where.setdefault(word, set()).add(int(pg))
+    only2 = sorted(w for w, p in where.items() if p == {2})
+    if only2:
+        err, t, imgs = m.tool_images("pdf_render", {"around": only2[0]})
+        check(not err and len(imgs) == 1 and "is not on page" not in t, f"pdf_render around {only2[0]} (page 2 only), no page given: found")
+        err, t, imgs = m.tool_images("pdf_render", {"around": only2[0], "page": 1})
+        check(err and "not on page 1" in t, "with page 1 given: not there, said")
+    else:
+        check(False, "a reference only on page 2 of pic_programmer")
+    err, t, imgs = m.tool_images("pdf_render", {"around": "ZZQQ_NOWHERE"})
+    check(err and "on none of the" in t, "around a text on no page: said (" + t.strip()[:60] + ")")
+    # (beta.23) a PCRE-style (?i) is taken off, not refused; other inline flags: ECMAScript said
+    err, t = m.tool("pdf_find", {"text": "/(?i)^vpp$/"})
+    check(not err and "hit(s)" in t, "pdf_find /(?i)^vpp$/: works (" + t.splitlines()[0][:50] + ")")
+    err, t = m.tool("pdf_find", {"text": "/(?s)VPP/"})
+    check(err and "ECMAScript" in t, "pdf_find /(?s).../: refused, ECMAScript said")
     err, t = m.tool("pdf_nets", {"parts": ["U1"]})
     check(not err and re.search(r"^U1 .*\(p\d\): ", t, re.M) is not None, "pdf_nets parts U1: its pins and their nets")
     err, t = m.tool("pdf_nets", {"nets": ["VCC"]})

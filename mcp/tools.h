@@ -39,6 +39,7 @@ struct TOOL
     std::function<TOOL_RESULT( const nlohmann::json& )> run;
     std::string                                       details;   ///< the full description (tool_help); description is the brief
     std::vector<params::PARAM>                        params;    ///< declared once: makes inputSchema and the check before run (2b)
+    bool                                              hidden = false;   ///< an old name kept for one release: runs, not in tools/list
 };
 
 /// a tool's parameters made its inputSchema, and its run checking the arguments first (so tools/call

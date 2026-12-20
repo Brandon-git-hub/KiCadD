@@ -16,6 +16,8 @@
 #include <pcb_shape.h>
 #include <pcb_text.h>
 #include <zone.h>
+#include <geometry/shape_poly_set.h>
+#include <geometry/seg.h>
 #include <paths.h>
 #include <pgm_base.h>
 #include <project.h>
@@ -484,7 +486,134 @@ void attachModel( PART& aPart, bool aRefresh )
 }
 
 
-bool convert( const json& aResult, const std::string& aLcsc, PART& aPart, std::string& aError )
+/// Cut the silkscreen lines that run over a pad's mask opening (plus SILK_TRIM_GAP_MM and half the
+/// line): EasyEDA draws outlines across the pads, which fabs clip anyway and DRC flags. Lines
+/// only; other silk shapes over a pad are counted in aLeft.
+constexpr double SILK_TRIM_GAP_MM = 0.05;
+
+int trimSilk( FOOTPRINT& aFp, int& aLeft )
+{
+    int trimmed = 0;
+    aLeft = 0;
+
+    for( PCB_LAYER_ID silk : { F_SilkS, B_SilkS } )
+    {
+        const PCB_LAYER_ID mask = silk == F_SilkS ? F_Mask : B_Mask;
+        const PCB_LAYER_ID cu = silk == F_SilkS ? F_Cu : B_Cu;
+        std::vector<PCB_SHAPE*> lines, others;
+
+        for( BOARD_ITEM* item : aFp.GraphicalItems() )
+        {
+            if( item->Type() != PCB_SHAPE_T || item->GetLayer() != silk )
+                continue;
+
+            auto* sh = static_cast<PCB_SHAPE*>( item );
+            ( sh->GetShape() == SHAPE_T::SEGMENT ? lines : others ).push_back( sh );
+        }
+
+        if( lines.empty() && others.empty() )
+            continue;
+
+        for( PCB_SHAPE* line : lines )
+        {
+            const int      half = line->GetWidth() / 2;
+            SHAPE_POLY_SET keepOut;
+
+            for( PAD* pad : aFp.Pads() )
+            {
+                if( !pad->IsOnLayer( mask ) && !pad->IsOnLayer( cu ) )
+                    continue;
+
+                const PCB_LAYER_ID onLayer = pad->IsOnLayer( cu ) ? cu : mask;
+                const int gap = pcbIUScale.mmToIU( SILK_TRIM_GAP_MM ) + half
+                                + std::max( 0, pad->GetSolderMaskExpansion( mask ) );
+                pad->TransformShapeToPolygon( keepOut, onLayer, gap, pcbIUScale.mmToIU( 0.005 ), ERROR_OUTSIDE );
+            }
+
+            if( keepOut.IsEmpty() )
+                continue;
+
+            keepOut.Simplify();
+            const SEG seg( line->GetStart(), line->GetEnd() );
+            const double len = seg.Length();
+
+            if( len <= 0 )
+                continue;
+
+            // cut points along the line, then keep the pieces whose middle is outside
+            std::vector<double> at{ 0.0, 1.0 };
+
+            for( auto it = keepOut.CIterateSegmentsWithHoles(); it; ++it )
+            {
+                if( OPT_VECTOR2I x = seg.Intersect( *it ) )
+                    at.push_back( ( *x - seg.A ).EuclideanNorm() / len );
+            }
+
+            std::sort( at.begin(), at.end() );
+            std::vector<std::tuple<VECTOR2I, VECTOR2I, bool>> keep;   // a piece, and whether it is between two cuts
+            bool cut = false;
+
+            for( size_t i = 0; i + 1 < at.size(); ++i )
+            {
+                if( at[i + 1] - at[i] < 1e-9 )
+                    continue;
+
+                auto pt = [&]( double t ) { return seg.A + VECTOR2I( KiROUND( ( seg.B.x - seg.A.x ) * t ),
+                                                                     KiROUND( ( seg.B.y - seg.A.y ) * t ) ); };
+
+                if( keepOut.Contains( pt( ( at[i] + at[i + 1] ) / 2 ) ) )
+                    cut = true;
+                else
+                    keep.emplace_back( pt( at[i] ), pt( at[i + 1] ), at[i] > 0 && at[i + 1] < 1 );
+            }
+
+            if( !cut )
+                continue;
+
+            ++trimmed;
+
+            for( const auto& [a, b, between] : keep )
+            {
+                // a piece shorter than the line is wide is a dot, and a short one between two pads
+                // (a line along a row of pins) a dash: dropped, the corners stay
+                const double pieceLen = ( b - a ).EuclideanNorm();
+
+                if( pieceLen <= line->GetWidth() || ( between && pieceLen < pcbIUScale.mmToIU( 0.5 ) ) )
+                    continue;
+
+                PCB_SHAPE* piece = static_cast<PCB_SHAPE*>( line->Duplicate( IGNORE_PARENT_GROUP ) );
+                piece->SetStart( a );
+                piece->SetEnd( b );
+                aFp.Add( piece, ADD_MODE::APPEND );
+            }
+
+            if( EDA_GROUP* group = line->GetParentGroup() )
+                group->RemoveItem( line );
+
+            aFp.Remove( line );
+            delete line;
+        }
+
+        for( PCB_SHAPE* other : others )
+        {
+            for( PAD* pad : aFp.Pads() )
+            {
+                if( ( pad->IsOnLayer( mask ) || pad->IsOnLayer( cu ) )
+                    && pad->GetEffectiveShape( pad->IsOnLayer( cu ) ? cu : mask )
+                               ->Collide( other->GetEffectiveShape( silk ).get(), pcbIUScale.mmToIU( SILK_TRIM_GAP_MM ) ) )
+                {
+                    ++aLeft;
+                    break;
+                }
+            }
+        }
+    }
+
+    return trimmed;
+}
+
+
+bool convert( const json& aResult, const std::string& aLcsc, PART& aPart, std::string& aError, bool aTrimSilk )
 {
     auto pkg = aResult.find( "packageDetail" );
 
@@ -603,6 +732,9 @@ bool convert( const json& aResult, const std::string& aLcsc, PART& aPart, std::s
 
     FOOTPRINT& fp = *aPart.footprint;
     tidy( fp );
+
+    if( aTrimSilk )
+        aPart.silkTrimmed = trimSilk( fp, aPart.silkOverPads );
     modelNode( dataStr, aPart );
 
     UTF8 name = LIB_ID::FixIllegalChars( UTF8( aPart.package ), false );
@@ -713,7 +845,8 @@ std::string Normalize( const std::string& aLcsc )
 }
 
 
-bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::string& aError, bool aModel )
+bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::string& aError, bool aModel,
+                bool aTrimSilk )
 {
     aPart = PART();
     aPart.lcsc = Normalize( aLcsc );
@@ -792,7 +925,7 @@ bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::strin
 
     try
     {
-        if( !convert( doc["result"], aPart.lcsc, aPart, aError ) )
+        if( !convert( doc["result"], aPart.lcsc, aPart, aError, aTrimSilk ) )
             return false;
 
         if( aModel )
@@ -1258,6 +1391,22 @@ std::string NumberUnnumberedPads( PART& aPart, const std::vector<std::string>& a
            + ( asked ? " as asked" : ", the symbol's one pin with no pad" )
            + ( unplated ? " (" + std::to_string( unplated ) + " non-plated holes with copper made plated)" : "" )
            + ": they join its net";
+}
+
+
+std::string SilkNote( const PART& aPart )
+{
+    std::string t;
+
+    if( aPart.silkTrimmed )
+        t = "silkscreen: " + std::to_string( aPart.silkTrimmed ) + " line(s) over the pads cut back to 0.05 mm from "
+            "the mask opening (trim_silk: false keeps EasyEDA's)";
+
+    if( aPart.silkOverPads )
+        t += std::string( t.empty() ? "silkscreen: " : "; " ) + std::to_string( aPart.silkOverPads )
+             + " arc / circle / shape(s) still over a pad (not cut: fix in lcsc.pretty)";
+
+    return t;
 }
 
 

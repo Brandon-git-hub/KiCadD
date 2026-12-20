@@ -34,7 +34,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "add_footprint", "Place a new footprint (library, LCSC number, or a copy of a part) with its pad nets, as one undoable edit." },
     { "delete_footprints", "Delete parts as one undoable edit (tracks stay)." },
     { "pcb_set_fields", "Change parts' fields, value, reference or attributes (DNP, BOM) on the board, as one undoable edit." },
-    { "pcb_text", "List, add, change, move or remove board texts (not part fields), as one undoable edit." },
+    { "pcb_shapes", "Board graphics and texts (Edge.Cuts, silk, fab): list, add, change, move by area, remove; one undo." },
     { "undo", "Undo (redo=true: redo) the agent's last board edit, or with target=\"schematic\" its last schematic edit." },
     { "board_diff", "What changed since the board was saved (or against another .kicad_pcb). Use before save_board." },
     { "board_render", "PNG of the board (layers, zoom to parts or nets, marks): to see silkscreen, crowding, routing; view=\"3d\": raytraced from any side." },
@@ -42,7 +42,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "close_kicad", "Stop the KiCad launch_kicad started; refused with unsaved board / schematic changes unless discard." },
     { "save_board", "Write the board to its .kicad_pcb (KiCad 10.99 format: KiCad 9 / 10 may not open it)." },
     // layout setup and rules
-    { "board_outline", "Draw the board outline (rect / circle), cut-outs and mounting holes, as one undoable edit." },
+    { "board_outline", "Draw the board outline (rect / circle / polygon), cut-outs and mounting holes, as one undoable edit." },
     { "board_setup", "Show or set copper layers and stackup (or a JLCPCB impedance stackup)." },
     { "board_transform", "Move the whole board (dx / dy, or centred on the page), everything on it, as one undoable edit." },
     { "impedance", "Track width for a Z0 / pair for a Zdiff (or the impedance of a width) per layer, from the stackup." },
@@ -80,6 +80,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "sch_add_sheet", "Add a hierarchical sheet (a new .kicad_sch)." },
     { "sch_delete", "Delete parts, sheets or wires from the schematic." },
     { "sch_move", "Move / rotate a schematic part (or move a sheet); its connections go with it, and a move that would change a pin's net is refused." },
+    { "sch_text", "Schematic notes: texts, text boxes, boxes / lines / circles; list, add, change, move by area, remove; one undo." },
     { "sch_wire", "Draw a wire through points (for readable schematics; sch_connect needs none)." },
     { "sch_set_fields", "Change schematic parts' fields (value, footprint, LCSC, DNP ...) in one edit." },
     { "sch_annotate", "Number the parts (fill R? or renumber in position order)." },
@@ -106,7 +107,7 @@ const std::map<std::string, std::string> BRIEFS = {
 // one-line parameter descriptions where the full one is long ("tool.param" or "tool.obj.param";
 // "*.detail" for every tool's)
 const std::map<std::string, std::string> PARAM_BRIEFS = {
-    { "*.detail", "list everything (default: long lists cut short)" },
+    { "*.detail", "" },   // tools/list: none (beta.23, budget); tool_help: "list everything (default: long lists cut short)"
     { "query_area.kinds", "default footprint, pad, track, arc, via" },
     { "auto_place.track_room", "mm pads keep from existing tracks beyond clearance" },
     { "sch_connect.partial", "connect what fits, list the pins at fault" },
@@ -171,7 +172,9 @@ void ApplyBriefs( std::vector<TOOL>& aTools )
     {
         auto brief = BRIEFS.find( t.name );
 
-        if( brief == BRIEFS.end() )
+        if( t.hidden )
+            t.details = t.description;
+        else if( brief == BRIEFS.end() )
             throw std::logic_error( "tool " + t.name + " has no brief in tool_docs.cpp" );
         else
         {
@@ -202,7 +205,11 @@ void ApplyBriefs( std::vector<TOOL>& aTools )
                               if( full != it->second && aPath != "detail" )
                                   params += "\n  " + aPath + ": " + full;
 
-                              aProp["description"] = it->second;
+                              // an empty brief: no description in tools/list (the name says it; tool_help has it)
+                              if( it->second.empty() )
+                                  aProp.erase( "description" );
+                              else
+                                  aProp["description"] = it->second;
                           }
                           else if( full.size() > PARAM_MAX )
                           {
@@ -253,6 +260,9 @@ std::string ToolDocsMarkdown( const std::vector<TOOL>& aTools )
 
     for( const TOOL& t : aTools )
     {
+        if( t.hidden )
+            continue;
+
         out += "\n## " + t.name + "\n\n" + t.description + "\n";
 
         if( !t.details.empty() && t.details != t.description )

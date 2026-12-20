@@ -155,6 +155,9 @@ json MCP_SERVER::handleToolsList() const
 
     for( const TOOL& t : m_tools )
     {
+        if( t.hidden )
+            continue;
+
         tools.push_back( { { "name", t.name },
                            { "description", t.description },
                            { "inputSchema", t.inputSchema } } );

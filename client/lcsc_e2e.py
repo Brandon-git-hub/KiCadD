@@ -256,6 +256,26 @@ def main():
         finally:
             os.remove(fake)
 
+        print("[silkscreen over the pads cut back (beta.23)]")
+        # EasyEDA's LQFP-48 outline runs 0.01 mm off the pins' mask openings: cut back to 0.05 mm,
+        # the dashes between pins dropped, the corners kept; trim_silk false keeps EasyEDA's
+        if os.path.isfile(os.path.join(a.cache, "C8734.json")):
+            lib = os.path.join(a.project, "lcsc.pretty", "LQFP-48_L7.0-W7.0-P0.50-LS9.0-BL.kicad_mod")
+
+            def silk_lines():
+                return len(re.findall(r'\(fp_line[\s\S]*?\(layer "F\.SilkS"\)', open(lib, encoding="utf-8").read()))
+
+            err, text = m.tool("lcsc_fetch", {"lcsc": "C8734", "refresh": True, "trim_silk": False})
+            n_keep = silk_lines()
+            check(not err and "silkscreen:" not in text, f"trim_silk false: EasyEDA's {n_keep} silk lines, nothing said")
+            err, text = m.tool("lcsc_fetch", {"lcsc": "C8734", "refresh": True})
+            line = next((ln for ln in text.splitlines() if "silkscreen:" in ln), "")
+            n_trim = silk_lines()
+            check(not err and re.search(r"silkscreen: \d+ line\(s\) over the pads cut back", line) and "trim_silk: false" in line
+                  and n_trim != n_keep, f"default: cut and said ({n_keep} -> {n_trim} lines): " + line.strip()[:140])
+            err, text = m.tool("lcsc_fetch", {"lcsc": "C8734"})
+            check(not err and "kept lcsc.pretty" not in text, "fetching it again: the cut library copy is the same, not 'kept'")
+
         print("[pin types from the names]")
         # EasyEDA leaves IC and connector pins unspecified: typed from their names, conservatively
         for part, want in (("C6186", ("power_out", "power_in")), ("C441824", ("power_out", "power_in")),

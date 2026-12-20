@@ -106,6 +106,21 @@ private:
     HANDLER_RESULT<kicadd::schematic::SchWireResponse>
     handleWire( const HANDLER_CONTEXT<kicadd::schematic::SchWire>& aCtx );
 
+    HANDLER_RESULT<kicadd::schematic::SchTextResponse>
+    handleText( const HANDLER_CONTEXT<kicadd::schematic::SchText>& aCtx );
+
+    /// beta.23: a group of wires, labels and power symbols that reaches no part's pin, sheet pin
+    /// or hierarchical label (global labels: said in global, the caller keeps those)
+    struct ISLAND
+    {
+        std::vector<SCH_ITEM*> members;
+        int                    powers = 0, wires = 0, labels = 0;
+        std::string            global;   ///< its global labels' names
+        std::string            what;     ///< "at (x, y): 1 power symbol(s), 2 wire(s) (GND)"
+    };
+
+    void islands( const SCH_SHEET_PATH& aSheet, std::vector<ISLAND>& aOut );
+
     HANDLER_RESULT<kicadd::schematic::SchCreateSymbolResponse>
     handleCreateSymbol( const HANDLER_CONTEXT<kicadd::schematic::SchCreateSymbol>& aCtx );
 

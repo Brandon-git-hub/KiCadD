@@ -258,6 +258,7 @@ message AddFootprint
   map<string, string> nets   = 8;          // pad number -> net name
   string              lcsc   = 9;          // LCSC part number (e.g. "C8734"): fetched, converted,
                                            // saved to the project library LCSC; lib_id unused
+  bool                keep_silk = 10;      // lcsc: leave EasyEDA's silk lines over the pads (default: cut back)
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +461,7 @@ message FetchLcsc
   // Copper pads with no number (a USB-C's shell): number them as this pin of the symbol
   // (default: the symbol's one pin with no pad, if there is just one)
   string unnumbered_pads = 5;
+  bool   keep_silk = 6;    // leave EasyEDA's silk lines over the pads (default: cut back, said in note)
 }
 
 message LcscPad
@@ -1008,6 +1010,7 @@ message Zones
   ZoneCreate      create        = 11;   // a new zone instead (one undoable edit)
   bool            remove        = 12;   // delete the zones chosen (one undoable edit)
   repeated Point  outline       = 13;   // nm: the one zone chosen gets this outline (one undoable edit)
+  bool            outline_board = 14;   // beta.23: the zones chosen get the board outline (its biggest piece), settings kept
 }
 
 // Zones.create: a new copper zone (a pour), filled afterwards by kicadd-mcp. outline: the board
@@ -1074,6 +1077,14 @@ message OutlineShape
   repeated double rect   = 1;   // [x0, y0, x1, y1] mm
   repeated double circle = 2;   // [cx, cy, diameter] mm
   double corner_radius   = 3;   // rect: mm
+  repeated OutlineVertex polygon = 4;   // beta.23: a closed polygon, each corner rounded by its r
+}
+
+message OutlineVertex
+{
+  double x = 1;   // mm
+  double y = 2;
+  double r = 3;   // the corner's radius (0: sharp)
 }
 
 message MountingHole
@@ -1093,6 +1104,7 @@ message BoardOutline
   double hole_inset   = 4;    // > 0: holes at the 4 corners, their centres this far in from the outline's box along x and y (mm)
   double hole_diameter = 5;   // with hole_inset (default 3.2, M3)
   bool   keep_old     = 6;    // keep the Edge.Cuts there are (add to them)
+  optional bool zones_follow = 7;   // default true: zones that were the old outline get the new one
 }
 
 message BoardOutlineResponse
@@ -1106,6 +1118,7 @@ message BoardOutlineResponse
   string history_label = 7;
   repeated string problems = 8;       // holes left out (one is there already), holes on parts / tracks,
                                       // tracks a cut-out cuts or the outline leaves outside
+  repeated string zones = 9;          // zones given the new outline, and the ones left as they are
 }
 
 // The board's layers and stackup: no change asked: just what it is. Changing the copper layer
@@ -1714,6 +1727,48 @@ message PcbText
   repeated PcbTextSpec edit   = 2;
   repeated PcbTextSpec remove = 3;
   string               layer  = 4;   // the list: only this layer
+
+  // beta.23 pcb_shapes: board-level graphic shapes (and text boxes) in the same call / undo step
+  repeated PcbShapeSpec add_shapes  = 5;
+  repeated PcbShapeSpec edit_shapes = 6;
+  repeated string       remove_ids  = 7;   // shapes / text boxes by id
+  bool                  shapes      = 8;   // the list: shapes and text boxes too (pcb_shapes)
+  // the selection: items wholly inside area, on layers, of kinds (line arc circle rect poly
+  // text textbox); listed, or moved by move_by, or removed with remove_selected
+  repeated double area   = 9;    // [x0, y0, x1, y1] mm
+  repeated string layers = 10;
+  repeated string kinds  = 11;
+  repeated double move_by = 12;  // [dx, dy] mm
+  bool remove_selected    = 13;
+  optional bool zones_follow = 14;   // default true: zones that were the old board outline get the new one
+}
+
+message PcbShapeSpec
+{
+  string          id     = 1;
+  string          kind   = 2;   // add: line / arc / circle / rect / poly
+  optional string layer  = 3;   // add: default F.SilkS
+  repeated double points = 4;   // [x, y] pairs mm: line 2, rect 2 corners, arc 3 (start, mid, end), circle 1 (centre), poly >= 3
+  optional double radius = 5;   // circle
+  optional double width  = 6;   // the line width mm
+  optional bool   fill   = 7;
+  repeated double by     = 8;   // edit: a move
+  optional bool   locked = 9;
+  optional double corner_radius = 10;   // rect
+}
+
+message PcbShapeItem
+{
+  string id     = 1;
+  string kind   = 2;            // line arc circle rect poly bezier textbox ...
+  string layer  = 3;
+  repeated double points = 4;   // as in PcbShapeSpec (a text box: its corners)
+  double radius = 5;
+  double width  = 6;
+  bool   fill   = 7;
+  bool   locked = 8;
+  double corner_radius = 9;
+  string text   = 10;           // a text box's text
 }
 
 message PcbTextItem
@@ -1740,4 +1795,8 @@ message PcbTextResponse
   repeated string      notes   = 4;
   string history_label = 5;
   int32  textboxes = 6;               // board text boxes (not listed here)
+  repeated PcbShapeItem shapes = 7;   // the list (shapes=true), or the ones added / changed
+  repeated string edge  = 8;          // Edge.Cuts changed: the outline now (closed or not, size, parts / tracks off it)
+  repeated string zones = 9;          // zones given the new outline, and the zones left as they are
+  int32  moved = 10;                  // move_by: items moved
 }

@@ -222,8 +222,8 @@ try:
     def bom_of():
         m.tool("export", {"fab": {"refill": False}})
         return list(csv.reader(open(os.path.join(fab, "pic_programmer-bom.csv"), encoding="utf-8")))
-    err, t = m.tool("pcb_set_fields", {"parts": {"R1": {"LCSC": "C25804", "MPN": "RC0603FR-0710KL"}, "R2": {"dnp": True}}})
-    check(not err and "set fields of 2 footprint(s)" in t, "set: " + t.splitlines()[0])
+    err, t = m.tool("pcb_set_fields", {"parts": {"R1": {"LCSC": "C25804", "MPN": "RC0603FR-0710KL"}, "R2": {"DNP": True}}})
+    check(not err and "set fields of 2 footprint(s)" in t, "set (R2 \"DNP\": true, any case since beta.23): " + t.splitlines()[0])
     bom = bom_of()
     r1 = next((r for r in bom if "R1" in r[1].split(",")), None)
     check(r1 is not None and r1[3] == "C25804", f"R1's LCSC number in the BOM: {r1}")

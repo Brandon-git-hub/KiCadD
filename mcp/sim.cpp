@@ -2300,7 +2300,11 @@ std::string SimulateDescription()
            "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
            "header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative "
            "to the project, or the \".subckt ... .ends\" text itself) + pins (the subckt's pin order as pin numbers or names)}} "
-           "override what the data gives. netlist true "
+           "override what the data gives. attach: your own SPICE lines for what is outside the region (an ideal "
+           "supply with its source resistance, a cable, a test load), {NET} for the region's nets and 0 for ground: "
+           "\"Rs {VIN} n1 0.2\\nV1 n1 0 dc 12\" (a 12 V supply through 0.2 Ω); other node and element names stay its own "
+           "(it goes in as a subckt), a relative .include is from the project, analysis cards are refused; a supply it is on "
+           "gets no source from its name. netlist true "
            "adds the netlist made. rshunt: every node's leak to ground (ngspice .option rshunt, default 1T Ω, said in "
            "the answer; \"off\" for none, which fails on a floating node), e.g. higher for pA-level circuits. plot true: a PNG chart too (tran: the probes over time; ac: gain and phase over log f; "
            "dc: the probes and the sources' currents against the swept value; corners as faint lines of the same colour). "
@@ -2369,6 +2373,7 @@ std::vector<params::PARAM> SimulateParams()
                      "{from: \"10\", to: \"10Meg\", points?: 20}" ).Flat(),
              Object( "dc", { String( "source" ).Required(), Si( "from" ).Required(), Si( "to" ).Required(), Si( "step" ).Positive() },
                      "{source: \"VIN\", from: 0, to: 5, step: \"10m\"}" ).Flat(),
+             Any( "attach", { "string", "array" } ).Doc( "SPICE; {NET}: a net" ),
              Boolean( "plot" ), Strings( "probes" ), Number( "settle_pct" ).Range( 0.01, 50 ).Default( 2 ), Boolean( "corners" ),
              Boolean( "dc_bias" ), Map( "models", Object( "", keys ).Flat() ), Boolean( "netlist" ),
              Map( "derating", Number( "" ).Range( 1, 1000 ) ).Doc( "ref glob -> % of its rating, e.g. {\"R*\": 50, \"C*\": 80}" ),
@@ -2776,6 +2781,200 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         }
     }
 
+    // --- attach (beta.23): the agent's own SPICE (an ideal supply, a source impedance, a cable, a
+    // load network) on the region's nets: {NET} names a net; wrapped in a subckt whose pins are
+    // those nets, so its other nodes and element names stay its own (no clash with the parts')
+    std::string              attachSub, attachLine;
+    std::vector<std::string> attachNets;   // schematic nets, in pin order
+
+    if( a.contains( "attach" ) )
+    {
+        std::string text;
+
+        if( a["attach"].is_string() )
+            text = a["attach"].get<std::string>();
+        else if( a["attach"].is_array() )
+        {
+            for( const json& l : a["attach"] )
+            {
+                if( !l.is_string() )
+                    return fail( "attach: SPICE text, or an array of its lines" );
+
+                text += l.get<std::string>() + "\n";
+            }
+        }
+        else
+        {
+            return fail( "attach: SPICE text, or an array of its lines" );
+        }
+
+        // .param names: {name} of one is an expression, not a net
+        std::set<std::string> params;
+        {
+            std::istringstream in( text );
+            std::string        line;
+
+            while( std::getline( in, line ) )
+            {
+                std::string u = upper( line );
+                const size_t at = u.find_first_not_of( " \t" );
+
+                if( at == std::string::npos || u.compare( at, 6, ".PARAM" ) != 0 )
+                    continue;
+
+                std::regex  nameRe( R"(([A-Za-z_][A-Za-z0-9_]*)\s*=)" );
+                std::string rest = line.substr( at + 6 );
+
+                for( std::sregex_iterator it( rest.begin(), rest.end(), nameRe ), end; it != end; ++it )
+                    params.insert( upper( ( *it )[1].str() ) );
+            }
+        }
+
+        std::istringstream       in( text );
+        std::string              line, body, err;
+        std::map<std::string, std::string> pinOf;   // schematic net -> the subckt's pin
+        int                      elements = 0;
+
+        while( std::getline( in, line ) )
+        {
+            if( !line.empty() && line.back() == '\r' )
+                line.pop_back();
+
+            const size_t at = line.find_first_not_of( " \t" );
+
+            if( at == std::string::npos || line[at] == '*' )
+                continue;
+
+            const std::string u = upper( line.substr( at ) );
+
+            // what belongs to the run, not to a circuit
+            {
+                static const std::set<std::string> runCards = { ".TRAN", ".AC", ".DC", ".OP", ".END", ".CONTROL", ".ENDC",
+                                                                ".OPTION", ".OPTIONS", ".SAVE", ".PRINT", ".PLOT", ".MEAS",
+                                                                ".MEASURE", ".TEMP", ".IC", ".NODESET", ".NOISE", ".TF" };
+                const std::string first = u.substr( 0, u.find_first_of( " \t" ) );
+
+                if( runCards.count( first ) )
+                    return fail( "attach: " + first + " is the run's (analysis, options): only the circuit goes in attach "
+                                 "(elements, .model, .subckt, .param, .include); analysis / tran / ac / dc set the run" );
+            }
+
+            // .include / .lib: to the top, a relative path from the project
+            if( u.compare( 0, 8, ".INCLUDE" ) == 0 || u.compare( 0, 4, ".INC" ) == 0 || u.compare( 0, 4, ".LIB" ) == 0 )
+            {
+                std::smatch m;
+                std::string rest = line.substr( at );
+
+                if( !std::regex_search( rest, m, std::regex( R"re(^\.\w+\s+"?([^"\s]+)"?(.*)$)re" ) ) )
+                    return fail( "attach: " + rest + ": .include \"file\"" );
+
+                fs::path    lib = toPath( m[1].str() );
+                std::error_code ec;
+
+                if( lib.is_relative() )
+                    lib = toPath( region.project_dir() ) / lib;
+
+                if( !fs::is_regular_file( lib, ec ) )
+                    return fail( "attach: no file " + fromPath( lib ) + " (a relative path is from the project folder)" );
+
+                includes.insert( "." + std::string( u.compare( 0, 4, ".LIB" ) == 0 ? "lib" : "include" ) + " \"" + genericOf( lib )
+                                 + "\"" + m[2].str() );
+                continue;
+            }
+
+            // {NET} -> its pin
+            std::string out;
+            size_t      pos = 0;
+
+            while( true )
+            {
+                const size_t open = line.find( '{', pos );
+
+                if( open == std::string::npos )
+                {
+                    out += line.substr( pos );
+                    break;
+                }
+
+                const size_t close = line.find( '}', open );
+
+                if( close == std::string::npos )
+                    return fail( "attach: an unclosed { in: " + line );
+
+                const std::string inner = line.substr( open + 1, close - open - 1 );
+                std::string       e;
+                const std::string net = params.count( upper( inner ) ) ? std::string() : findNet( inner, e );
+
+                out += line.substr( pos, open - pos );
+
+                if( !net.empty() )
+                {
+                    if( !pinOf.count( net ) )
+                    {
+                        pinOf[net] = netByName[net]->ground() ? "0" : "kd_pin" + std::to_string( attachNets.size() );
+
+                        if( !netByName[net]->ground() )
+                            attachNets.push_back( net );
+                    }
+
+                    out += pinOf[net];
+                }
+                else if( std::regex_match( inner, std::regex( R"([A-Za-z_+/~][\w+/.~-]*)" ) ) && !params.count( upper( inner ) ) )
+                {
+                    return fail( "attach: {" + inner + "}: " + e + " (a net of the region in braces; a .param name or an expression "
+                                 "stays as SPICE has it)" );
+                }
+                else
+                {
+                    out += line.substr( open, close - open + 1 );   // an expression: SPICE's
+                }
+
+                pos = close + 1;
+            }
+
+            if( u[0] != '.' && u[0] != '+' )
+                ++elements;
+
+            body += out + "\n";
+        }
+
+        if( pinOf.empty() )
+            return fail( "attach: no {NET} in it: name the region's nets it connects to in braces, e.g. "
+                         "\"V1 {VIN} 0 dc 12\" or \"Rs {VIN} n1 0.5\\nV1 n1 0 dc 12\"" );
+
+        std::string pins, nodes;
+
+        for( size_t i = 0; i < attachNets.size(); ++i )
+        {
+            pins += " kd_pin" + std::to_string( i );
+            nodes += " " + base.spiceOf[attachNets[i]];
+        }
+
+        attachSub = ".subckt kd_attach" + pins + "\n" + body + ".ends kd_attach";
+        attachLine = attachNets.empty() ? std::string() : "Xkd_attach" + nodes + " kd_attach";
+
+        // only ground in it: no pins; the lines go in as they are
+        if( attachNets.empty() )
+        {
+            attachSub = body;
+            attachLine.clear();
+        }
+
+        // a supply it is on gets no source from its name (attach may drive it; sources {net} adds one)
+        for( const std::string& net : attachNets )
+            given.insert( net );
+
+        modelNotes.push_back( "attach: " + std::to_string( elements ) + " element(s) on " + [&]
+        {
+            std::string l;
+
+            for( const std::string& net : attachNets )
+                l += ( l.empty() ? "" : ", " ) + bare( net );
+
+            return l.empty() ? std::string( "ground only" ) : l;
+        }() + " (subckt kd_attach; netlist true shows it); a supply it is on gets no source from its name" );
+    }
+
     // supplies nobody drives: from their names
     std::vector<std::string> guessed, unknownSupply;
 
@@ -2885,8 +3084,11 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                                       return l.find( "ac" ) != std::string::npos;
                                   } );
 
+        // (or an attach's source with ac in it)
+        hasAc = hasAc || std::regex_search( upper( attachSub ), std::regex( R"(^\s*[VI]\S*\s.*\bAC\b)", std::regex::multiline ) );
+
         if( !hasAc )
-            return fail( "ac: give a source or load with ac in it, e.g. sources {VIN: \"dc 5 ac 1\"}" );
+            return fail( "ac: give a source or load with ac in it, e.g. sources {VIN: \"dc 5 ac 1\"} (or a V / I with ac in attach)" );
     }
     else if( analysis == "dc" )
     {
@@ -3060,6 +3262,9 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
         for( const std::string& l : n.lines )
             text += l + "\n";
+
+        if( !attachSub.empty() )
+            text += "* attach\n" + attachSub + "\n" + ( attachLine.empty() ? "" : attachLine + "\n" );
 
         aVectors.clear();
         aLabels.clear();

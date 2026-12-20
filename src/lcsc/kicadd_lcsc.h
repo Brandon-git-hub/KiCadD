@@ -63,7 +63,14 @@ struct PART
     kicadd::obj2wrl::PLACE     modelPlace;    ///< where EasyEDA puts it, from the footprint's 3D node
     std::string                wrl;           ///< converted (saved with the footprint); "" none
     std::string                modelNote;     ///< what became of it, one line
+
+    // beta.23: silkscreen lines cut where they ran over a pad's mask opening (+0.05 mm)
+    int                        silkTrimmed = 0;   ///< lines cut
+    int                        silkOverPads = 0;  ///< other silk shapes (arcs, circles) still over a pad
 };
+
+/// One line on the silk trimming ("" when nothing was trimmed or is left over a pad).
+std::string SilkNote( const PART& aPart );
 
 /// "C8734", "c8734" and "8734" -> "C8734"; empty when it isn't an LCSC number.
 std::string Normalize( const std::string& aLcsc );
@@ -78,7 +85,10 @@ std::string Normalize( const std::string& aLcsc );
  * first time), converted to VRML (PART::wrl) and referenced by the footprint; a model that
  * can't be had only leaves a note (PART::modelNote).
  */
-bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::string& aError, bool aModel = true );
+/// @a aTrimSilk (beta.23, default on): cut the silkscreen lines over the pads' mask openings
+/// (PART::silkTrimmed); only the converted footprint (what lcsc.pretty gets), never a placed one.
+bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::string& aError, bool aModel = true,
+                bool aTrimSilk = true );
 
 /// Where the converted 3D models go, next to lcsc.pretty; the footprints point at
 /// ${KIPRJMOD}/lcsc.3dshapes/<package>.wrl

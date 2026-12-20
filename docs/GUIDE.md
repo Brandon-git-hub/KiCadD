@@ -92,11 +92,11 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 
 | 類別 | 工具 |
 |---|---|
-| 電路圖 | `sch_add_part`（立創編號、專案的符號庫（KiCadD 不附符號庫，圖上已用過的符號取其內嵌副本）、電源符號）、`sch_connect` / `sch_disconnect`、`sch_move`、`sch_wire`、`sch_delete`、`sch_set_fields`、階層圖紙 `sch_add_sheet`、`run_erc`、`sch_netlist` |
+| 電路圖 | `sch_add_part`（立創編號、專案的符號庫（KiCadD 不附符號庫，圖上已用過的符號取其內嵌副本）、電源符號）、`sch_connect` / `sch_disconnect`、`sch_move`、`sch_wire`、`sch_delete`（含沒有接到任何零件腳的電源符號孤島，可 dry run）、`sch_set_fields`、`sch_text`（註解文字、文字框、分組框、圖形線 / 圓 / 弧）、階層圖紙 `sch_add_sheet`、`run_erc`、`sch_netlist` |
 | 電路圖文件 | `sch_annotate`（重新編號，可以 dry run、限定圖紙或零件、設定起始號、每頁一段）、`sch_export_pdf`（所有圖紙合成一份 PDF，可點擊跳頁；在 Adobe Acrobat / Reader 點零件會跳出欄位選單，瀏覽器內建的 PDF 檢視器不支援）、`sch_render`（PNG） |
 | 立創零件 | `lcsc_fetch`（封裝、符號、3D 模型（VRML）、庫存、價格）、`lcsc_search`（依規格找料）、`lcsc_match`（批次配料號）；編輯器裡的 Place → Add LCSC Part / Symbol |
 | 自建元件 | `lib_create_symbol`、`lib_create_footprint`、`lib_register` |
-| 局部模擬 | `simulate`（ngspice，附在 Windows 壓縮檔裡）：圈選零件、圖紙或某顆零件周圍，模型依零件索引的參數產生（R、C（MLCC 依介質、尺寸、容值與實際偏壓估 DC Bias，ESR / ESL 用典型值）、L、二極體、MOSFET、LDO、Op-Amp），或用零件自己的 Sim.* 模型；量測 op、tran（平均、漣波、階躍的過衝 / 上升 / 穩定時間）、ac（增益、峰值、−3 dB）、dc 掃描（I-V 曲線）；`plot=true` 附 PNG 圖。估算值一律標明，可逐顆覆寫或掛外部 .lib |
+| 局部模擬 | `simulate`（ngspice，附在 Windows 壓縮檔裡）：圈選零件、圖紙或某顆零件周圍（區域外的電源內阻、線材、測試負載可用 `attach` 以 SPICE 接上），模型依零件索引的參數產生（R、C（MLCC 依介質、尺寸、容值與實際偏壓估 DC Bias，ESR / ESL 用典型值）、L、二極體、MOSFET、LDO、Op-Amp），或用零件自己的 Sim.* 模型；量測 op、tran（平均、漣波、階躍的過衝 / 上升 / 穩定時間）、ac（增益、峰值、−3 dB）、dc 掃描（I-V 曲線）；`plot=true` 附 PNG 圖。估算值一律標明，可逐顆覆寫或掛外部 .lib |
 | 電源完整性 | `pdn`：電源軌在負載處的阻抗 Z(f)，電容的 ESR / ESL / DC Bias 加上板上實際的安裝電感（走線、過孔、平面），找反諧振尖峰並標出兩側的電容；給目標阻抗才列出超標頻段；可試加電容、改安裝電感 |
 | 訊號完整性 | `reflection`：依實際佈線（每段走線的 Z0 與延遲）模擬邊緣，列出每個接收端的過衝、ringback、flight time、是否單調，並建議串聯端接電阻（Z0 − 驅動阻抗，E24）及加上後的結果 |
 | 專案 | `new_project`：在伺服器上建立新專案（`.kicad_pro`、空白板子與電路圖，可指定層數、疊層、板框），不覆寫既有檔案；`open_board` 開既有專案 |
@@ -104,7 +104,7 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 | 組裝圖 | `export_assembly`：組裝圖 PDF（正面一頁，背面有零件時加一頁並從背面看），Fab 層沒有圖的零件補外框、pin 1、位號，DNP 畫叉 |
 | 開關 KiCad | `launch_kicad`：在 kicadd-mcp 的 socket 上啟動 headless 伺服器，或桌面版（帶 `.kicad_pro` 時開專案視窗與 PCB、電路圖編輯器，板子與電路圖工具都能用；只有 `.kicad_pcb` 時單開 PCB 編輯器）；`close_kicad`：關掉它啟動的那一個，有未存檔修改就拒絕，除非 `discard=true` |
 | 電路圖到 PCB | `sync_pcb`（照 UUID 對應，重新編號的零件原地改名）、`auto_place`（依連線擺放、去耦電容靠 IC，可設分群和擺件規則；USB、RJ45、DC 插座等連接器可依板邊規則朝外伸出板框） |
-| PCB 編輯 | 查詢、移動、翻面、新增 / 刪除封裝、`pcb_set_fields`、`delete_tracks`、`board_outline`、`board_setup`（疊層，或 JLCPCB 的阻抗疊層）、`set_rules`（網路類別、JLCPCB 製程預設、依電流算線寬、依阻抗算線寬 / 差分間距）、`impedance`（各銅層的控制阻抗線寬）、`zones` |
+| PCB 編輯 | 查詢、移動、翻面、新增 / 刪除封裝、`pcb_set_fields`、`delete_tracks`、`pcb_shapes`（板子層級的圖形與文字：Edge.Cuts、絲印、Fab 的線 / 弧 / 圓 / 矩形 / 多邊形，增刪改、整區平移；改板框時，外框等於舊板框的鋪銅會跟著改）、`board_outline`（矩形 / 圓 / 帶圓角的多邊形，例如 Type-C 板舌）、`board_setup`（疊層，或 JLCPCB 的阻抗疊層）、`set_rules`（網路類別、JLCPCB 製程預設、依電流算線寬、依阻抗算線寬 / 差分間距）、`impedance`（各銅層的控制阻抗線寬）、`zones` |
 | 佈線（逐條） | `route`（一條線，可以指定經過點和換層位置）、`route_short`、`fanout`、`stitch_vias`、`teardrops` |
 | 審查與出廠 | `audit`（去耦、電源、ESD、電流對線寬、電壓對間距、絲印、測試點、參考平面：跨分割、平面缺口、回流地孔；差分對 skew / 耦合間距 / 未耦合長度與等長群組（只檢查，不繞線）；電源軌 DC 壓降（鋪銅、走線、過孔的電阻網路，最差負載、損耗分佈、最忙過孔）；平行走線串擾初篩（同層間距小於 3H 的耦合長度）；沿線阻抗剖面（每段依線寬、層與上下實際的銅算 Z0 / 差分對 Zdiff，與目標阻抗比對）；不給門檻時只回總覽，門檻由 agent 依網路萬用字元指定 mm）、`run_drc`、`board_diff`、`silk_tidy`、`board_render`（`marks` 標示熱點）、`export_fab`（先跑 DRC，再輸出 Gerber、鑽孔、BOM、CPL） |
 | 讀電路圖 PDF | 沒有設計檔也能讀別人的電路圖 PDF（任何 EDA 匯出的；不必開專案）：`pdf_open`（頁面、文字層、顏色各畫什麼）、`pdf_find`（找文字和它的位置）、`pdf_render`（把一塊區域畫成圖給 Agent 看）、`pdf_nets`（從圖面重建零件、腳位、網路，並列出要人工確認的地方）。這是依圖面重建，不是原始設計：有疑問先 `pdf_find` 找座標、再 `pdf_render` 放大看。掃描檔沒有文字層，只能看圖（沒有 OCR）；字型對應表壞掉的文字（常見於中文字型）會顯示成 `�` 並標註 |
@@ -121,6 +121,8 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 | Python 外掛、外掛與內容管理器（PCM）、首次啟動精靈、更新檢查 | 已拿掉 |
 | KiCad 官方元件庫 | 沒有附。請用立創編號、自建，或專案自己的庫。範例專案可以試（封裝已內嵌在板子裡）：Windows 在 `share\kicad\demos\`，macOS 在 dmg 的 `demos/`（先拷到可寫的資料夾再開）。 |
 | macOS Intel 版、Apple 簽章與公證 | 沒有（只有 Apple silicon，未簽章） |
+| PCB 的尺寸標註、表格、參考圖片、對位標記；電路圖的表格、圖片、bus | 工具不能新增或修改（`board_transform` 搬整塊板子時會一起移動）；請在 KiCad 編輯器裡處理 |
+| 可復原的 `project {reload}` | 還沒有。reload 會清掉 Agent 的 undo 紀錄，回覆會寫出丟掉幾步；小修改請用 `pcb_shapes`、`sch_text` 等編輯工具，保留 undo |
 
 ## 6. 問題回報
 

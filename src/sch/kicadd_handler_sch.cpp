@@ -30,6 +30,9 @@
 #include <connection_graph.h>
 #include <sch_label.h>
 #include <sch_line.h>
+#include <sch_shape.h>
+#include <sch_textbox.h>
+#include <sch_text.h>
 #include <geometry/seg.h>
 #include <sch_no_connect.h>
 #include <sch_pin.h>
@@ -650,6 +653,7 @@ KICADD_HANDLER_SCH::KICADD_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext ) 
     registerHandler<SchAddSheet, SchSheetResponse>( &KICADD_HANDLER_SCH::handleAddSheet );
     registerHandler<SchMove, SchPartResponse>( &KICADD_HANDLER_SCH::handleMove );
     registerHandler<SchWire, SchWireResponse>( &KICADD_HANDLER_SCH::handleWire );
+    registerHandler<SchText, SchTextResponse>( &KICADD_HANDLER_SCH::handleText );
     registerHandler<SchRunErc, SchErcResponse>( &KICADD_HANDLER_SCH::handleRunErc );
     registerHandler<SchAudit, SchAuditResponse>( &KICADD_HANDLER_SCH::handleAudit );
     registerHandler<SchCreateSymbol, SchCreateSymbolResponse>( &KICADD_HANDLER_SCH::handleCreateSymbol );
@@ -1237,6 +1241,8 @@ HANDLER_RESULT<SchSummary> KICADD_HANDLER_SCH::handleGetSummary( const HANDLER_C
     }
 
     out.set_agent_paused( kicadd::COPILOT::Get().Paused() );
+    out.set_undo_size( (int) m_undo.size() );
+    out.set_redo_size( (int) m_redo.size() );
 
     for( const SCH_SHEET_PATH& sheet : schematic()->Hierarchy() )
     {
@@ -2446,6 +2452,28 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDisconnect( const H
         pushRecorded( commit, wx( out.history_label() ) );
         rebuildConnectivity();
         announce( wxS( "Agent: " ) + wx( out.history_label() ) );
+
+        // what the pins leave on nothing (a power symbol with its own wire and label): said, for
+        // sch_delete dangling (beta.23)
+        std::set<SCH_SCREEN*> done;
+
+        for( const SchPinNet& p : aCtx.Request.pins() )
+        {
+            PIN_AT      at;
+            std::string err;
+
+            if( !findPin( p.ref(), p.pin(), at, err ) || !done.insert( at.screen ).second )
+                continue;
+
+            std::vector<ISLAND> left;
+            islands( at.sheet, left );
+
+            for( const ISLAND& island : left )
+            {
+                if( island.global.empty() && out.warnings_size() < 6 )
+                    out.add_warnings( "left connected to no part " + island.what + ": sch_delete dangling=true removes it" );
+            }
+        }
     }
     else
     {
@@ -2543,6 +2571,181 @@ HANDLER_RESULT<SchNetlist> KICADD_HANDLER_SCH::handleGetNetlist( const HANDLER_C
 }
 
 
+void KICADD_HANDLER_SCH::islands( const SCH_SHEET_PATH& aSheet, std::vector<ISLAND>& aOut )
+{
+    // Groups by geometry (the connectivity engine in use keeps no item groups): wires joined end
+    // to end or an end on another's middle, and whatever sits on a wire or on the same point. On
+    // the safe side: a pin anywhere on a wire counts as on it (fewer groups look loose).
+    SCH_SCREEN* screen = aSheet.LastScreen();
+
+    struct NODE { SCH_ITEM* item; std::vector<VECTOR2I> points; };
+    std::vector<NODE>  nodes;
+    std::vector<int>   parent;
+    std::vector<int>   wireNodes;
+
+    for( SCH_ITEM* item : screen->Items() )
+    {
+        NODE n{ item, {} };
+
+        switch( item->Type() )
+        {
+        case SCH_LINE_T:
+        {
+            auto* l = static_cast<SCH_LINE*>( item );
+
+            if( !l->IsWire() && !l->IsBus() )
+                continue;
+
+            n.points = { l->GetStartPoint(), l->GetEndPoint() };
+            break;
+        }
+
+        case SCH_SYMBOL_T:
+            for( SCH_PIN* pin : static_cast<SCH_SYMBOL*>( item )->GetPins( &aSheet ) )
+                n.points.push_back( pin->GetPosition() );
+
+            break;
+
+        case SCH_LABEL_T:
+        case SCH_GLOBAL_LABEL_T:
+        case SCH_HIER_LABEL_T:
+        case SCH_JUNCTION_T:
+        case SCH_BUS_WIRE_ENTRY_T:
+        case SCH_BUS_BUS_ENTRY_T:
+            n.points = item->GetConnectionPoints();
+            break;
+
+        case SCH_SHEET_T:
+            for( SCH_SHEET_PIN* sp : static_cast<SCH_SHEET*>( item )->GetPins() )
+                n.points.push_back( sp->GetPosition() );
+
+            break;
+
+        default:
+            continue;
+        }
+
+        if( item->Type() == SCH_LINE_T )
+            wireNodes.push_back( (int) nodes.size() );
+
+        parent.push_back( (int) nodes.size() );
+        nodes.push_back( std::move( n ) );
+    }
+
+    std::function<int( int )> root = [&]( int i ) { return parent[i] == i ? i : parent[i] = root( parent[i] ); };
+    auto join = [&]( int a, int b ) { parent[root( a )] = root( b ); };
+
+    // the same point
+    std::map<std::pair<int, int>, int> at;
+
+    for( int i = 0; i < (int) nodes.size(); ++i )
+    {
+        for( const VECTOR2I& p : nodes[i].points )
+        {
+            auto [it, fresh] = at.emplace( std::make_pair( p.x, p.y ), i );
+
+            if( !fresh )
+                join( i, it->second );
+        }
+    }
+
+    // on a wire's middle
+    for( int w : wireNodes )
+    {
+        auto* wire = static_cast<SCH_LINE*>( nodes[w].item );
+
+        for( const auto& [p, i] : at )
+        {
+            if( i != w && root( i ) != root( w ) && wire->HitTest( VECTOR2I( p.first, p.second ), 0 ) )
+                join( i, w );
+        }
+    }
+
+    std::map<int, std::vector<int>> groups;
+
+    for( int i = 0; i < (int) nodes.size(); ++i )
+        groups[root( i )].push_back( i );
+
+    for( auto& [r, members] : groups )
+    {
+        bool                  carries = false;
+        ISLAND                island;
+        std::set<std::string> names, globals;
+
+        for( int i : members )
+        {
+            SCH_ITEM* m = nodes[i].item;
+
+            switch( m->Type() )
+            {
+            case SCH_SYMBOL_T:
+                if( static_cast<SCH_SYMBOL*>( m )->IsPower() )
+                {
+                    island.members.push_back( m );
+                    names.insert( str( static_cast<SCH_SYMBOL*>( m )->GetValue( &aSheet, FOR_GUI ) ) );
+                    island.powers++;
+                }
+                else
+                {
+                    carries = true;
+                }
+
+                break;
+
+            case SCH_SHEET_T:
+            case SCH_HIER_LABEL_T:
+            case SCH_BUS_WIRE_ENTRY_T:
+            case SCH_BUS_BUS_ENTRY_T:
+                carries = true;
+                break;
+
+            case SCH_GLOBAL_LABEL_T:
+                globals.insert( str( static_cast<SCH_LABEL_BASE*>( m )->GetText() ) );
+                break;
+
+            case SCH_LABEL_T:
+                island.members.push_back( m );
+                names.insert( str( static_cast<SCH_LABEL_BASE*>( m )->GetText() ) );
+                island.labels++;
+                break;
+
+            case SCH_LINE_T:
+                if( static_cast<SCH_LINE*>( m )->IsBus() )
+                    carries = true;
+                else
+                    island.members.push_back( m ), island.wires++;
+
+                break;
+
+            default:   // junctions
+                island.members.push_back( m );
+                break;
+            }
+        }
+
+        // a lone wire or label is the loose-wire / label pass's to judge
+        if( carries || island.powers == 0 )
+            continue;
+
+        std::string list;
+
+        for( const std::string& n : names )
+            list += ( list.empty() ? "" : ", " ) + n;
+
+        for( const std::string& n : globals )
+            island.global += ( island.global.empty() ? "" : ", " ) + n;
+
+        const int p = island.powers, w = island.wires, l = island.labels;
+        SCH_ITEM* first = *std::find_if( island.members.begin(), island.members.end(),
+                                         []( SCH_ITEM* m ) { return m->Type() == SCH_SYMBOL_T; } );
+        island.what = "at " + mmPt( first->GetPosition() ) + ": " + std::to_string( p ) + " power symbol(s)"
+                      + ( w ? ", " + std::to_string( w ) + " wire(s)" : "" )
+                      + ( l ? ", " + std::to_string( l ) + " label(s)" : "" )
+                      + ( list.empty() ? "" : " (" + list + ")" );
+        aOut.push_back( std::move( island ) );
+    }
+}
+
 HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const HANDLER_CONTEXT<SchDeleteParts>& aCtx )
 {
     if( !schematic() )
@@ -2554,7 +2757,7 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
     SchConnectResponse out;
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     bool               sheetsGone = false;
-    int                wires = 0, labels = 0, sheetsN = 0, partsN = 0;
+    int                wires = 0, labels = 0, sheetsN = 0, partsN = 0, powers = 0;
     const SCH_SHEET_LIST hierarchy = schematic()->Hierarchy();
 
     if( !aCtx.Request.wires().empty() || aCtx.Request.dangling() )
@@ -2732,10 +2935,65 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
             }
         }
 
+        // islands (beta.23): a group of wires, labels and power symbols with no part's pin, sheet
+        // pin or hierarchical label on it connects nothing to nothing (a power symbol left when
+        // its pin was disconnected, with its stub and label). One with a global label is kept and
+        // said: it may be waiting for its connection.
+        if( aCtx.Request.dangling() )
+        {
+            std::vector<ISLAND> found;
+            islands( *sheet, found );
+
+            for( ISLAND& island : found )
+            {
+                if( !island.global.empty() )
+                {
+                    if( out.notes_size() < 12 )
+                        out.add_notes( "kept, no part's pin on it but global label(s) " + island.global + ": " + island.what );
+
+                    continue;
+                }
+
+                int added = 0;
+
+                for( SCH_ITEM* m : island.members )
+                {
+                    if( gone.insert( m ).second )
+                        added++;
+                }
+
+                if( !added )
+                    continue;   // the loose-wire pass took it all already
+
+                powers += island.powers;
+                wires += island.wires;
+                labels += island.labels;
+
+                if( out.notes_size() < 12 )
+                    out.add_notes( "connected to no part, " + island.what );
+            }
+
+            // junctions left with no wire of their own
+            for( SCH_ITEM* item : screen->Items().OfType( SCH_JUNCTION_T ) )
+            {
+                bool held = false;
+
+                for( SCH_ITEM* other : screen->Items().Overlapping( item->GetPosition() ) )
+                {
+                    if( other->Type() == SCH_LINE_T && !gone.count( other ) && static_cast<SCH_LINE*>( other )->IsWire()
+                        && static_cast<SCH_LINE*>( other )->HitTest( item->GetPosition(), 0 ) )
+                        held = true;
+                }
+
+                if( !held )
+                    gone.insert( item );
+            }
+        }
+
         for( SCH_ITEM* item : gone )
             commit.Remove( item, screen );
 
-        out.set_done( out.done() + wires + labels );
+        out.set_done( out.done() + wires + labels + powers );
 
         if( std::string shared = sharedNote( hierarchy, screen ); !shared.empty() && !gone.empty() )
             out.add_notes( "wires / labels deleted " + shared );
@@ -2838,10 +3096,18 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
         int         parts = partsN;
         std::string what;
 
-        for( const auto& [n, w] : { std::pair<int, const char*>{ sheetsN, " sheet(s)" }, { parts, " part(s)" }, { wires, " wire(s)" }, { labels, " label(s) on nothing" } } )
+        for( const auto& [n, w] : { std::pair<int, const char*>{ sheetsN, " sheet(s)" }, { parts, " part(s)" }, { wires, " wire(s)" },
+                                    { labels, " label(s) on nothing" }, { powers, " power symbol(s) on nothing" } } )
         {
             if( n )
                 what += ( what.empty() ? "" : ", " ) + std::to_string( n ) + w;
+        }
+
+        if( aCtx.Request.dry_run() )
+        {
+            out.set_history_label( "would delete " + what + " (dry run: nothing changed)" );
+            commit.Revert();
+            return out;
         }
 
         out.set_history_label( "delete " + what );
@@ -5655,6 +5921,714 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSetFields( const HA
     else
     {
         commit.Revert();
+    }
+
+    return out;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// sch_text (beta.23): the schematic's notes: texts, text boxes, shapes and graphic lines
+
+namespace
+{
+
+/// what a note item is, as sch_text names it ("" for anything else: labels, wires ...)
+std::string noteKind( const SCH_ITEM* aItem )
+{
+    switch( aItem->Type() )
+    {
+    case SCH_TEXT_T:    return "text";
+    case SCH_TEXTBOX_T: return "textbox";
+    case SCH_LINE_T:    return static_cast<const SCH_LINE*>( aItem )->IsGraphicLine() ? "line" : "";
+    case SCH_SHAPE_T:
+        switch( static_cast<const SCH_SHAPE*>( aItem )->GetShape() )
+        {
+        case SHAPE_T::RECTANGLE: return "rect";
+        case SHAPE_T::CIRCLE:    return "circle";
+        case SHAPE_T::ARC:       return "arc";
+        case SHAPE_T::POLY:      return "poly";
+        case SHAPE_T::BEZIER:    return "bezier";
+        default:                 return "shape";
+        }
+    default: return "";
+    }
+}
+
+
+std::string noteId( const SCH_ITEM* aItem )
+{
+    return aItem->m_Uuid.AsStdString().substr( 0, 8 );
+}
+
+
+void describeNote( const SCH_ITEM* aItem, const std::string& aSheet, SchTextItem* aOut )
+{
+    aOut->set_id( noteId( aItem ) );
+    aOut->set_kind( noteKind( aItem ) );
+    aOut->set_sheet( aSheet );
+
+    auto pt = [&]( const VECTOR2I& aP )
+    {
+        aOut->add_points( std::round( mm( aP.x ) * 1000 ) / 1000 );
+        aOut->add_points( std::round( mm( aP.y ) * 1000 ) / 1000 );
+    };
+
+    auto text = [&]( const EDA_TEXT* aText )
+    {
+        aOut->set_text( str( aText->GetText() ) );
+        aOut->set_size( std::round( mm( aText->GetTextHeight() ) * 1000 ) / 1000 );
+        aOut->set_angle( aText->GetTextAngle().AsDegrees() );
+        aOut->set_justify( aText->GetHorizJustify() == GR_TEXT_H_ALIGN_LEFT    ? "left"
+                           : aText->GetHorizJustify() == GR_TEXT_H_ALIGN_RIGHT ? "right"
+                                                                               : "center" );
+    };
+
+    if( aItem->Type() == SCH_TEXT_T )
+    {
+        const auto* t = static_cast<const SCH_TEXT*>( aItem );
+        pt( t->GetPosition() );
+        text( t );
+        return;
+    }
+
+    if( aItem->Type() == SCH_LINE_T )
+    {
+        const auto* l = static_cast<const SCH_LINE*>( aItem );
+        pt( l->GetStartPoint() );
+        pt( l->GetEndPoint() );
+        aOut->set_width( std::round( mm( l->GetLineWidth() ) * 1000 ) / 1000 );
+        return;
+    }
+
+    const auto* s = static_cast<const SCH_SHAPE*>( aItem );
+
+    switch( s->GetShape() )
+    {
+    case SHAPE_T::CIRCLE:
+        pt( s->GetCenter() );
+        aOut->set_radius( std::round( mm( s->GetRadius() ) * 1000 ) / 1000 );
+        break;
+
+    case SHAPE_T::ARC:
+        pt( s->GetStart() );
+        pt( s->GetArcMid() );
+        pt( s->GetEnd() );
+        break;
+
+    case SHAPE_T::POLY:
+        if( s->GetPolyShape().OutlineCount() )
+        {
+            const SHAPE_LINE_CHAIN& c = s->GetPolyShape().COutline( 0 );
+
+            for( int i = 0; i < c.PointCount(); ++i )
+                pt( c.CPoint( i ) );
+        }
+
+        break;
+
+    default:
+        pt( s->GetStart() );
+        pt( s->GetEnd() );
+        break;
+    }
+
+    aOut->set_width( std::round( mm( s->GetStroke().GetWidth() ) * 1000 ) / 1000 );
+    aOut->set_fill( s->IsSolidFill() );
+
+    if( aItem->Type() == SCH_TEXTBOX_T )
+        text( static_cast<const SCH_TEXTBOX*>( aItem ) );
+}
+
+} // namespace
+
+
+HANDLER_RESULT<SchTextResponse> KICADD_HANDLER_SCH::handleText( const HANDLER_CONTEXT<SchText>& aCtx )
+{
+    if( !schematic() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_UNHANDLED, "no schematic open" ) );
+
+    if( auto err = busy() )
+        return tl::unexpected( *err );
+
+    const SchText& req = aCtx.Request;
+    auto bad = [&]( const std::string& aMsg ) { return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, aMsg ) ); };
+    SchTextResponse out;
+
+    // every sheet file once (a file used by several sheets: its first path names it)
+    struct PLACE { SCH_SCREEN* screen; std::string path; };
+    std::vector<PLACE>        places;
+    std::set<SCH_SCREEN*>     seen;
+    std::optional<SCH_SHEET_PATH> only;
+
+    if( !req.sheet().empty() )
+    {
+        std::string err;
+        only = findSheet( req.sheet(), err );
+
+        if( !only )
+            return bad( err );
+    }
+    else if( req.area_size() )
+    {
+        only = schematic()->Hierarchy().front();   // an area is a place on one sheet: the root unless said
+    }
+
+    for( const SCH_SHEET_PATH& path : schematic()->Hierarchy() )
+    {
+        if( only && path.LastScreen() != only->LastScreen() )
+            continue;
+
+        // the sheet asked for names its file (not the file's first instance)
+        if( seen.insert( path.LastScreen() ).second )
+            places.push_back( { path.LastScreen(), str( ( only ? *only : path ).PathHumanReadable() ) } );
+    }
+
+    struct NOTE { SCH_ITEM* item; const PLACE* place; };
+    std::vector<NOTE> notes;
+
+    for( const PLACE& p : places )
+    {
+        for( SCH_ITEM* item : p.screen->Items() )
+        {
+            if( !noteKind( item ).empty() )
+                notes.push_back( { item, &p } );
+        }
+    }
+
+    // the selection: area, kinds (the sheet above)
+    std::optional<BOX2I>  area;
+    std::set<std::string> kinds;
+
+    if( req.area_size() )
+    {
+        if( req.area_size() != 4 )
+            return bad( "area is [x0, y0, x1, y1] mm" );
+
+        VECTOR2I p0( iu( std::min( req.area( 0 ), req.area( 2 ) ) ), iu( std::min( req.area( 1 ), req.area( 3 ) ) ) );
+        VECTOR2I p1( iu( std::max( req.area( 0 ), req.area( 2 ) ) ), iu( std::max( req.area( 1 ), req.area( 3 ) ) ) );
+        area = BOX2I( p0, p1 - p0 );
+    }
+
+    static const std::set<std::string> known = { "text", "textbox", "line", "rect", "circle", "arc", "poly", "bezier" };
+
+    for( const std::string& k : req.kinds() )
+    {
+        if( !known.count( k ) )
+            return bad( "kinds: " + k + "? (text, textbox, line, rect, circle, arc, poly)" );
+
+        kinds.insert( k );
+    }
+
+    auto selected = [&]( const SCH_ITEM* aItem )
+    {
+        return ( kinds.empty() || kinds.count( noteKind( aItem ) ) ) && ( !area || area->Contains( aItem->GetBoundingBox() ) );
+    };
+
+    const bool selecting = area || !kinds.empty() || only;
+    const bool listing = req.add().empty() && req.edit().empty() && req.remove().empty() && req.move_by().empty()
+                         && !req.remove_selected();
+
+    if( listing )
+    {
+        for( const NOTE& n : notes )
+        {
+            if( selected( n.item ) )
+                describeNote( n.item, n.place->path, out.add_items() );
+        }
+
+        return out;
+    }
+
+    auto find = [&]( const SchTextSpec& aSpec, std::string& aWhy ) -> const NOTE*
+    {
+        std::vector<const NOTE*> hits;
+        std::string              id = aSpec.id();
+        std::transform( id.begin(), id.end(), id.begin(), ::tolower );
+
+        for( const NOTE& n : notes )
+        {
+            bool hit = !id.empty() ? n.item->m_Uuid.AsStdString().rfind( id, 0 ) == 0
+                                   : ( n.item->Type() == SCH_TEXT_T || n.item->Type() == SCH_TEXTBOX_T )
+                                             && dynamic_cast<const EDA_TEXT*>( n.item )->GetText() == wx( aSpec.match() );
+
+            if( hit )
+                hits.push_back( &n );
+        }
+
+        std::string what = !id.empty() ? "id " + aSpec.id() : "\"" + aSpec.match() + "\"";
+
+        if( id.empty() && aSpec.match().empty() )
+            aWhy = "(no id or match)";
+        else if( hits.empty() )
+            aWhy = what + " (no such text or graphic" + ( only ? " on that sheet" : "" ) + ")";
+        else if( hits.size() > 1 )
+            aWhy = what + " (" + std::to_string( hits.size() ) + " items: give the id)";
+
+        return hits.size() == 1 ? hits.front() : nullptr;
+    };
+
+    // a spec onto an item (aNew: defaults for what is not given)
+    auto apply = [&]( SCH_ITEM* aItem, const SchTextSpec& aSpec, bool aNew, std::string& aErr )
+    {
+        const std::string kind = noteKind( aItem );
+        EDA_TEXT*         text = dynamic_cast<EDA_TEXT*>( aItem );
+
+        if( !aNew && !aSpec.kind().empty() && aSpec.kind() != kind )
+        {
+            aErr = "a " + kind + " stays one (remove it and add a " + aSpec.kind() + ")";
+            return;
+        }
+
+        if( !text && ( aSpec.has_text() || aSpec.has_size() || aSpec.has_angle() || aSpec.has_justify() || aSpec.has_bold()
+                       || aSpec.has_italic() ) )
+        {
+            aErr = "a " + kind + " has no text (text, size, angle, justify are a text's or a text box's)";
+            return;
+        }
+
+        if( aSpec.points_size() % 2 )
+        {
+            aErr = "points are [x, y] pairs";
+            return;
+        }
+
+        std::vector<VECTOR2I> p;
+
+        for( int i = 0; i + 1 < aSpec.points_size(); i += 2 )
+            p.emplace_back( iu( aSpec.points( i ) ), iu( aSpec.points( i + 1 ) ) );
+
+        if( aNew && p.empty() )
+        {
+            aErr = kind == "text" ? "give at [x, y]" : "give points";
+            return;
+        }
+
+        auto need = [&]( size_t aCount, const char* aWhat )
+        {
+            if( p.size() != aCount )
+                aErr = "a " + kind + " takes " + aWhat;
+
+            return p.size() == aCount;
+        };
+
+        if( !p.empty() )
+        {
+            if( kind == "text" )
+            {
+                if( !need( 1, "one point (at)" ) )
+                    return;
+
+                static_cast<SCH_TEXT*>( aItem )->SetPosition( p[0] );
+            }
+            else if( kind == "textbox" || kind == "rect" )
+            {
+                if( !need( 2, "two corners [[x0, y0], [x1, y1]]" ) )
+                    return;
+
+                VECTOR2I lo( std::min( p[0].x, p[1].x ), std::min( p[0].y, p[1].y ) );
+                VECTOR2I hi( std::max( p[0].x, p[1].x ), std::max( p[0].y, p[1].y ) );
+
+                if( hi.x - lo.x < iu( 0.5 ) || hi.y - lo.y < iu( 0.5 ) )
+                {
+                    aErr = "a " + kind + " of at least 0.5 x 0.5 mm";
+                    return;
+                }
+
+                static_cast<SCH_SHAPE*>( aItem )->SetStart( lo );
+                static_cast<SCH_SHAPE*>( aItem )->SetEnd( hi );
+            }
+            else if( kind == "line" )
+            {
+                if( !need( 2, "two points (more: a poly)" ) )
+                    return;
+
+                if( p[0] == p[1] )
+                {
+                    aErr = "a line's two points are the same";
+                    return;
+                }
+
+                static_cast<SCH_LINE*>( aItem )->SetStartPoint( p[0] );
+                static_cast<SCH_LINE*>( aItem )->SetEndPoint( p[1] );
+            }
+            else if( kind == "arc" )
+            {
+                if( !need( 3, "three points: start, one on the arc, end" ) )
+                    return;
+
+                VECTOR2L a = p[1] - p[0], c = p[2] - p[0];
+
+                if( std::abs( (double) a.x * c.y - (double) a.y * c.x ) < iu( 0.01 ) * (double) std::max<long long>( 1, c.EuclideanNorm() ) )
+                {
+                    aErr = "an arc's three points are on one line";
+                    return;
+                }
+
+                static_cast<SCH_SHAPE*>( aItem )->SetArcGeometry( p[0], p[1], p[2] );
+            }
+            else if( kind == "circle" )
+            {
+                if( !need( 1, "its centre [[x, y]] and radius" ) )
+                    return;
+
+                auto* s = static_cast<SCH_SHAPE*>( aItem );
+                int   r = aSpec.has_radius() ? iu( aSpec.radius() ) : s->GetRadius();
+                s->SetCenter( p[0] );
+                s->SetEnd( p[0] + VECTOR2I( r, 0 ) );
+            }
+            else if( kind == "poly" )
+            {
+                if( p.size() < 2 )
+                {
+                    aErr = "a poly takes 2 or more points";
+                    return;
+                }
+
+                static_cast<SCH_SHAPE*>( aItem )->SetPolyPoints( p );
+            }
+            else
+            {
+                aErr = "a " + kind + "'s points are not changed here (by moves it)";
+                return;
+            }
+        }
+
+        if( aSpec.has_radius() )
+        {
+            if( kind != "circle" || aSpec.radius() < 0.1 )
+            {
+                aErr = kind != "circle" ? "radius is a circle's" : "a circle's radius is at least 0.1 mm";
+                return;
+            }
+
+            if( p.empty() )
+            {
+                auto* s = static_cast<SCH_SHAPE*>( aItem );
+                s->SetEnd( s->GetCenter() + VECTOR2I( iu( aSpec.radius() ), 0 ) );
+            }
+        }
+        else if( aNew && kind == "circle" )
+        {
+            aErr = "a circle takes a radius";
+            return;
+        }
+
+        if( aSpec.has_text() )
+        {
+            if( aSpec.text().empty() && kind == "text" )
+            {
+                aErr = "a text is not empty (remove takes one away)";
+                return;
+            }
+
+            text->SetText( wx( aSpec.text() ) );
+        }
+        else if( aNew && kind == "text" )
+        {
+            aErr = "give the text";
+            return;
+        }
+
+        if( aSpec.has_size() )
+        {
+            if( aSpec.size() < 0.2 || aSpec.size() > 50 )
+            {
+                aErr = "size is the text height in mm (0.2 - 50; KiCad's default 1.27)";
+                return;
+            }
+
+            text->SetTextSize( VECTOR2I( iu( aSpec.size() ), iu( aSpec.size() ) ) );
+        }
+
+        if( aSpec.has_angle() )
+        {
+            int a = (int) std::lround( aSpec.angle() );
+
+            if( a != aSpec.angle() || ( a % 90 ) || a < 0 || a > 270 )
+            {
+                aErr = "angle is 0, 90, 180 or 270";
+                return;
+            }
+
+            // a schematic text reads left to right or bottom to top: 180 / 270 are 0 / 90 justified the other way
+            text->SetTextAngle( a % 180 ? ANGLE_VERTICAL : ANGLE_HORIZONTAL );
+
+            if( a >= 180 && !aSpec.has_justify() )
+                text->SetHorizJustify( GR_TEXT_H_ALIGN_RIGHT );
+        }
+
+        if( aSpec.has_justify() )
+        {
+            if( aSpec.justify() == "left" )
+                text->SetHorizJustify( GR_TEXT_H_ALIGN_LEFT );
+            else if( aSpec.justify() == "right" )
+                text->SetHorizJustify( GR_TEXT_H_ALIGN_RIGHT );
+            else if( aSpec.justify() == "center" )
+                text->SetHorizJustify( GR_TEXT_H_ALIGN_CENTER );
+            else
+            {
+                aErr = "justify is left, center or right";
+                return;
+            }
+        }
+
+        if( aSpec.has_bold() )
+            text->SetBold( aSpec.bold() );
+
+        if( aSpec.has_italic() )
+            text->SetItalic( aSpec.italic() );
+
+        if( aSpec.has_width() || aSpec.has_style() )
+        {
+            if( kind == "text" )
+            {
+                aErr = "width / style are a line's or a shape's";
+                return;
+            }
+
+            if( aSpec.has_width() && ( aSpec.width() < 0 || aSpec.width() > 5 ) )
+            {
+                aErr = "width is the line's, 0 (the default) - 5 mm";
+                return;
+            }
+
+            static const std::map<std::string, LINE_STYLE> styles = { { "solid", LINE_STYLE::SOLID }, { "dash", LINE_STYLE::DASH },
+                                                                      { "dot", LINE_STYLE::DOT }, { "dash_dot", LINE_STYLE::DASHDOT } };
+            auto style = styles.find( aSpec.style() );
+
+            if( aSpec.has_style() && style == styles.end() )
+            {
+                aErr = "style is solid, dash, dot or dash_dot";
+                return;
+            }
+
+            STROKE_PARAMS stroke = aItem->Type() == SCH_LINE_T ? static_cast<SCH_LINE*>( aItem )->GetStroke()
+                                                               : static_cast<SCH_SHAPE*>( aItem )->GetStroke();
+
+            if( aSpec.has_width() )
+                stroke.SetWidth( iu( aSpec.width() ) );
+
+            if( aSpec.has_style() )
+                stroke.SetLineStyle( style->second );
+
+            if( aItem->Type() == SCH_LINE_T )
+                static_cast<SCH_LINE*>( aItem )->SetStroke( stroke );
+            else
+                static_cast<SCH_SHAPE*>( aItem )->SetStroke( stroke );
+        }
+
+        if( aSpec.has_fill() )
+        {
+            if( kind != "rect" && kind != "circle" && kind != "poly" && kind != "textbox" )
+            {
+                aErr = "fill is for a rect, circle, poly or text box";
+                return;
+            }
+
+            static_cast<SCH_SHAPE*>( aItem )->SetFillMode( aSpec.fill() ? FILL_T::FILLED_SHAPE : FILL_T::NO_FILL );
+        }
+
+        if( aSpec.by_size() == 2 )
+            aItem->Move( VECTOR2I( iu( aSpec.by( 0 ) ), iu( aSpec.by( 1 ) ) ) );
+        else if( aSpec.by_size() )
+            aErr = "by is [dx, dy] mm";
+    };
+
+    std::set<SCH_ITEM*>                               touched;
+    std::vector<std::pair<const NOTE*, const SchTextSpec*>> edits;
+    std::vector<std::pair<const NOTE*, VECTOR2I>>     moves;
+    std::vector<const NOTE*>                          removes;
+
+    auto claim = [&]( const NOTE* aNote ) -> std::string
+    {
+        return touched.insert( aNote->item ).second ? "" : "the " + noteKind( aNote->item ) + " " + noteId( aNote->item ) + " is named twice in one call";
+    };
+
+    for( const SchTextSpec& s : req.edit() )
+    {
+        std::string why;
+
+        if( const NOTE* n = find( s, why ) )
+        {
+            if( std::string twice = claim( n ); !twice.empty() )
+                return bad( twice );
+
+            // checked on a copy: a bad value changes nothing
+            std::unique_ptr<SCH_ITEM> copy( static_cast<SCH_ITEM*>( n->item->Clone() ) );
+            apply( copy.get(), s, false, why );
+
+            if( !why.empty() )
+                return bad( noteId( n->item ) + ": " + why );
+
+            edits.emplace_back( n, &s );
+        }
+        else
+        {
+            out.add_missing( why );
+        }
+    }
+
+    for( const SchTextSpec& s : req.remove() )
+    {
+        std::string why;
+
+        if( const NOTE* n = find( s, why ) )
+        {
+            if( std::string twice = claim( n ); !twice.empty() )
+                return bad( twice );
+
+            removes.push_back( n );
+        }
+        else
+        {
+            out.add_missing( why );
+        }
+    }
+
+    if( !req.move_by().empty() || req.remove_selected() )
+    {
+        if( !req.move_by().empty() && req.remove_selected() )
+            return bad( "move_by or remove_selected, not both" );
+
+        if( !area && kinds.empty() )
+            return bad( "which items: area [x0, y0, x1, y1] and / or kinds (and sheet); everything wholly inside is chosen" );
+
+        if( !req.move_by().empty() && req.move_by_size() != 2 )
+            return bad( "move_by is [dx, dy] mm" );
+
+        int count = 0;
+
+        for( const NOTE& n : notes )
+        {
+            if( !selected( n.item ) )
+                continue;
+
+            if( std::string twice = claim( &n ); !twice.empty() )
+                return bad( twice + " (in the selection too)" );
+
+            if( req.remove_selected() )
+                removes.push_back( &n );
+            else
+                moves.emplace_back( &n, VECTOR2I( iu( req.move_by( 0 ) ), iu( req.move_by( 1 ) ) ) );
+
+            count++;
+        }
+
+        if( !count )
+            out.add_notes( "nothing is wholly inside the selection" );
+        else if( !req.move_by().empty() )
+            out.set_moved( count );
+    }
+
+    // new items, on the sheet asked (default the root)
+    SCH_SCREEN* target = only ? only->LastScreen() : schematic()->Hierarchy().front().LastScreen();
+    std::string targetPath = only ? str( only->PathHumanReadable() ) : std::string( "/" );
+    std::vector<std::unique_ptr<SCH_ITEM>> made;
+
+    for( int i = 0; i < req.add_size(); ++i )
+    {
+        const SchTextSpec& s = req.add( i );
+        std::string        kind = s.kind().empty() ? ( s.has_text() && s.points_size() == 2 ? "text" : "" ) : s.kind();
+        std::unique_ptr<SCH_ITEM> item;
+
+        if( kind == "text" )
+        {
+            // as the editor puts a text down: left justified, reading from where it is placed
+            item = std::make_unique<SCH_TEXT>( VECTOR2I( 0, 0 ), wxEmptyString, LAYER_NOTES );
+            static_cast<SCH_TEXT*>( item.get() )->SetHorizJustify( GR_TEXT_H_ALIGN_LEFT );
+        }
+        else if( kind == "textbox" )
+            item = std::make_unique<SCH_TEXTBOX>( LAYER_NOTES, 0, FILL_T::NO_FILL, wxEmptyString );
+        else if( kind == "rect" )
+            item = std::make_unique<SCH_SHAPE>( SHAPE_T::RECTANGLE, LAYER_NOTES );
+        else if( kind == "circle" )
+            item = std::make_unique<SCH_SHAPE>( SHAPE_T::CIRCLE, LAYER_NOTES );
+        else if( kind == "arc" )
+            item = std::make_unique<SCH_SHAPE>( SHAPE_T::ARC, LAYER_NOTES );
+        else if( kind == "poly" )
+            item = std::make_unique<SCH_SHAPE>( SHAPE_T::POLY, LAYER_NOTES );
+        else if( kind == "line" )
+            item = std::make_unique<SCH_LINE>( VECTOR2I( 0, 0 ), LAYER_NOTES );
+        else
+            return bad( "add " + std::to_string( i + 1 ) + ": kind is text, textbox, rect, circle, arc, poly or line" );
+
+        if( s.by_size() )
+            return bad( "add " + std::to_string( i + 1 ) + ": points place it (by is for edit)" );
+
+        std::string err;
+        apply( item.get(), s, true, err );
+
+        if( !err.empty() )
+            return bad( "add " + std::to_string( i + 1 ) + " (" + kind + "): " + err );
+
+        made.push_back( std::move( item ) );
+    }
+
+    if( made.empty() && edits.empty() && moves.empty() && removes.empty() )
+        return out;
+
+    kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
+    std::set<SCH_SCREEN*>     screens;
+    std::vector<std::pair<SCH_ITEM*, std::string>> shown;   // to describe after
+
+    for( const NOTE* n : removes )
+    {
+        out.add_removed( noteId( n->item ) + " " + noteKind( n->item )
+                         + ( n->item->Type() == SCH_TEXT_T ? " \"" + str( static_cast<SCH_TEXT*>( n->item )->GetText() ) + "\"" : "" ) );
+        commit.Remove( n->item, n->place->screen );
+        screens.insert( n->place->screen );
+    }
+
+    for( auto& [n, s] : edits )
+    {
+        std::string ignored;
+        commit.Modify( n->item, n->place->screen );
+        apply( n->item, *s, false, ignored );
+        screens.insert( n->place->screen );
+        shown.emplace_back( n->item, n->place->path );
+    }
+
+    for( auto& [n, d] : moves )
+    {
+        commit.Modify( n->item, n->place->screen );
+        n->item->Move( d );
+        screens.insert( n->place->screen );
+        shown.emplace_back( n->item, n->place->path );
+    }
+
+    for( std::unique_ptr<SCH_ITEM>& item : made )
+    {
+        shown.emplace_back( item.get(), targetPath );
+        commit.Add( item.release(), target );
+        screens.insert( target );
+    }
+
+    std::string label;
+
+    if( !made.empty() )
+        label += std::to_string( made.size() ) + " added";
+
+    if( !edits.empty() )
+        label += ( label.empty() ? "" : ", " ) + std::to_string( edits.size() ) + " changed";
+
+    if( !moves.empty() )
+        label += ( label.empty() ? "" : ", " ) + std::to_string( moves.size() ) + " moved";
+
+    if( !removes.empty() )
+        label += ( label.empty() ? "" : ", " ) + std::to_string( removes.size() ) + " removed";
+
+    out.set_history_label( "schematic notes: " + label );
+    pushRecorded( commit, wx( out.history_label() ) );
+    announce( wxS( "Agent: " ) + wx( out.history_label() ) );
+
+    for( auto& [item, path] : shown )
+        describeNote( item, path, out.add_items() );
+
+    for( SCH_SCREEN* screen : screens )
+    {
+        if( std::string shared = sharedNote( schematic()->Hierarchy(), screen ); !shared.empty() )
+            out.add_notes( shared );
     }
 
     return out;

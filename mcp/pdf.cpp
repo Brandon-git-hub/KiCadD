@@ -1453,11 +1453,18 @@ TOOL_RESULT pdfFind( const json& a )
     {
         try
         {
-            re = std::regex( q.substr( 1, q.size() - 2 ), std::regex::icase );
+            // ECMAScript, case ignored already: an inline (?i) (PCRE / Python) is taken off, not refused
+            std::string body = q.substr( 1, q.size() - 2 );
+
+            if( body.rfind( "(?i)", 0 ) == 0 )
+                body = body.substr( 4 );
+
+            re = std::regex( body, std::regex::icase );
         }
         catch( const std::regex_error& )
         {
-            return { "text: a bad regular expression: " + q, true };
+            return { "text: a bad regular expression: " + q + " (ECMAScript syntax, case ignored; no inline flags "
+                     "such as (?s) or lookbehind)", true };
         }
     }
 
@@ -1528,7 +1535,52 @@ TOOL_RESULT pdfRender( const json& a )
     if( std::string why = useDoc( a.value( "path", std::string() ) ); !why.empty() )
         return { why, true };
 
-    const int page = a.value( "page", 1 );
+    int         page = a.value( "page", 1 );
+    std::string note;
+
+    // around a text with no page given: the first page it is on (beta.23: it looked on page 1 only)
+    if( !a.contains( "page" ) && a.contains( "around" ) && a["around"].is_string() && g_doc->pages > 1 )
+    {
+        std::string lq = a["around"].get<std::string>();
+        std::transform( lq.begin(), lq.end(), lq.begin(), ::tolower );
+        std::vector<std::pair<int, int>> exact, partial;   // (page, times)
+
+        for( int pi = 0; pi < g_doc->pages; ++pi )
+        {
+            int e = 0, p = 0;
+
+            for( const WORD& w : pageData( pi )->words )
+            {
+                std::string lw = w.text;
+                std::transform( lw.begin(), lw.end(), lw.begin(), ::tolower );
+                e += lw == lq;
+                p += lw.find( lq ) != std::string::npos;
+            }
+
+            if( e )
+                exact.emplace_back( pi + 1, e );
+            else if( p )
+                partial.emplace_back( pi + 1, p );
+        }
+
+        const auto& on = !exact.empty() ? exact : partial;
+
+        if( on.empty() )
+            return { "around: \"" + a["around"].get<std::string>() + "\" is on none of the " + std::to_string( g_doc->pages )
+                             + " pages (pdf_find for spellings)", true };
+
+        page = on.front().first;
+
+        if( on.size() > 1 )
+        {
+            note = "\"" + a["around"].get<std::string>() + "\" is on pages";
+
+            for( const auto& [pg, n] : on )
+                note += " " + std::to_string( pg ) + ( n > 1 ? " (" + std::to_string( n ) + " times)" : "" );
+
+            note += ": this is page " + std::to_string( page ) + " (give page for another)";
+        }
+    }
 
     if( page < 1 || page > g_doc->pages )
         return { "page: 1.." + std::to_string( g_doc->pages ) + "; got " + std::to_string( page ), true };
@@ -1536,7 +1588,6 @@ TOOL_RESULT pdfRender( const json& a )
     auto pd = pageData( page - 1 );
     BOX  region{ 0, 0, pd->w, pd->h };
     bool whole = true;
-    std::string note;
 
     if( a.contains( "region" ) )
     {
@@ -1600,8 +1651,8 @@ TOOL_RESULT pdfRender( const json& a )
                 return { "around: \"" + q + "\" is not on page " + std::to_string( page ) + " (pdf_find looks on every page)", true };
 
             if( count > 1 )
-                note = "\"" + q + "\" is on page " + std::to_string( page ) + " " + std::to_string( count )
-                       + " times: this is the first (pdf_find lists them; give around [x, y])";
+                note += std::string( note.empty() ? "" : "; " ) + "\"" + q + "\" is on page " + std::to_string( page ) + " "
+                        + std::to_string( count ) + " times: this is the first (pdf_find lists them; give around [x, y])";
 
             c = best->box.centre();
         }
@@ -4441,12 +4492,12 @@ void AddPdfTools( std::vector<TOOL>& aTools )
 
     aTools.push_back( { "pdf_render",
             "A PDF page, or part of one, as a picture: region [x0, y0, x1, y1] (mm from the page's top-left, as "
-            "pdf_find / pdf_nets give them) or around a text (\"U3\", the first one on the page) or a point [x, y] "
+            "pdf_find / pdf_nets give them) or around a text (\"U3\": the first one; no page given: on the first page it is on) or a point [x, y] "
             "with size [w, h] mm (default 60 x 40). dpi default 110 for the whole page, 300 for a region (at most "
             "2400 px a side). Look before trusting a guess: a label between two wires, an off-page name, a ground "
             "symbol without a name.",
             json::object(), pdfRender, "",
-            with( { Integer( "page", "1-based" ).Range( 1 ).Default( 1 ),
+            with( { Integer( "page", "default 1 / around's" ).Range( 1 ),
                     Array( "region", Number( "" ), "[x0, y0, x1, y1] mm" ),
                     Any( "around", { "string", "array" }, "a text, or [x, y] mm" ),
                     Any( "size", { "number", "array" }, "[w, h] mm (default [60, 40])" ),
@@ -4454,7 +4505,8 @@ void AddPdfTools( std::vector<TOOL>& aTools )
 
     aTools.push_back( { "pdf_find",
             "Find text on a PDF's pages: references, net names, values, part numbers. A substring blind to case "
-            "unless exact; * ? as globs; /re/ a regular expression. Each hit: the word, its page and centre (mm from "
+            "unless exact; * ? as globs; /re/ a regular expression (ECMAScript, case ignored too: /^fig/ finds Fig; "
+            "a leading (?i) is allowed and does nothing). Each hit: the word, its page and centre (mm from "
             "the top-left), colour and height. Then pdf_render around it to see it.",
             json::object(), pdfFind, "",
             with( { String( "text" ).Required(), Integer( "page", "default: all" ).Range( 1 ),

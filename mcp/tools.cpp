@@ -10,6 +10,7 @@
 #include "sim.h"
 
 #include <algorithm>
+#include <climits>
 #include <fstream>
 #include <cctype>
 #include <set>
@@ -1465,6 +1466,7 @@ TOOL_RESULT addFootprint( IPC_CLIENT& aIpc, const json& aArgs )
 
     req.set_lib_id( str( "footprint" ) );
     req.set_lcsc( str( "lcsc" ) );
+    req.set_keep_silk( aArgs.contains( "trim_silk" ) && aArgs["trim_silk"].is_boolean() && !aArgs["trim_silk"].get<bool>() );
     req.set_like( str( "like" ) );
     req.set_ref( str( "ref" ) );
     req.set_value( str( "value" ) );
@@ -1514,6 +1516,7 @@ TOOL_RESULT lcscFetch( IPC_CLIENT& aIpc, const json& aArgs )
     req.set_lcsc( aArgs["lcsc"].get<std::string>() );
     req.set_refresh( aArgs.contains( "refresh" ) && aArgs["refresh"].is_boolean() && aArgs["refresh"].get<bool>() );
     req.set_no_model( aArgs.contains( "model" ) && aArgs["model"].is_boolean() && !aArgs["model"].get<bool>() );
+    req.set_keep_silk( aArgs.contains( "trim_silk" ) && aArgs["trim_silk"].is_boolean() && !aArgs["trim_silk"].get<bool>() );
 
     if( aArgs.contains( "unnumbered_pads" ) && aArgs["unnumbered_pads"].is_string() )
         req.set_unnumbered_pads( aArgs["unnumbered_pads"].get<std::string>() );
@@ -1635,8 +1638,16 @@ TOOL_RESULT pcbSetFields( IPC_CLIENT& aIpc, const json& aArgs )
         kb::FpFieldEdit* e = req.add_parts();
         e->set_ref( aRef );
 
-        for( const auto& [key, v] : aSet.items() )
+        for( const auto& [rawKey, v] : aSet.items() )
         {
+            // the attributes in any case when true / false ("DNP": true is dnp; beta.23); a string
+            // value stays a field of that name
+            std::string key = rawKey, lower = rawKey;
+            std::transform( lower.begin(), lower.end(), lower.begin(), ::tolower );
+
+            if( v.is_boolean() && ( lower == "dnp" || lower == "exclude_from_bom" || lower == "exclude_from_pos" ) )
+                key = lower;
+
             if( key == "dnp" || key == "exclude_from_bom" || key == "exclude_from_pos" )
             {
                 if( !v.is_boolean() )
@@ -2000,8 +2011,16 @@ TOOL_RESULT zonesTool( IPC_CLIENT& aIpc, const json& aArgs )
     req.set_remove( aArgs.value( "remove", false ) );
     double d;
 
+    // outline "board": the zones chosen to the board outline (beta.23)
+    if( aArgs.contains( "outline" ) && aArgs["outline"] == "board" )
+    {
+        if( aArgs.contains( "rect" ) )
+            return error( "outline \"board\" or rect, not both" );
+
+        req.set_outline_board( true );
+    }
     // outline: [[x, y], ...] or rect [x0, y0, x1, y1] (mm) for the one zone chosen
-    if( aArgs.contains( "rect" ) || aArgs.contains( "outline" ) )
+    else if( aArgs.contains( "rect" ) || aArgs.contains( "outline" ) )
     {
         std::vector<std::pair<double, double>> pts;
 
@@ -2111,6 +2130,14 @@ TOOL_RESULT zonesTool( IPC_CLIENT& aIpc, const json& aArgs )
 
     std::string t;
 
+    if( req.outline_board() && r.history_label().empty() )
+    {
+        for( const std::string& n : r.notes() )
+            t += n + "\n";
+
+        return { t.empty() ? "nothing changed\n" : "nothing changed: " + t };
+    }
+
     if( !r.history_label().empty() )
     {
         t = r.history_label() + " (undo takes it back)\n";
@@ -2191,6 +2218,28 @@ bool outlineShape( const json& aObj, kb::OutlineShape& aOut, std::string& aErr )
         }
     }
 
+    if( aObj.contains( "polygon" ) )
+    {
+        const json& poly = aObj["polygon"];
+
+        for( const json& p : poly.is_array() ? poly : json::array( { nullptr } ) )
+        {
+            if( !p.is_array() || p.size() < 2 || p.size() > 3
+                || !std::all_of( p.begin(), p.end(), []( const json& v ) { return v.is_number(); } ) )
+            {
+                aErr = "polygon: [[x, y], [x, y, r], ...] mm (r rounds that corner)";
+                return false;
+            }
+
+            kb::OutlineVertex* v = aOut.add_polygon();
+            v->set_x( p[0].get<double>() );
+            v->set_y( p[1].get<double>() );
+
+            if( p.size() == 3 )
+                v->set_r( p[2].get<double>() );
+        }
+    }
+
     double r = 0;
 
     if( getNumber( aObj, "corner_radius", r ) )
@@ -2205,16 +2254,19 @@ TOOL_RESULT boardOutline( IPC_CLIENT& aIpc, const json& aArgs )
     kb::BoardOutline req;
     std::string      err;
 
-    if( aArgs.contains( "rect" ) || aArgs.contains( "circle" ) )
+    if( aArgs.contains( "rect" ) || aArgs.contains( "circle" ) || aArgs.contains( "polygon" ) )
     {
         if( !outlineShape( aArgs, *req.mutable_outline(), err ) )
             return error( err );
     }
 
+    if( aArgs.contains( "zones_follow" ) && aArgs["zones_follow"].is_boolean() )
+        req.set_zones_follow( aArgs["zones_follow"].get<bool>() );
+
     if( aArgs.contains( "cutouts" ) )
     {
         if( !aArgs["cutouts"].is_array() )
-            return error( "cutouts: [{\"rect\": [x0, y0, x1, y1], \"corner_radius\": r} | {\"circle\": [cx, cy, d]}]" );
+            return error( "cutouts: [{\"rect\": [x0, y0, x1, y1], \"corner_radius\": r} | {\"circle\": [cx, cy, d]} | {\"polygon\": [[x, y], ...]}]" );
 
         for( const json& c : aArgs["cutouts"] )
         {
@@ -2301,10 +2353,22 @@ TOOL_RESULT boardOutline( IPC_CLIENT& aIpc, const json& aArgs )
     for( const std::string& p : r.problems() )
         t += "warning: " + p + "\n";
 
+    bool followed = false;
+
+    for( const std::string& z : r.zones() )
+    {
+        t += "zone " + z + "\n";
+        followed |= z.rfind( "followed", 0 ) == 0;
+    }
+
     if( r.history_label().empty() )
         return { t + "nothing changed\n" };
 
     t += "undo takes it back: \"" + r.history_label() + "\"; zones create for a pour, refill_zones after moving parts\n";
+
+    if( followed )
+        t += refillZones( aIpc ).text;
+
     return { t };
 }
 
@@ -2359,10 +2423,23 @@ TOOL_RESULT boardTransform( IPC_CLIENT& aIpc, const json& aArgs )
 }
 
 
-TOOL_RESULT pcbText( IPC_CLIENT& aIpc, const json& aArgs )
+TOOL_RESULT pcbShapes( IPC_CLIENT& aIpc, const json& aArgs, bool aShapes )
 {
     kb::PcbText req;
     std::string bad;
+
+    auto pair = [&]( const json& aIn, const char* aKey, google::protobuf::RepeatedField<double>* aTo, const std::string& aWhat )
+    {
+        if( !aIn.contains( aKey ) )
+            return;
+
+        const json& v = aIn[aKey];
+
+        if( !v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number() )
+            bad = aWhat + ": " + aKey + " is [x, y] mm";
+        else
+            aTo->Add( v[0].get<double>() ), aTo->Add( v[1].get<double>() );
+    };
 
     auto spec = [&]( const json& aIn, kb::PcbTextSpec* aOut, const std::string& aWhat )
     {
@@ -2378,19 +2455,6 @@ TOOL_RESULT pcbText( IPC_CLIENT& aIpc, const json& aArgs )
             return;
         }
 
-        auto pair = [&]( const char* aKey, google::protobuf::RepeatedField<double>* aTo )
-        {
-            if( !aIn.contains( aKey ) )
-                return;
-
-            const json& v = aIn[aKey];
-
-            if( !v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number() )
-                bad = aWhat + ": " + aKey + " is [x, y] mm";
-            else
-                aTo->Add( v[0].get<double>() ), aTo->Add( v[1].get<double>() );
-        };
-
         double d = 0;
         aOut->set_id( aIn.value( "id", std::string() ) );
         aOut->set_match( aIn.value( "match", std::string() ) );
@@ -2403,28 +2467,132 @@ TOOL_RESULT pcbText( IPC_CLIENT& aIpc, const json& aArgs )
         if( getNumber( aIn, "angle", d ) )     aOut->set_angle( d );
         if( aIn.contains( "locked" ) && aIn["locked"].is_boolean() ) aOut->set_locked( aIn["locked"].get<bool>() );
 
-        pair( "at", aOut->mutable_at() );
-        pair( "by", aOut->mutable_by() );
+        pair( aIn, "at", aOut->mutable_at(), aWhat );
+        pair( aIn, "by", aOut->mutable_by(), aWhat );
     };
 
-    auto list = [&]( const char* aKey, auto aAdd )
+    auto shapeSpec = [&]( const json& aIn, kb::PcbShapeSpec* aOut, const std::string& aWhat )
     {
-        if( !aArgs.contains( aKey ) )
-            return;
+        double d = 0;
+        aOut->set_id( aIn.value( "id", std::string() ) );
+        aOut->set_kind( aIn.value( "kind", std::string() ) );
 
-        const json& v = aArgs[aKey];
+        if( aIn.contains( "layer" ) )                 aOut->set_layer( aIn.value( "layer", std::string() ) );
+        if( getNumber( aIn, "radius", d ) )           aOut->set_radius( d );
+        if( getNumber( aIn, "width", d ) )            aOut->set_width( d );
+        if( getNumber( aIn, "corner_radius", d ) )    aOut->set_corner_radius( d );
+        if( aIn.contains( "fill" ) && aIn["fill"].is_boolean() )     aOut->set_fill( aIn["fill"].get<bool>() );
+        if( aIn.contains( "locked" ) && aIn["locked"].is_boolean() ) aOut->set_locked( aIn["locked"].get<bool>() );
 
-        if( v.is_array() )
-            for( const json& s : v )
-                spec( s, aAdd(), aKey );
-        else
-            spec( v, aAdd(), aKey );
+        if( aIn.contains( "points" ) )
+        {
+            const json& pts = aIn["points"];
+
+            if( !pts.is_array() )
+                bad = aWhat + ": points is [[x, y], ...] mm";
+
+            for( const json& p : pts.is_array() ? pts : json::array() )
+            {
+                if( !p.is_array() || p.size() != 2 || !p[0].is_number() || !p[1].is_number() )
+                {
+                    bad = aWhat + ": points is [[x, y], ...] mm";
+                    break;
+                }
+
+                aOut->add_points( p[0].get<double>() );
+                aOut->add_points( p[1].get<double>() );
+            }
+        }
+
+        pair( aIn, "by", aOut->mutable_by(), aWhat );
     };
 
-    list( "add", [&]() { return req.add_add(); } );
-    list( "edit", [&]() { return req.add_edit(); } );
-    list( "remove", [&]() { return req.add_remove(); } );
+    // a shape's own keys (a text's are text, match, at, size, thickness, angle, justify)
+    auto isShape = []( const json& aIn )
+    {
+        if( !aIn.is_object() )
+            return false;
+
+        for( const char* k : { "kind", "points", "radius", "width", "fill", "corner_radius" } )
+        {
+            if( aIn.contains( k ) )
+                return !( std::string( k ) == "kind" && aIn["kind"] == "text" );
+        }
+
+        return false;
+    };
+
+    auto items = [&]( const char* aKey )
+    {
+        json v = aArgs.contains( aKey ) ? aArgs[aKey] : json::array();
+        return v.is_array() ? v : json::array( { v } );
+    };
+
+    int n = 0;
+
+    for( const json& s : items( "add" ) )
+    {
+        std::string what = "add " + std::to_string( ++n );
+
+        if( isShape( s ) )
+            shapeSpec( s, req.add_add_shapes(), what );
+        else
+            spec( s, req.add_add(), what );
+    }
+
+    n = 0;
+
+    for( const json& s : items( "edit" ) )
+    {
+        std::string what = "edit " + std::to_string( ++n );
+
+        if( isShape( s ) )
+            shapeSpec( s, req.add_edit_shapes(), what );
+        else
+            spec( s, req.add_edit(), what );   // a shape's id with only by / layer / locked: the server tells
+    }
+
+    for( const json& s : items( "remove" ) )
+    {
+        if( s.is_string() )
+            req.add_remove_ids( s.get<std::string>() );
+        else if( s.is_object() && s.contains( "id" ) && !s.contains( "match" ) )
+            req.add_remove_ids( s.value( "id", std::string() ) );
+        else
+            spec( s, req.add_remove(), "remove" );
+    }
+
     req.set_layer( aArgs.value( "layer", std::string() ) );
+    req.set_shapes( aShapes );
+
+    for( const json& l : items( "layers" ) )
+    {
+        if( l.is_string() )
+            req.add_layers( l.get<std::string>() );
+    }
+
+    for( const json& k : items( "kinds" ) )
+    {
+        if( k.is_string() )
+            req.add_kinds( k.get<std::string>() );
+    }
+
+    if( aArgs.contains( "area" ) )
+    {
+        const json& a = aArgs["area"];
+
+        if( !a.is_array() || a.size() != 4 )
+            bad = "area is [x0, y0, x1, y1] mm";
+        else
+            for( const json& v : a )
+                req.add_area( v.is_number() ? v.get<double>() : 0 );
+    }
+
+    pair( aArgs, "move_by", req.mutable_move_by(), "move_by" );
+    req.set_remove_selected( aArgs.value( "remove_selected", false ) );
+
+    if( aArgs.contains( "zones_follow" ) && aArgs["zones_follow"].is_boolean() )
+        req.set_zones_follow( aArgs["zones_follow"].get<bool>() );
 
     if( !bad.empty() )
         return error( bad );
@@ -2442,22 +2610,72 @@ TOOL_RESULT pcbText( IPC_CLIENT& aIpc, const json& aArgs )
         return std::string( buf );
     };
 
-    const bool  listing = req.add().empty() && req.edit().empty() && req.remove().empty();
+    const bool  listing = req.add().empty() && req.edit().empty() && req.remove().empty() && req.add_shapes().empty()
+                         && req.edit_shapes().empty() && req.remove_ids().empty() && req.move_by().empty()
+                         && !req.remove_selected();
+    const bool  detail = aArgs.value( "detail", false );
+    const int   cap = detail ? INT_MAX : 60;
     std::string t;
 
-    if( listing )
+    if( listing && !aShapes )
         t = r.texts().empty() ? "no board texts" + std::string( req.layer().empty() ? "" : " on " + req.layer() )
                               : std::to_string( r.texts_size() ) + " board text(s) (id text @x,y layer size[/thickness] ...):";
+    else if( listing )
+        t = r.texts().empty() && r.shapes().empty()
+                    ? std::string( "nothing there" )
+                    : std::to_string( r.shapes_size() ) + " shape(s) (id kind layer points mm, w=line width) and "
+                              + std::to_string( r.texts_size() ) + " text(s) (id text @x,y layer size/thickness):";
     else
         t = r.history_label().empty() ? "nothing changed" : r.history_label() + " (undo takes it back)";
 
+    // coordinates to the um, no trailing zeros (233.68, not 233.7)
+    auto mm = []( double aV )
+    {
+        char buf[32];
+        std::snprintf( buf, sizeof( buf ), "%.3f", aV );
+        std::string v = buf;
+        v.erase( v.find_last_not_of( '0' ) + 1 );
+
+        if( v.back() == '.' )
+            v.pop_back();
+
+        return v == "-0" ? std::string( "0" ) : v;
+    };
+
+    int shown = 0;
+
+    for( const kb::PcbShapeItem& s : r.shapes() )
+    {
+        if( shown++ >= cap )
+            break;
+
+        std::string pts;
+
+        for( int i = 0; i + 1 < s.points_size(); i += 2 )
+            pts += ( pts.empty() ? "" : " " ) + mm( s.points( i ) ) + "," + mm( s.points( i + 1 ) );
+
+        t += "\n  " + s.id() + " " + s.kind() + " " + s.layer() + " " + pts + ( s.radius() > 0 ? " r" + mm( s.radius() ) : "" )
+             + ( s.corner_radius() > 0 ? " corner " + mm( s.corner_radius() ) : "" ) + " w" + mm( s.width() )
+             + ( s.fill() ? " filled" : "" ) + ( s.locked() ? " locked" : "" )
+             + ( s.text().empty() ? "" : " \"" + s.text().substr( 0, 40 ) + "\"" );
+    }
+
     for( const kb::PcbTextItem& i : r.texts() )
     {
+        if( shown++ >= cap )
+            break;
+
         t += "\n  " + i.id() + " \"" + i.text() + "\"" + ( i.shown().empty() ? "" : " (shows \"" + i.shown() + "\")" )
              + " @" + num( i.x() ) + "," + num( i.y() ) + " " + i.layer() + " " + num( i.size() ) + "/" + num( i.thickness() )
              + ( i.angle() != 0 ? " " + num( i.angle() ) + "deg" : "" ) + ( i.justify() != "center" ? " " + i.justify() : "" )
              + ( i.mirrored() ? " mirrored" : "" ) + ( i.locked() ? " locked" : "" );
     }
+
+    if( shown > cap )
+        t += "\n  ... " + std::to_string( r.shapes_size() + r.texts_size() - cap ) + " more (area / layers / kinds narrow it; detail=true lists all)";
+
+    if( r.moved() )
+        t += "\nmoved " + std::to_string( r.moved() ) + " item(s)";
 
     for( const std::string& rm : r.removed() )
         t += "\n  removed " + rm;
@@ -2472,11 +2690,28 @@ TOOL_RESULT pcbText( IPC_CLIENT& aIpc, const json& aArgs )
         t.pop_back();
     }
 
-    for( const std::string& n : r.notes() )
-        t += "\nnote: " + n;
+    for( const std::string& e : r.edge() )
+        t += "\nEdge.Cuts: " + e;
 
-    if( listing && r.textboxes() )
-        t += "\n(" + std::to_string( r.textboxes() ) + " text box(es) too, not listed)";
+    bool followed = false;
+
+    for( const std::string& z : r.zones() )
+    {
+        t += "\nzone " + z;
+        followed |= z.rfind( "followed", 0 ) == 0;
+    }
+
+    for( const std::string& note : r.notes() )
+        t += "\nnote: " + note;
+
+    if( followed )
+    {
+        TOOL_RESULT f = refillZones( aIpc );
+        t += "\n" + f.text;
+    }
+
+    if( listing && !aShapes && r.textboxes() )
+        t += "\n(" + std::to_string( r.textboxes() ) + " text box(es) too, not listed: pcb_shapes lists them)";
 
     return { t + "\n", !listing && r.history_label().empty() && !r.missing().empty() };
 }
@@ -3940,7 +4175,7 @@ namespace
 
 /// project reload in the desktop editor: File > Revert for the board, and for the schematic
 /// when the Schematic Editor has it open; the editors show the files as they are on disk.
-TOOL_RESULT revertInEditor( IPC_CLIENT& aIpc, const std::string& aBoardFile )
+TOOL_RESULT revertInEditor( IPC_CLIENT& aIpc, const std::string& aBoardFile, const std::function<std::string()>& aLost )
 {
     namespace kc = kiapi::common::commands;
     namespace kt = kiapi::common::types;
@@ -3981,8 +4216,7 @@ TOOL_RESULT revertInEditor( IPC_CLIENT& aIpc, const std::string& aBoardFile )
     }
 
     TOOL_RESULT r = boardSummary( aIpc );
-    r.text = "reloaded " + fs::path( aBoardFile ).filename().string() + " from disk in the editor (the agent's "
-             "undo history starts over)\n" + note + r.text;
+    r.text = "reloaded " + fs::path( aBoardFile ).filename().string() + " from disk in the editor " + aLost() + "\n" + note + r.text;
     return r;
 }
 
@@ -4041,9 +4275,12 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
     kb::BoardSummaryResponse before;
     kb::HistoryResponse   history;
 
-    if( !aIpc.Call( kb::GetBoardSummary(), before, err ) )
+    const bool haveBoard = aIpc.Call( kb::GetBoardSummary(), before, err );
+    const bool haveHistory = haveBoard && aIpc.Call( kb::GetHistory(), history, err );
+
+    if( !haveBoard )
         before.Clear();
-    else if( aIpc.Call( kb::GetHistory(), history, err ) && history.modified() && !discard )
+    else if( haveHistory && history.modified() && !discard )
     {
         const std::string what = UnsavedBoardChanges( aIpc );
         return error( "the open board (" + fs::path( before.file() ).filename().string()
@@ -4059,6 +4296,36 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
             return error( "the open schematic has unsaved changes: sch_save first, or discard=true to drop them" );
     }
 
+    // what a reload drops (beta.23): the agent's undo steps, said in numbers (an undoable reload
+    // is not there yet: a small change is better made with the edit tools, which keep undo).
+    // Counted before and after: the desktop editor's revert may leave the schematic's.
+    auto undoSteps = [&aIpc]( int& aBoard, int& aSch )
+    {
+        kb::HistoryResponse           h;
+        kicadd::schematic::SchSummary sum;
+        std::string                   e;
+        aBoard = aIpc.Call( kb::GetHistory(), h, e ) ? h.undo_size() + h.redo_size() : 0;
+        aSch = aIpc.Call( kicadd::schematic::GetSchSummary(), sum, e ) ? sum.undo_size() + sum.redo_size() : 0;
+    };
+    int boardSteps = 0, schSteps = 0;
+
+    if( reload )
+        undoSteps( boardSteps, schSteps );
+
+    auto lostSteps = [&]() -> std::string
+    {
+        int boardNow = 0, schNow = 0;
+        undoSteps( boardNow, schNow );
+        const int board = std::max( 0, boardSteps - boardNow ), sch = std::max( 0, schSteps - schNow );
+
+        if( board + sch == 0 )
+            return "(no undo steps of the agent's lost)";
+
+        return "(the agent's undo history starts over: " + std::to_string( board ) + " board and " + std::to_string( sch )
+               + " schematic undo / redo step(s) dropped; a reload cannot be undone. For a small change pcb_shapes, "
+                 "sch_text and the edit tools keep undo)";
+    };
+
     // project reload in the desktop editor: KiCad's own File > Revert (asked first: closing
     // documents is refused there, and the user's Co-pilot panel would show that refusal)
     if( reload )
@@ -4069,7 +4336,7 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
         q.set_limit( 1 );
 
         if( aIpc.Call( q, state, e ) && state.desktop() )
-            return revertInEditor( aIpc, before.file() );
+            return revertInEditor( aIpc, before.file(), lostSteps );
     }
 
     // The server holds one project: close it (board, schematic, project), then open the other.
@@ -4083,7 +4350,7 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
         // project reload in the desktop editor: KiCad's own revert (File > Revert), the editor
         // shows the file as it is on disk now
         if( desktop && aArgs.value( "reload", false ) )
-            return revertInEditor( aIpc, before.file() );
+            return revertInEditor( aIpc, before.file(), lostSteps );
 
         if( desktop )
             err += " (in the desktop editor, open the file in pcbnew; the agent works on the board that is open there)";
@@ -4136,7 +4403,7 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
         note += "note: the unsaved changes of " + fs::path( before.file() ).filename().string() + " were dropped\n";
 
     if( reload )
-        note = "reloaded " + pcb.filename().string() + " from disk (the agent's undo history starts over)\n" + note;
+        note = "reloaded " + pcb.filename().string() + " from disk " + lostSteps() + "\n" + note;
 
     r.text = note + r.text;
     return r;
@@ -4402,12 +4669,15 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "typed bidirectional too (said); pin_types {pin number or name: type} sets others (input, "
                        "output, bidirectional, tri_state, passive, power_in, power_out, open_collector, no_connect ...) "
                        "in the library symbol. Copper pads with no number (a USB-C shell) take the symbol's one pin with "
-                       "no pad (EH), or unnumbered_pads=<pin>; said.", json::object(),
+                       "no pad (EH), or unnumbered_pads=<pin>; said. Silkscreen lines EasyEDA draws over the pads "
+                       "are cut back to 0.05 mm from the mask opening, the count said (trim_silk: false keeps them); "
+                       "only what goes into lcsc.pretty, never a placed footprint.", json::object(),
                        [&aIpc]( const json& a ) { return lcscFetch( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::String( "lcsc", "LCSC part number, e.g. C8734" ).Required(),
                              params::Boolean( "model", "the 3D model too (default true)" ),
                              params::Map( "pin_types", params::Any( "", {} ), "set pin types: {\"VREG_VOUT\": \"power_out\", \"12\": \"input\"}" ),
                              params::Boolean( "refresh", "Fetch again; replaces an edited footprint / 3D model" ),
+                             params::Boolean( "trim_silk", "default true" ),
                              params::String( "unnumbered_pads", "number shell pads with no number as this pin" ) }} );
 
     tools.push_back( { "add_footprint",
@@ -4426,6 +4696,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Map( "nets", params::String( "" ), "Pad number -> net name, e.g. {\"1\": \"+3V3\", \"2\": \"GND\"}" ).ItemSchema(),
                              params::String( "ref", "Reference, e.g. C301 or C? (default: prefix of like)" ),
                              params::Number( "rotate", "Orientation, degrees CCW" ).Unit( "°" ),
+                             params::Boolean( "trim_silk", "lcsc: default true" ),
                              params::String( "value", "Value, e.g. 100nF" ),
                              params::Number( "x", "Position X, mm" ).Unit( "mm" ).Required(),
                              params::Number( "y", "Position Y, mm" ).Unit( "mm" ).Required() }} );
@@ -4665,7 +4936,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "Change settings: choose with nets, layers, ids (from the list) or all=true, and give "
                        "clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), "
                        "thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] "
-                       "or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline. Each is one "
+                       "or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline \"board\": the zones "
+                       "chosen (ids, nets, layers, all) take the board outline as it is now, their settings kept "
+                       "(board_outline / pcb_shapes do it for the zones that were the old outline). Each is one "
                        "undoable edit, refilled afterwards unless refill=false.", json::object(),
                        [&aIpc]( const json& a ) { return zonesTool( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "all" ),
@@ -4685,7 +4958,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Strings( "layers", "Layer names, e.g. [\"F.Cu\", \"In1.Cu\"]" ),
                              params::Number( "min_width" ).Unit( "mm" ).Positive(),
                              params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
-                             params::Array( "outline", params::Any( "", {} ), "the chosen zone's new outline, [[x, y], ...] in mm" ),
+                             params::Any( "outline", { "array", "string" }, "[[x, y], ...] mm, or \"board\"" ),
                              params::Integer( "priority" ).Range( 0 ),
                              params::Array( "rect", params::Number( "" ), "the chosen zone's new outline, [x0, y0, x1, y1] in mm" ),
                              params::Boolean( "refill" ),
@@ -4695,8 +4968,12 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
 
     tools.push_back( { "board_outline",
                        "Draw the board outline on Edge.Cuts (the old board-level Edge.Cuts shapes are "
-                       "replaced unless keep_old): rect [x0, y0, x1, y1] with corner_radius, or circle [cx, cy, "
-                       "diameter] (mm, Y down). cutouts: [{rect, corner_radius} | {circle}] inside it. Mounting "
+                       "replaced unless keep_old): rect [x0, y0, x1, y1] with corner_radius, circle [cx, cy, "
+                       "diameter], or polygon [[x, y], [x, y, r], ...] (any shape, corners in order; r rounds that "
+                       "corner, e.g. a USB-C tab: [[0, 0, 2], [40, 0, 2], [40, 30, 2], [26, 30], [26, 36, 1], [14, 36, 1], "
+                       "[14, 30], [0, 30, 2]]) (mm, Y down). cutouts: [{rect, corner_radius} | {circle} | {polygon}] inside it. "
+                       "Zones that were the old outline get the new one (zones_follow=false: not; zones of their own "
+                       "shape are listed and left), refilled. To change part of an outline: pcb_shapes. Mounting "
                        "holes: hole_inset (4 holes of hole_diameter, default 3.2 = M3, each centre hole_inset mm in from the "
                        "outline's corner along x and along y: its box's corner, a rounded corner's too; the hole's edge "
                        "is half its diameter nearer the edge) and / or "
@@ -4713,7 +4990,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Number( "hole_inset" ).Unit( "mm" ).Range( 0 ),
                              params::Array( "holes", params::Any( "", {} ) ),
                              params::Boolean( "keep_old" ),
-                             params::Array( "rect", params::Number( "" ) ) }} );
+                             params::Array( "polygon", params::Any( "", {} ), "[[x, y, r?], ...] mm" ),
+                             params::Array( "rect", params::Number( "" ) ),
+                             params::Boolean( "zones_follow" ) }} );
 
     tools.push_back( { "board_transform",
                        "Move the whole board: footprints, tracks, vias, zones (their fills with them), graphics, "
@@ -4728,19 +5007,50 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Number( "dx", "mm" ).Unit( "mm" ),
                              params::Number( "dy", "mm, Y down" ).Unit( "mm" ) }} );
 
-    tools.push_back( { "pcb_text",
-                       "Board texts (not a part's fields: pcb_set_fields). No arguments: the list, with ids "
-                       "(layer: one layer only). add: [{text, at: [x, y], layer (default F.SilkS), size (mm, "
-                       "height), thickness, angle (deg), justify (left / center / right), locked}]; edit: "
-                       "[{id | match, and any of text, at, by: [dx, dy], layer, size, thickness, angle, justify, "
-                       "locked}]; remove: [id | {match}]. match is the text as written; ${VARS} (e.g. "
-                       "${REVISION}) stay as written and the list shows what they give. A back layer reads "
-                       "mirrored, as in the editor. One undoable edit for the whole call.", json::object(),
-                       [&aIpc]( const json& a ) { return pcbText( aIpc, a ); }, "", std::vector<params::PARAM>{
+    tools.push_back( { "pcb_shapes",
+                       "Board-level graphics and texts on any non-copper layer (Edge.Cuts, silkscreen, fab, user ...; "
+                       "not a part's own: pcb_set_fields). No arguments: everything there (shapes, text boxes, texts) with "
+                       "ids; area [x0, y0, x1, y1] (items wholly inside), layers / layer, kinds [line, arc, circle, rect, poly, "
+                       "text, textbox] narrow it. add: shapes {kind, layer (default F.SilkS), points [[x, y], ...] (line 2, rect "
+                       "2 corners, arc 3: start, a point on it, end; circle its centre + radius; poly >= 3), width (mm; "
+                       "default the layer's), fill, corner_radius (rect)} and texts {text, at: [x, y], layer, size (mm, "
+                       "height), thickness, angle (deg), justify (left / center / right), locked}. edit: [{id, and new points "
+                       "/ radius / width / fill / layer / by: [dx, dy] / locked}] for a shape, [{id | match, and any of text, "
+                       "at, by, layer, size, thickness, angle, justify, locked}] for a text. remove: [id | {match}]. "
+                       "move_by [dx, dy]: everything the selection (area / layers / kinds) holds, e.g. a silkscreen table "
+                       "with its box and arrows: {\"area\": [100, 80, 130, 95], \"layers\": [\"F.SilkS\"], \"move_by\": [5, "
+                       "0]}; remove_selected=true deletes it instead. Edge.Cuts edits (a tab on the outline: remove its line, "
+                       "add the new lines and arcs) report the outline after (closed or not, size, parts and tracks off "
+                       "it), and the zones that were the old outline get the new one (zones_follow=false: not), others are "
+                       "listed and left; refilled after. match is the text as written; ${VARS} stay as written and the "
+                       "list shows what they give. A back layer reads mirrored, as in the editor. One undoable edit for the "
+                       "whole call. A whole new outline: board_outline (rect / circle / polygon).", json::object(),
+                       [&aIpc]( const json& a ) { return pcbShapes( aIpc, a, true ); }, "", std::vector<params::PARAM>{
                              params::Array( "add", params::Any( "", {} ) ),
+                             params::Array( "area", params::Number( "" ), "[x0, y0, x1, y1] mm: items wholly inside" ),
+                             params::Boolean( "detail" ),
                              params::Array( "edit", params::Any( "", {} ) ),
+                             params::Strings( "kinds" ),
                              params::String( "layer" ),
-                             params::Array( "remove", params::Any( "", {} ) ) }} );
+                             params::Strings( "layers" ),
+                             params::Array( "move_by", params::Number( "" ), "[dx, dy] mm" ),
+                             params::Array( "remove", params::Any( "", {} ) ),
+                             params::Boolean( "remove_selected" ),
+                             params::Boolean( "zones_follow" ) }} );
+
+    // beta.23: pcb_text is pcb_shapes now; the old name runs (texts only, as before) for one release
+    {
+        TOOL old = { "pcb_text", "Board texts: pcb_shapes now (this name goes after beta.23).", json::object(),
+                     [&aIpc]( const json& a )
+                     {
+                         TOOL_RESULT r = pcbShapes( aIpc, a, false );
+                         r.text += "(pcb_text is deprecated: use pcb_shapes, the same arguments; this name goes after beta.23)\n";
+                         return r;
+                     },
+                     "", tools.back().params };
+        old.hidden = true;
+        tools.push_back( std::move( old ) );
+    }
 
     tools.push_back( { "board_setup",
                        "The board's layers and stackup. No arguments: what they are (copper layers, thickness, "

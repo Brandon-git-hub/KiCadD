@@ -234,7 +234,9 @@ def main():
         check(not err and f"{r2}.1" not in on and f"{r3}.1" in n1,
               f"R2.1 off: its wire up to the T is gone, R3.1 and C1.1 still joined ({sorted(n1)})")
         err, t = mcp.tool("sch_delete", {"dangling": True})
-        check(not err and t.startswith("0 "), "nothing left hanging: " + t[:60])
+        # (beta.23) the GND sch_add_part put down on nothing above is an island now: it goes, no wire does
+        check(not err and t.startswith("1 deleted: 1 power symbol(s) on nothing") and "at (127, 76.2)" in t,
+              "nothing left hanging but the lone GND symbol: " + t.replace("\n", " | ")[:120])
         err, t = mcp.tool("sch_wire", {"points": [[rp[0], rp[1]], [rp[0] - 5.08, rp[1]]]})
         check(not err, "a wire from R2.1 to nowhere: " + t.splitlines()[0][:60])
         err, t = mcp.tool("sch_delete", {"wires": [[rp[0] - 2.54, rp[1]]]})
@@ -246,6 +248,30 @@ def main():
         check(not err and "1 wire" in t, "dangling=true: a two-segment wire on nothing, one wire: " + t[:60])
         check(netlist(mcp) == nets, "the nets as before")
         after_wires = nets
+
+        print("[islands: power symbols left on nothing (beta.23)]")
+        err, t = mcp.tool("sch_add_part", {"lib_id": "Device:R", "value": "1k", "footprint": FP, "x": 228.6, "y": 50.8})
+        r9 = re.match(r"added (\S+) ", t).group(1)
+        p2 = pins_of(mcp, r9)["2"]
+        g1, g2 = (228.6, 76.2), (238.76, 76.2)
+        for g in (g1, g2):
+            err, t = mcp.tool("sch_add_part", {"lib_id": "power:GND", "x": g[0], "y": g[1]})
+        mcp.tool("sch_wire", {"points": [[p2[0], p2[1]], [g1[0], g1[1]]]})
+        err, t = mcp.tool("sch_wire", {"points": [[g1[0], g1[1]], [g2[0], g2[1]]]})
+        check(f"{r9}.2" in netlist(mcp).get("GND", set()), f"{r9}.2 on GND through a wire to two GND symbols")
+        err, t = mcp.tool("sch_delete", {"dangling": True, "dry_run": True})
+        check(not err and "power symbol" not in t, "while a part's pin is on it: no island (" + t.splitlines()[0][:60] + ")")
+        err, t = mcp.tool("sch_disconnect", {"pins": [f"{r9}.2"]})
+        check(not err and "left connected to no part" in t and "2 power symbol(s), 1 wire(s) (GND)" in t,
+              "sch_disconnect says what it leaves on nothing: " + t.replace("\n", " | ")[:200])
+        err, t = mcp.tool("sch_delete", {"dangling": True, "dry_run": True})
+        check(not err and "would delete" in t and "2 power symbol(s) on nothing" in t, "dry run: listed, " + t.splitlines()[0][:90])
+        err, t = mcp.tool("sch_delete", {"dangling": True})
+        check(not err and "2 power symbol(s) on nothing" in t and "1 wire(s)" in t, "dangling: the island goes: " + t.splitlines()[0][:90])
+        err, t = mcp.tool("sch_delete", {"dangling": True})
+        check(not err and t.startswith("0 "), "again: nothing left (" + t[:40] + ")")
+        mcp.tool("sch_delete", {"refs": [r9]})
+        check(netlist(mcp) == after_wires, "the nets as before")
 
         print("[sch_undo / sch_redo]")
         err, t = mcp.tool("sch_add_part", {"lib_id": "Device:R", "value": "9k", "footprint": FP, "x": 177.8, "y": 177.8})
@@ -284,9 +310,13 @@ def main():
         check(" 220n " in head and "(C1525)" in head and "dnp" in head and "exclude_from_bom" in head,
               "value, LCSC, dnp, exclude_from_bom: " + head[:120])
         check("MPN=CL05A224KO5NNNC" in t, "a new user field MPN")
-        err, t = mcp.tool("sch_set_fields", {"refs": [c1, r2], "set": {"MPN": None, "dnp": False}})
+        # (beta.23) "DNP": false is dnp (any case, when true / false)
+        err, t = mcp.tool("sch_set_fields", {"refs": [c1, r2], "set": {"MPN": None, "DNP": False}})
         err, t = mcp.tool("sch_part", {"ref": c1})
-        check("MPN" not in t and " dnp" not in t.splitlines()[0], "refs + set on two parts: MPN removed, dnp off")
+        check("MPN" not in t and " dnp" not in t.splitlines()[0] and "DNP=" not in t,
+              "refs + set on two parts: MPN removed, \"DNP\": false turned dnp off (no field DNP)")
+        err, t = mcp.tool("sch_set_fields", {"parts": {c1: {"DoNotPlace": True}}})
+        check(err and "attributes are dnp" in t, "a true / false on no attribute: the attributes named: " + t.strip()[:80])
         err, t = mcp.tool("sch_set_fields", {"parts": {c1: {"Footprint": "fp:Nope"}}})
         check("has no Nope" in t, "a missing footprint is said: " + " ".join(t.split())[:90])
         err, t = mcp.tool("sch_set_fields", {"parts": {"X99": {"Value": "1"}}})
@@ -506,6 +536,26 @@ def main():
         check("put back as they were" in t and (v0, v1, v2) == ("4k7", "10k", "4k7"),
               f"a value the sync changed comes back with undo: {v0} -> {v1} -> {v2}; "
               + " ".join(t.split())[:80])
+
+        print("[islands with a global label are kept (beta.23)]")
+        g1, g2 = (254.0, 101.6), (264.16, 101.6)
+        for g in (g1, g2):
+            mcp.tool("sch_add_part", {"lib_id": "power:GND", "x": g[0], "y": g[1]})
+        mcp.tool("sch_wire", {"points": [[g1[0], g1[1]], [g2[0], g2[1]]]})
+        mcp.tool("sch_save", {"overwrite": True})
+        mcp.tool("save_board", {"overwrite": True})
+        sch = os.path.join(proj, "blank.kicad_sch")
+        doc = open(sch, encoding="utf-8").read()
+        label = ('\t(global_label "WAITING"\n\t\t(shape input)\n\t\t(at %g %g 0)\n\t\t(effects\n\t\t\t(font\n'
+                 '\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n\t\t\t(justify left)\n\t\t)\n'
+                 '\t\t(uuid "5a1e0000-0000-4000-8000-000000000001")\n\t)\n' % ((g1[0] + g2[0]) / 2, g1[1]))
+        i = doc.rfind("\t(sheet_instances")
+        open(sch, "w", encoding="utf-8").write(doc[:i] + label + doc[i:])
+        err, t = mcp.tool("project", {"reload": True})
+        check(not err, "the file with a global label on the GND island, reloaded: " + t.strip()[:60])
+        err, t = mcp.tool("sch_delete", {"dangling": True, "dry_run": True})
+        check(not err and "kept, no part's pin on it but global label(s) WAITING" in t and "power symbol(s) on nothing" not in t,
+              "an island with a global label: kept and listed: " + t.replace("\n", " | ")[:160])
     finally:
         mcp.close()
         server.stop()

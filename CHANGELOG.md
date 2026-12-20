@@ -2,6 +2,22 @@
 
 每一版 release 說明裡「這一版」的內容，最新的在上面。安裝與使用說明請看 [docs/GUIDE.md](docs/GUIDE.md)。
 
+## beta.23
+- **PCB 圖形與文字：新工具 `pcb_shapes`（取代 `pcb_text`）：** 板子層級的線、弧、圓、矩形、多邊形和文字（Edge.Cuts、絲印、Fab 等）都能列出、新增、修改、依區域整塊平移、刪除，整次呼叫是一步 undo。銅層上的圖形不接受（請用 `route`、`zones`）。改到 Edge.Cuts 時，回覆會附上外框檢查：是否封閉、尺寸、新跑到框外的零件與走線。`pcb_text` 這一版還能用（參數相同，回覆提醒改名），下一版移除。
+- **板框：** `board_outline` 支援任意多邊形 `polygon: [[x, y] | [x, y, r]]`，r 是該頂點的圓角（例如 Type-C 板舌），自相交或圓角太大時拒絕。
+- **鋪銅跟著板框：** `board_outline` 或 `pcb_shapes` 改到板框時，外框等於舊板框（容差 0.01 mm）的鋪銅在同一步 undo 裡跟著改成新板框；自訂外框的鋪銅不動，回覆會列出。`zones_follow: false` 可以關掉。`zones {outline: "board"}` 把選中的鋪銅改成目前的板框。
+- **電路圖註解：新工具 `sch_text`：** 文字、文字框、矩形分組框、圖形線、圓、弧、多邊形，可列出、新增、修改、依區域平移、刪除，每次呼叫一步 undo。不處理標籤、導線、電源符號（照舊用 `sch_connect`、`sch_wire`）。
+- **沒接到零件的電源符號：** `sch_disconnect` 拔掉一支腳後，留下的「電源符號＋導線（＋標籤）」孤島會在回覆裡列出。`sch_delete {dangling: true}` 會刪掉它們，`dry_run: true` 先列出、不修改。帶有全域標籤的群組（跨頁名稱還沒接上）會保留並列出。
+- **`project {reload}`：** 回覆寫出這次 reload 丟掉了幾步 board / schematic 的 undo。reload 本身還不能復原，小修改請改用 `pcb_shapes`、`sch_text` 等編輯工具，這些都保留 undo。
+- **`simulate attach`：** 用 SPICE 接上區域外的電路（電源和它的內阻、線材、測試負載），`{NET}` 代表區域裡的網路，`0` 是地：`["Rs {VIN} n1 0.2", "V1 n1 0 dc 12"]`。其他節點和元件名稱不會和區域裡的撞名；相對路徑的 `.include` 從專案資料夾找；分析指令（`.tran` 等）會被拒絕。
+- **立創封裝的絲印：** `lcsc_fetch`、`add_footprint lcsc=` 會把壓到焊盤阻焊開窗的絲印線段修剪到離開窗 0.05 mm，夾在腳與腳之間的短碎段一併拿掉（QFP 外框只留四個角），回覆寫出修剪了幾段。只改寫進 `lcsc.pretty` 的封裝，已經放到板上的不動。`trim_silk: false` 保留 EasyEDA 原樣。
+- **小修正：**
+  - `pdf_render {around: "U3"}` 沒給 `page` 時，會到每一頁找，開第一個出現的頁，其他頁列在回覆裡（之前只找第 1 頁）。
+  - `sch_set_fields`、`pcb_set_fields`：值是 true / false 時，`"DNP"`、`"Exclude_From_BOM"` 等屬性名稱不分大小寫（之前會變成一個叫 DNP 的欄位）。
+  - `pdf_find` 的 `/regex/` 是 ECMAScript 語法，本來就不分大小寫；開頭的 `(?i)` 現在會直接忽略，其他 inline flag 的錯誤訊息會寫明語法。
+- **文件：** GUIDE「做不到」補上工具還不能處理的物件（PCB 尺寸標註、表格、參考圖片；電路圖表格、圖片、bus）和還不能復原的 reload。
+- **測試：** 新增 `shapes_e2e`（板框編輯、鋪銅跟隨、多邊形板框、絲印群組）、`sch_text_e2e`。`sch_edit_e2e` 加上電源符號孤島與全域標籤保留，`lcsc_e2e` 加上絲印修剪，`sim_e2e` 加上 `attach`，`pdf_e2e` 加上跨頁 `around` 與 `(?i)`，`edit_e2e` 加上 reload 丟掉的 undo 步數。
+
 ## beta.22
 - **`sch_add_sheet` 加第二個實例當機：** beta.20 起，第二個實例的圖紙裡有電源符號時，替它們編號會讓服務當掉（例如 CH1 之後加 CH2）。現在先暫時把新圖紙掛進階層再編號，加圖紙仍是一個 undo。
 - **`pdf_nets` 讀得更完整（依試用回報系統性改進）：**

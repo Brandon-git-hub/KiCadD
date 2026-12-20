@@ -90,6 +90,7 @@
 #include "pcb/kicadd_mouth.h"
 #include <pcb_edit_frame.h>
 #include <pcb_shape.h>
+#include <convert_shape_list_to_polygon.h>
 #include <pcb_group.h>
 #include <pcb_generator.h>
 #include <pcb_textbox.h>
@@ -100,6 +101,44 @@ using namespace kicadd::board;
 
 namespace
 {
+
+std::string shortId( const KIID& aId )
+{
+    return aId.AsStdString().substr( 0, 8 );
+}
+
+
+/// the biggest piece of a board outline (what zones create pours over)
+bool biggestOutline( const SHAPE_POLY_SET& aSet, SHAPE_LINE_CHAIN& aOut )
+{
+    if( aSet.OutlineCount() == 0 )
+        return false;
+
+    int best = 0;
+
+    for( int i = 1; i < aSet.OutlineCount(); ++i )
+    {
+        if( std::abs( aSet.COutline( i ).Area() ) > std::abs( aSet.COutline( best ).Area() ) )
+            best = i;
+    }
+
+    aOut = aSet.COutline( best );
+    aOut.SetClosed( true );
+    return true;
+}
+
+
+/// two closed outlines that are the same within 0.01 mm along their length (arcs are
+/// polygonised by each owner with its own error)
+bool sameOutline( const SHAPE_LINE_CHAIN& aA, const SHAPE_LINE_CHAIN& aB )
+{
+    SHAPE_POLY_SET a, b, x;
+    a.AddOutline( aA );
+    b.AddOutline( aB );
+    x.BooleanXor( a, b );
+    return x.Area() <= 10000.0 * (double) std::max<long long>( aA.Length(), aB.Length() );
+}
+
 
 /// "; the outline is broken by lines in footprints: J5 (2 on Edge.Cuts) ..." or "" when none:
 /// a footprint that draws on Edge.Cuts adds those lines to the board's outline.
@@ -5583,7 +5622,7 @@ KICADD_HANDLER_PCB::handleAddFootprint( const HANDLER_CONTEXT<AddFootprint>& aCt
         kicadd::lcsc::SAVED saved;
         std::string         err;
 
-        if( !kicadd::lcsc::FetchPart( req.lcsc(), false, part, err ) )
+        if( !kicadd::lcsc::FetchPart( req.lcsc(), false, part, err, true, !req.keep_silk() ) )
             return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, err ) );
 
         source = "LCSC " + part.lcsc + " (" + part.title + "; JLCEDA/EasyEDA Official Library";
@@ -5608,6 +5647,8 @@ KICADD_HANDLER_PCB::handleAddFootprint( const HANDLER_CONTEXT<AddFootprint>& aCt
 
         if( saved.kept )
             source += "; " + saved.note;
+        else if( std::string silk = kicadd::lcsc::SilkNote( part ); !silk.empty() )
+            source += "; " + silk;
 
         fp.reset( static_cast<FOOTPRINT*>( part.footprint->Duplicate( IGNORE_PARENT_GROUP ) ) );
         fp->SetFPID( part.footprint->GetFPID() );
@@ -5776,7 +5817,8 @@ KICADD_HANDLER_PCB::handleFetchLcsc( const HANDLER_CONTEXT<FetchLcsc>& aCtx )
     kicadd::lcsc::PART part;
     std::string        err;
 
-    if( !kicadd::lcsc::FetchPart( aCtx.Request.lcsc(), aCtx.Request.refresh(), part, err, !aCtx.Request.no_model() ) )
+    if( !kicadd::lcsc::FetchPart( aCtx.Request.lcsc(), aCtx.Request.refresh(), part, err, !aCtx.Request.no_model(),
+                                  !aCtx.Request.keep_silk() ) )
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, err ) );
 
     for( const auto& [pin, type] : aCtx.Request.pin_types() )
@@ -5886,6 +5928,9 @@ KICADD_HANDLER_PCB::handleFetchLcsc( const HANDLER_CONTEXT<FetchLcsc>& aCtx )
             note += ( note.empty() ? "" : "; " ) + std::string( "not saved: " ) + err;
         }
     }
+
+    if( std::string silk = kicadd::lcsc::SilkNote( part ); !silk.empty() && note.find( "kept lcsc.pretty/" ) == std::string::npos )
+        note += ( note.empty() ? "" : "; " ) + silk;
 
     out.set_note( note );
 
@@ -9443,9 +9488,9 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
     ZonesResponse out;
 
     // remove / outline: chosen by ids, nets or layers (all=true too for remove), nothing else
-    if( req.remove() || req.outline_size() > 0 )
+    if( req.remove() || req.outline_size() > 0 || req.outline_board() )
     {
-        if( req.remove() && req.outline_size() > 0 )
+        if( req.remove() && ( req.outline_size() > 0 || req.outline_board() ) )
             return bad( "remove or outline, not both" );
 
         if( change || req.has_create() )
@@ -9496,6 +9541,58 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
             out.set_changed( (int) zones.size() );
             record( std::move( entry ) );
             return out;    // nothing left to list
+        }
+
+        if( req.outline_board() )
+        {
+            SHAPE_POLY_SET   board;
+            SHAPE_LINE_CHAIN chain;
+
+            if( !b->GetBoardPolygonOutlines( board, false ) || !biggestOutline( board, chain ) )
+                return bad( "the board has no closed outline on Edge.Cuts" + edgeCutsInFootprints( *b ) );
+
+            int same = 0;
+
+            for( ZONE* zone : zones )
+            {
+                const SHAPE_POLY_SET* poly = zone->Outline();
+
+                if( poly->OutlineCount() == 1 && poly->HoleCount( 0 ) == 0 && sameOutline( poly->COutline( 0 ), chain ) )
+                    same++, out.add_notes( "zone " + what( zone ) + " is the board outline already" );
+            }
+
+            if( same == (int) zones.size() )
+                return out;
+
+            entry.label = zones.size() == 1 ? "zone " + what( zones.front() ) + " to the board outline"
+                                            : std::to_string( zones.size() - same ) + " zones to the board outline";
+            runCommit(
+                    [&]( BOARD_COMMIT& aCommit )
+                    {
+                        for( ZONE* zone : zones )
+                        {
+                            const SHAPE_POLY_SET* poly = zone->Outline();
+
+                            if( poly->OutlineCount() == 1 && poly->HoleCount( 0 ) == 0 && sameOutline( poly->COutline( 0 ), chain ) )
+                                continue;
+
+                            HISTORY_ENTRY::ITEM_SNAPSHOT was = snapshotItem( zone );
+                            aCommit.Modify( zone );
+                            zone->Outline()->RemoveAllContours();
+                            zone->Outline()->AddOutline( chain );
+                            zone->UnFill();
+                            zone->SetNeedRefill( true );
+                            entry.itemsChanged.emplace_back( std::move( was ), snapshotItem( zone ) );
+                        }
+
+                        return std::vector<KIID>();
+                    },
+                    wxString::FromUTF8( "Agent: " + entry.label ), ignored );
+
+            out.set_history_label( entry.label );
+            out.set_changed( (int) zones.size() - same );
+            record( std::move( entry ) );
+            return out;
         }
 
         ZONE*                     zone = zones.front();
@@ -9650,6 +9747,8 @@ std::string mm4( double aMm )
     std::snprintf( buf, sizeof( buf ), "%.4g", aMm );
     return buf;
 }
+
+
 
 } // namespace
 
@@ -9930,35 +10029,154 @@ HANDLER_RESULT<BoardOutlineResponse> KICADD_HANDLER_PCB::handleBoardOutline( con
             return s;
         }
 
-        aErr = aWhat + ": rect [x0, y0, x1, y1] (corner_radius) or circle [cx, cy, diameter], in mm";
+        aErr = aWhat + ": rect [x0, y0, x1, y1] (corner_radius), circle [cx, cy, diameter] or polygon [[x, y, r?], ...], in mm";
         return nullptr;
     };
 
+    // A polygon with rounded corners: its lines and arcs on Edge.Cuts
+    auto makePolygon = [&]( const OutlineShape& aShape, const std::string& aWhat, std::string& aErr,
+                            std::vector<PCB_SHAPE*>& aInto ) -> bool
+    {
+        const int n = aShape.polygon_size();
+
+        if( n < 3 || aShape.rect_size() || aShape.circle_size() )
+        {
+            aErr = aWhat + ": polygon is 3 or more corners [[x, y], [x, y, r], ...] (r rounds that corner), alone";
+            return false;
+        }
+
+        std::vector<VECTOR2D> v;
+
+        for( const OutlineVertex& p : aShape.polygon() )
+            v.emplace_back( p.x() * 1e6, p.y() * 1e6 );
+
+        // each corner: where its rounding starts and ends along the two sides, and its middle
+        struct CORNER { VECTOR2D in, out, mid; bool round; };
+        std::vector<CORNER> c( n );
+
+        for( int i = 0; i < n; ++i )
+        {
+            const VECTOR2D& prev = v[( i + n - 1 ) % n];
+            const VECTOR2D& next = v[( i + 1 ) % n];
+            const double    r = aShape.polygon( i ).r() * 1e6;
+            VECTOR2D        u1 = prev - v[i], u2 = next - v[i];
+
+            if( u1.EuclideanNorm() < 1e4 || u2.EuclideanNorm() < 1e4 )
+            {
+                aErr = aWhat + ": corner " + std::to_string( i + 1 ) + " is on the one before it";
+                return false;
+            }
+
+            const double l1 = u1.EuclideanNorm(), l2 = u2.EuclideanNorm();
+            u1 = u1 / l1;
+            u2 = u2 / l2;
+            const double phi = std::acos( std::clamp( u1.x * u2.x + u1.y * u2.y, -1.0, 1.0 ) );
+
+            if( r < 0 )
+            {
+                aErr = aWhat + ": corner " + std::to_string( i + 1 ) + "'s r is not negative";
+                return false;
+            }
+
+            if( r == 0 || phi > M_PI - 1e-6 )   // sharp, or no corner (a straight run)
+            {
+                c[i] = { v[i], v[i], v[i], false };
+                continue;
+            }
+
+            if( phi < 1e-6 )
+            {
+                aErr = aWhat + ": corner " + std::to_string( i + 1 ) + " turns straight back";
+                return false;
+            }
+
+            const double d = r / std::tan( phi / 2 );
+
+            if( d > l1 / 2 + 1 || d > l2 / 2 + 1 )
+            {
+                aErr = aWhat + ": corner " + std::to_string( i + 1 ) + "'s r " + mm4( r / 1e6 ) + " needs "
+                       + mm4( d / 1e6 ) + " mm of each side, more than half a side";
+                return false;
+            }
+
+            VECTOR2D bis = u1 + u2;
+            bis = bis / bis.EuclideanNorm();
+            c[i] = { v[i] + u1 * d, v[i] + u2 * d, v[i] + bis * ( r / std::sin( phi / 2 ) - r ), true };
+        }
+
+        auto toI = []( const VECTOR2D& aP ) { return VECTOR2I( KiROUND( aP.x ), KiROUND( aP.y ) ); };
+
+        for( int i = 0; i < n; ++i )
+        {
+            const CORNER& a = c[i];
+            const CORNER& b = c[( i + 1 ) % n];
+
+            if( a.round )
+            {
+                PCB_SHAPE* arc = new PCB_SHAPE( board(), SHAPE_T::ARC );
+                arc->SetArcGeometry( toI( a.in ), toI( a.mid ), toI( a.out ) );
+                arc->SetLayer( Edge_Cuts );
+                arc->SetWidth( lineWidth );
+                aInto.push_back( arc );
+            }
+
+            if( ( b.in - a.out ).EuclideanNorm() > 1000 )
+            {
+                PCB_SHAPE* line = new PCB_SHAPE( board(), SHAPE_T::SEGMENT );
+                line->SetStart( toI( a.out ) );
+                line->SetEnd( toI( b.in ) );
+                line->SetLayer( Edge_Cuts );
+                line->SetWidth( lineWidth );
+                aInto.push_back( line );
+            }
+        }
+
+        return true;
+    };
+
     std::vector<std::unique_ptr<PCB_SHAPE>> shapes;
+    std::vector<size_t>                     pieces;   // how many shapes each of outline, cut-outs ... is
     std::string                             err;
+
+    auto addShape = [&]( const OutlineShape& aShape, const std::string& aWhat ) -> bool
+    {
+        if( aShape.polygon_size() )
+        {
+            std::vector<PCB_SHAPE*> made;
+            bool                    ok = makePolygon( aShape, aWhat, err, made );
+
+            for( PCB_SHAPE* m : made )
+                shapes.emplace_back( m );
+
+            pieces.push_back( made.size() );
+            return ok;
+        }
+
+        PCB_SHAPE* s = makeShape( aShape, aWhat, err );
+
+        if( s )
+        {
+            shapes.emplace_back( s );
+            pieces.push_back( 1 );
+        }
+
+        return s != nullptr;
+    };
 
     if( req.has_outline() )
     {
-        PCB_SHAPE* s = makeShape( req.outline(), "outline", err );
-
-        if( !s )
+        if( !addShape( req.outline(), "outline" ) )
             return bad( err );
-
-        shapes.emplace_back( s );
     }
     else if( !req.keep_old() )
     {
-        return bad( "outline: rect [x0, y0, x1, y1] or circle [cx, cy, d] (keep_old adds cut-outs / holes to the outline there is)" );
+        return bad( "outline: rect [x0, y0, x1, y1], circle [cx, cy, d] or polygon [[x, y], ...] (keep_old adds cut-outs / holes to the outline there is)" );
     }
 
     for( int i = 0; i < req.cutouts_size(); ++i )
     {
-        PCB_SHAPE* s = makeShape( req.cutouts( i ), "cut-out " + std::to_string( i + 1 ), err );
-
-        if( !s )
+        if( !addShape( req.cutouts( i ), "cut-out " + std::to_string( i + 1 ) ) )
             return bad( err );
-
-        shapes.emplace_back( s );
     }
 
     // The outline as it will be: the new shapes (and the old ones, kept)
@@ -9978,30 +10196,60 @@ HANDLER_RESULT<BoardOutlineResponse> KICADD_HANDLER_PCB::handleBoardOutline( con
         // the outer shape and the cut-outs as holes in it
         SHAPE_POLY_SET holes;
 
-        // the area a shape closes (an outline is drawn as a line: filled for this)
-        auto polyOf = [&]( const PCB_SHAPE* aShape, SHAPE_POLY_SET& aInto )
+        // the area piece k (its shapes from aFirst) closes (an outline is drawn as a line:
+        // filled for this; a polygon's lines and arcs chained)
+        auto polyOf = [&]( size_t aFirst, size_t aCount, SHAPE_POLY_SET& aInto, const std::string& aWhat ) -> bool
         {
-            std::unique_ptr<PCB_SHAPE> area( static_cast<PCB_SHAPE*>( aShape->Clone() ) );
-            area->SetFilled( true );
-            area->SetWidth( 0 );
-            area->TransformShapeToPolygon( aInto, Edge_Cuts, 0, ARC_HIGH_DEF, ERROR_INSIDE, true );
-            aInto.Simplify();
+            if( aCount == 1 )
+            {
+                std::unique_ptr<PCB_SHAPE> area( static_cast<PCB_SHAPE*>( shapes[aFirst]->Clone() ) );
+                area->SetFilled( true );
+                area->SetWidth( 0 );
+                area->TransformShapeToPolygon( aInto, Edge_Cuts, 0, ARC_HIGH_DEF, ERROR_INSIDE, true );
+                aInto.Simplify();
+                return true;
+            }
+
+            // copies without the line width (a chain keeps its shapes' width: the box would grow by it)
+            std::vector<std::unique_ptr<PCB_SHAPE>> bare;
+            std::vector<PCB_SHAPE*>                 chain;
+
+            for( size_t i = aFirst; i < aFirst + aCount; ++i )
+            {
+                bare.emplace_back( static_cast<PCB_SHAPE*>( shapes[i]->Clone() ) );
+                bare.back()->SetWidth( 0 );
+                chain.push_back( bare.back().get() );
+            }
+
+            if( !ConvertOutlineToPolygon( chain, aInto, ARC_HIGH_DEF, 1000, false, nullptr ) || aInto.OutlineCount() != 1
+                || aInto.IsSelfIntersecting() )
+            {
+                err = aWhat + ": the polygon crosses itself (corners in order round it)";
+                return false;
+            }
+
+            return true;
         };
+
+        size_t first = 0, k = 0;
 
         if( req.has_outline() )
         {
-            polyOf( shapes.front().get(), outer );
+            if( !polyOf( 0, pieces[0], outer, "outline" ) )
+                return bad( err );
 
-            for( size_t i = 1; i < shapes.size(); ++i )
-                polyOf( shapes[i].get(), cuts.emplace_back() );
+            first = pieces[0];
+            k = 1;
         }
-        else
+        else if( !b->GetBoardPolygonOutlines( outer, false ) || outer.OutlineCount() == 0 )
         {
-            if( !b->GetBoardPolygonOutlines( outer, false ) || outer.OutlineCount() == 0 )
-                return bad( "the board has no closed outline to add to: give outline" );
+            return bad( "the board has no closed outline to add to: give outline" );
+        }
 
-            for( const auto& s : shapes )
-                polyOf( s.get(), cuts.emplace_back() );
+        for( ; k < pieces.size(); first += pieces[k], ++k )
+        {
+            if( !polyOf( first, pieces[k], cuts.emplace_back(), "cut-out " + std::to_string( cuts.size() ) ) )
+                return bad( err );
         }
 
         for( const SHAPE_POLY_SET& cut : cuts )
@@ -10265,6 +10513,37 @@ HANDLER_RESULT<BoardOutlineResponse> KICADD_HANDLER_PCB::handleBoardOutline( con
             entry.itemsRemoved.push_back( snapshotItem( s ) );
     }
 
+    // a new outline: the zones that were the old one (zones create's default) get it too
+    std::vector<ZONE*> follow;
+    SHAPE_LINE_CHAIN   newChain;
+
+    if( req.has_outline() && !req.keep_old() )
+    {
+        SHAPE_POLY_SET   before;
+        SHAPE_LINE_CHAIN oldChain;
+
+        if( b->GetBoardPolygonOutlines( before, false ) && biggestOutline( before, oldChain )
+            && biggestOutline( outer, newChain ) && !sameOutline( oldChain, newChain ) )
+        {
+            for( ZONE* zone : b->Zones() )
+            {
+                const SHAPE_POLY_SET* poly = zone->Outline();
+                const bool  was = poly->OutlineCount() == 1 && poly->HoleCount( 0 ) == 0 && sameOutline( poly->COutline( 0 ), oldChain );
+                std::string what = shortId( zone->m_Uuid ) + " "
+                                   + ( zone->GetIsRuleArea() ? std::string( "rule area" ) : zone->GetNetname().ToStdString() ) + " on "
+                                   + ( zone->GetLayerSet().count() == 1 ? b->GetLayerName( zone->GetLayerSet().Seq().front() ).ToStdString()
+                                                                         : std::to_string( zone->GetLayerSet().count() ) + " layers" );
+
+                if( was && ( !req.has_zones_follow() || req.zones_follow() ) )
+                    follow.push_back( zone ), out.add_zones( "followed: " + what );
+                else if( was )
+                    out.add_zones( "left (zones_follow false): " + what );
+                else
+                    out.add_zones( "left as it is (its own outline): " + what );
+            }
+        }
+    }
+
     runCommit(
             [&]( BOARD_COMMIT& aCommit )
             {
@@ -10323,6 +10602,17 @@ HANDLER_RESULT<BoardOutlineResponse> KICADD_HANDLER_PCB::handleBoardOutline( con
                                    + mm4( h.pos.y / 1e6 ) + " d" + mm4( h.drill / 1e6 )
                                    + ( h.plated ? " plated" + ( h.net.IsEmpty() ? std::string() : " " + h.net.ToStdString() )
                                                 : std::string() ) );
+                }
+
+                for( ZONE* zone : follow )
+                {
+                    HISTORY_ENTRY::ITEM_SNAPSHOT was = snapshotItem( zone );
+                    aCommit.Modify( zone );
+                    zone->Outline()->RemoveAllContours();
+                    zone->Outline()->AddOutline( newChain );
+                    zone->UnFill();
+                    zone->SetNeedRefill( true );
+                    entry.itemsChanged.emplace_back( std::move( was ), snapshotItem( zone ) );
                 }
 
                 return std::vector<KIID>();
@@ -10986,10 +11276,6 @@ bool KICADD_HANDLER_PCB::applyShift( const HISTORY_ENTRY& aEntry, bool aUndo, Mo
 namespace
 {
 
-std::string shortId( const KIID& aId )
-{
-    return aId.AsStdString().substr( 0, 8 );
-}
 
 
 void describeText( const PCB_TEXT* aText, PcbTextItem* aOut )
@@ -11025,6 +11311,116 @@ bool sameItem( const BOARD_ITEM& aA, const BOARD_ITEM& aB )
 } // namespace
 
 
+namespace
+{
+
+/// what a board drawing is, as pcb_shapes names it ("" for what it does not handle)
+std::string drawingKind( const BOARD_ITEM* aItem )
+{
+    if( aItem->Type() == PCB_TEXT_T )
+        return "text";
+
+    if( aItem->Type() == PCB_TEXTBOX_T )
+        return "textbox";
+
+    if( aItem->Type() != PCB_SHAPE_T )
+        return "";
+
+    switch( static_cast<const PCB_SHAPE*>( aItem )->GetShape() )
+    {
+    case SHAPE_T::SEGMENT:   return "line";
+    case SHAPE_T::RECTANGLE: return "rect";
+    case SHAPE_T::ARC:       return "arc";
+    case SHAPE_T::CIRCLE:    return "circle";
+    case SHAPE_T::POLY:      return "poly";
+    case SHAPE_T::BEZIER:    return "bezier";
+    default:                 return "ellipse";
+    }
+}
+
+
+double mmOf( int aNm )
+{
+    return std::round( aNm / 1e3 ) / 1e3;
+}
+
+
+void describeShape( const PCB_SHAPE* aShape, PcbShapeItem* aOut )
+{
+    aOut->set_id( shortId( aShape->m_Uuid ) );
+    aOut->set_kind( drawingKind( aShape ) );
+    aOut->set_layer( aShape->GetBoard() ? aShape->GetBoard()->GetLayerName( aShape->GetLayer() ).ToStdString()
+                                        : LSET::Name( aShape->GetLayer() ).ToStdString() );
+
+    auto pt = [&]( const VECTOR2I& aP )
+    {
+        aOut->add_points( mmOf( aP.x ) );
+        aOut->add_points( mmOf( aP.y ) );
+    };
+
+    switch( aShape->GetShape() )
+    {
+    case SHAPE_T::SEGMENT:
+        pt( aShape->GetStart() );
+        pt( aShape->GetEnd() );
+        break;
+
+    case SHAPE_T::RECTANGLE:
+        pt( aShape->GetStart() );
+        pt( aShape->GetEnd() );
+
+        if( aShape->Type() == PCB_SHAPE_T && aShape->GetCornerRadius() > 0 )
+            aOut->set_corner_radius( mmOf( aShape->GetCornerRadius() ) );
+
+        break;
+
+    case SHAPE_T::ARC:
+        pt( aShape->GetStart() );
+        pt( aShape->GetArcMid() );
+        pt( aShape->GetEnd() );
+        break;
+
+    case SHAPE_T::CIRCLE:
+        pt( aShape->GetCenter() );
+        aOut->set_radius( mmOf( aShape->GetRadius() ) );
+        break;
+
+    case SHAPE_T::POLY:
+        if( aShape->GetPolyShape().OutlineCount() > 0 )
+        {
+            const SHAPE_LINE_CHAIN& chain = aShape->GetPolyShape().COutline( 0 );
+
+            for( int i = 0; i < chain.PointCount(); ++i )
+                pt( chain.CPoint( i ) );
+        }
+
+        break;
+
+    case SHAPE_T::BEZIER:
+        pt( aShape->GetStart() );
+        pt( aShape->GetBezierC1() );
+        pt( aShape->GetBezierC2() );
+        pt( aShape->GetEnd() );
+        break;
+
+    default:
+        pt( aShape->GetStart() );
+        pt( aShape->GetEnd() );
+        break;
+    }
+
+    aOut->set_width( mmOf( aShape->GetWidth() ) );
+    aOut->set_fill( aShape->IsSolidFill() );
+    aOut->set_locked( aShape->IsLocked() );
+
+    if( aShape->Type() == PCB_TEXTBOX_T )
+        aOut->set_text( static_cast<const PCB_TEXTBOX*>( aShape )->GetText().ToStdString() );
+}
+
+
+} // namespace
+
+
 HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER_CONTEXT<PcbText>& aCtx )
 {
     if( std::optional<ApiResponseStatus> wait = busy() )
@@ -11040,7 +11436,8 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
     auto nm = []( double aMm ) { return (int) std::llround( aMm * 1e6 ); };
     PcbTextResponse out;
 
-    std::vector<PCB_TEXT*> texts;
+    std::vector<PCB_TEXT*>   texts;
+    std::vector<BOARD_ITEM*> drawings;   // texts, shapes and text boxes: what pcb_shapes handles
 
     for( BOARD_ITEM* item : b->Drawings() )
     {
@@ -11048,24 +11445,84 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
             texts.push_back( static_cast<PCB_TEXT*>( item ) );
         else if( item->Type() == PCB_TEXTBOX_T )
             out.set_textboxes( out.textboxes() + 1 );
+
+        if( !drawingKind( item ).empty() )
+            drawings.push_back( item );
     }
 
-    if( req.add().empty() && req.edit().empty() && req.remove().empty() )
+    // the selection: area, layer(s), kinds
+    std::optional<BOX2I>   area;
+    std::set<PCB_LAYER_ID> onLayers;
+    std::set<std::string>  kinds;
+
+    if( req.area_size() )
     {
-        PCB_LAYER_ID only = UNDEFINED_LAYER;
+        if( req.area_size() != 4 )
+            return bad( "area is [x0, y0, x1, y1] mm" );
 
-        if( !req.layer().empty() )
+        VECTOR2I p0( nm( std::min( req.area( 0 ), req.area( 2 ) ) ), nm( std::min( req.area( 1 ), req.area( 3 ) ) ) );
+        VECTOR2I p1( nm( std::max( req.area( 0 ), req.area( 2 ) ) ), nm( std::max( req.area( 1 ), req.area( 3 ) ) ) );
+        area = BOX2I( p0, p1 - p0 );
+    }
+
+    std::vector<std::string> layerNames( req.layers().begin(), req.layers().end() );
+
+    if( !req.layer().empty() )
+        layerNames.push_back( req.layer() );
+
+    for( const std::string& name : layerNames )
+    {
+        PCB_LAYER_ID layer = fieldLayer( b, nullptr, name );
+
+        if( layer == UNDEFINED_LAYER )
+            return bad( "no layer " + name );
+
+        onLayers.insert( layer );
+    }
+
+    static const std::set<std::string> knownKinds = { "line", "arc", "circle", "rect", "poly", "bezier", "ellipse", "text", "textbox" };
+
+    for( const std::string& k : req.kinds() )
+    {
+        if( !knownKinds.count( k ) )
+            return bad( "kinds: " + k + "? (line, arc, circle, rect, poly, bezier, text, textbox)" );
+
+        kinds.insert( k );
+    }
+
+    auto selected = [&]( const BOARD_ITEM* aItem )
+    {
+        return ( kinds.empty() || kinds.count( drawingKind( aItem ) ) )
+               && ( onLayers.empty() || onLayers.count( aItem->GetLayer() ) )
+               && ( !area || area->Contains( aItem->GetBoundingBox() ) );
+    };
+
+    const bool selecting = area || !onLayers.empty() || !kinds.empty();
+    const bool textsOnly = req.add_shapes().empty() && req.edit_shapes().empty() && req.remove_ids().empty()
+                           && req.move_by().empty() && !req.remove_selected();
+
+    if( req.add().empty() && req.edit().empty() && req.remove().empty() && textsOnly )
+    {
+        if( !req.shapes() )
         {
-            only = b->GetLayerID( wxString::FromUTF8( req.layer() ) );
+            for( const PCB_TEXT* t : texts )
+            {
+                if( selected( t ) )
+                    describeText( t, out.add_texts() );
+            }
 
-            if( only == UNDEFINED_LAYER )
-                return bad( "no layer " + req.layer() );
+            return out;
         }
 
-        for( const PCB_TEXT* t : texts )
+        for( const BOARD_ITEM* item : drawings )
         {
-            if( only == UNDEFINED_LAYER || t->GetLayer() == only )
-                describeText( t, out.add_texts() );
+            if( !selected( item ) )
+                continue;
+
+            if( item->Type() == PCB_TEXT_T )
+                describeText( static_cast<const PCB_TEXT*>( item ), out.add_texts() );
+            else
+                describeShape( static_cast<const PCB_SHAPE*>( item ), out.add_shapes() );
         }
 
         return out;
@@ -11093,6 +11550,29 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
             aWhy = what + " (no such board text)";
         else if( hits.size() > 1 )
             aWhy = what + " (" + std::to_string( hits.size() ) + " texts: give the id)";
+
+        return hits.size() == 1 ? hits.front() : nullptr;
+    };
+
+    // Any board drawing by id
+    auto findAny = [&]( const std::string& aId, std::string& aWhy ) -> BOARD_ITEM*
+    {
+        std::vector<BOARD_ITEM*> hits;
+        std::string              id = aId;
+        std::transform( id.begin(), id.end(), id.begin(), ::tolower );
+
+        for( BOARD_ITEM* item : drawings )
+        {
+            if( !id.empty() && item->m_Uuid.AsStdString().rfind( id, 0 ) == 0 )
+                hits.push_back( item );
+        }
+
+        if( id.empty() )
+            aWhy = "(no id)";
+        else if( hits.empty() )
+            aWhy = "id " + aId + " (no such board shape or text)";
+        else if( hits.size() > 1 )
+            aWhy = "id " + aId + " (" + std::to_string( hits.size() ) + " items: give more of it)";
 
         return hits.size() == 1 ? hits.front() : nullptr;
     };
@@ -11194,9 +11674,243 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
             aText->SetLocked( aSpec.locked() );
     };
 
-    std::set<PCB_TEXT*>                                 touched;
-    std::vector<std::pair<PCB_TEXT*, const PcbTextSpec*>> edits;
-    std::vector<PCB_TEXT*>                              removes;
+    // Apply a spec to a shape (aNew: its kind is set, the defaults for what is not given)
+    auto applyShape = [&]( PCB_SHAPE* aShape, const PcbShapeSpec& aSpec, bool aNew, std::string& aErr )
+    {
+        const std::string kind = drawingKind( aShape );
+        const bool        box = aShape->Type() == PCB_TEXTBOX_T;
+
+        if( !aNew && !aSpec.kind().empty() && aSpec.kind() != kind )
+        {
+            aErr = "a " + kind + " stays one (remove it and add a " + aSpec.kind() + ")";
+            return;
+        }
+
+        if( aSpec.has_layer() || aNew )
+        {
+            std::string  name = aSpec.has_layer() ? aSpec.layer() : std::string( "F.SilkS" );
+            PCB_LAYER_ID layer = fieldLayer( b, nullptr, name );
+
+            if( layer == UNDEFINED_LAYER || !b->IsLayerEnabled( layer ) )
+            {
+                aErr = "no layer " + name + " on this board";
+                return;
+            }
+
+            if( IsCopperLayer( layer ) )
+            {
+                aErr = name + " is copper: tracks (route) and pours (zones) carry nets, a graphic there does not";
+                return;
+            }
+
+            aShape->SetLayer( layer );
+
+            if( aNew && !aSpec.has_width() )
+                aShape->SetWidth( layer == Edge_Cuts ? 100000 : b->GetDesignSettings().GetLineThickness( layer ) );
+        }
+
+        if( aSpec.points_size() % 2 )
+        {
+            aErr = "points are [x, y] pairs";
+            return;
+        }
+
+        std::vector<VECTOR2I> p;
+
+        for( int i = 0; i + 1 < aSpec.points_size(); i += 2 )
+            p.emplace_back( nm( aSpec.points( i ) ), nm( aSpec.points( i + 1 ) ) );
+
+        if( aNew && p.empty() )
+        {
+            aErr = "give points";
+            return;
+        }
+
+        if( !p.empty() )
+        {
+            auto need = [&]( size_t aCount, const char* aWhat )
+            {
+                if( p.size() != aCount )
+                    aErr = "a " + kind + " takes " + aWhat;
+
+                return p.size() == aCount;
+            };
+
+            if( box || kind == "rect" )
+            {
+                if( !need( 2, "two corners [[x0, y0], [x1, y1]]" ) )
+                    return;
+
+                VECTOR2I lo( std::min( p[0].x, p[1].x ), std::min( p[0].y, p[1].y ) );
+                VECTOR2I hi( std::max( p[0].x, p[1].x ), std::max( p[0].y, p[1].y ) );
+
+                if( hi.x - lo.x < 10000 || hi.y - lo.y < 10000 )
+                {
+                    aErr = "a rect of at least 0.01 x 0.01 mm";
+                    return;
+                }
+
+                aShape->SetStart( lo );
+                aShape->SetEnd( hi );
+            }
+            else if( kind == "line" )
+            {
+                if( !need( 2, "two points" ) )
+                    return;
+
+                if( p[0] == p[1] )
+                {
+                    aErr = "a line's two points are the same";
+                    return;
+                }
+
+                aShape->SetStart( p[0] );
+                aShape->SetEnd( p[1] );
+            }
+            else if( kind == "arc" )
+            {
+                if( !need( 3, "three points: start, one on the arc, end" ) )
+                    return;
+
+                VECTOR2L a = p[1] - p[0], c = p[2] - p[0];
+
+                // the middle point within 1 um of the line from start to end
+                if( std::abs( (double) a.x * c.y - (double) a.y * c.x ) < 1000.0 * (double) std::max<long long>( 1, c.EuclideanNorm() ) )
+                {
+                    aErr = "an arc's three points are on one line";
+                    return;
+                }
+
+                aShape->SetArcGeometry( p[0], p[1], p[2] );
+            }
+            else if( kind == "circle" )
+            {
+                if( !need( 1, "its centre [[x, y]] and radius" ) )
+                    return;
+
+                int r = aSpec.has_radius() ? nm( aSpec.radius() ) : aShape->GetRadius();
+                aShape->SetCenter( p[0] );
+                aShape->SetEnd( p[0] + VECTOR2I( r, 0 ) );
+            }
+            else if( kind == "poly" )
+            {
+                if( p.size() < 3 )
+                {
+                    aErr = "a poly takes at least 3 points";
+                    return;
+                }
+
+                aShape->SetPolyPoints( p );
+            }
+            else
+            {
+                aErr = "a " + kind + "'s points are not changed here (by moves it)";
+                return;
+            }
+        }
+
+        if( aSpec.has_radius() )
+        {
+            if( kind != "circle" )
+            {
+                aErr = "radius is a circle's";
+                return;
+            }
+
+            if( aSpec.radius() < 0.01 )
+            {
+                aErr = "a circle's radius is at least 0.01 mm";
+                return;
+            }
+
+            if( p.empty() )
+                aShape->SetEnd( aShape->GetCenter() + VECTOR2I( nm( aSpec.radius() ), 0 ) );
+        }
+        else if( aNew && kind == "circle" )
+        {
+            aErr = "a circle takes a radius";
+            return;
+        }
+
+        if( aSpec.has_corner_radius() )
+        {
+            if( kind != "rect" || box )
+            {
+                aErr = "corner_radius is a rect's";
+                return;
+            }
+
+            BOX2I r( aShape->GetStart(), aShape->GetEnd() - aShape->GetStart() );
+            r.Normalize();
+
+            if( aSpec.corner_radius() < 0 || nm( aSpec.corner_radius() ) * 2 > std::min( r.GetWidth(), r.GetHeight() ) )
+            {
+                aErr = "the corner radius is at most half the shorter side";
+                return;
+            }
+
+            aShape->SetCornerRadius( nm( aSpec.corner_radius() ) );
+        }
+
+        if( aSpec.has_width() )
+        {
+            if( aSpec.width() < 0 || aSpec.width() > 10 )
+            {
+                aErr = "width is the line's, 0 - 10 mm";
+                return;
+            }
+
+            aShape->SetWidth( nm( aSpec.width() ) );
+        }
+
+        if( aSpec.has_fill() )
+        {
+            if( kind != "rect" && kind != "circle" && kind != "poly" )
+            {
+                aErr = "fill is for a rect, circle or poly";
+                return;
+            }
+
+            if( aShape->GetLayer() == Edge_Cuts && aSpec.fill() )
+            {
+                aErr = "an Edge.Cuts shape is a line, not filled";
+                return;
+            }
+
+            aShape->SetFilled( aSpec.fill() );
+        }
+
+        if( aShape->GetWidth() == 0 && !aShape->IsSolidFill() )
+        {
+            aErr = "width 0 shows nothing unless it is filled";
+            return;
+        }
+
+        if( aSpec.by_size() == 2 )
+            aShape->Move( VECTOR2I( nm( aSpec.by( 0 ) ), nm( aSpec.by( 1 ) ) ) );
+        else if( aSpec.by_size() )
+            aErr = "by is [dx, dy] mm";
+
+        if( aSpec.has_locked() )
+            aShape->SetLocked( aSpec.locked() );
+    };
+
+    std::set<BOARD_ITEM*>                                             touched;
+    std::vector<std::pair<BOARD_ITEM*, std::unique_ptr<BOARD_ITEM>>>  changes;   // the item, its new state
+    std::vector<BOARD_ITEM*>                                          removes;
+    std::vector<std::unique_ptr<BOARD_ITEM>>                          made;
+    bool                                                              shapesTouched = false;
+
+    auto claim = [&]( BOARD_ITEM* aItem ) -> std::string
+    {
+        if( touched.insert( aItem ).second )
+            return "";
+
+        return "the " + drawingKind( aItem ) + " " + shortId( aItem->m_Uuid ) + " is named twice in one call";
+    };
+
+    // a shape's id in edit with only by / layer / locked (kicadd-mcp cannot tell it from a text's)
+    std::vector<PcbShapeSpec> shapeEdits( req.edit_shapes().begin(), req.edit_shapes().end() );
 
     for( const PcbTextSpec& s : req.edit() )
     {
@@ -11204,10 +11918,38 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
 
         if( PCB_TEXT* t = find( s, why ) )
         {
-            if( !touched.insert( t ).second )
-                return bad( "the text " + shortId( t->m_Uuid ) + " is named twice in one call" );
+            if( std::string twice = claim( t ); !twice.empty() )
+                return bad( twice );
 
-            edits.emplace_back( t, &s );
+            auto copy = std::unique_ptr<PCB_TEXT>( static_cast<PCB_TEXT*>( t->Clone() ) );
+            apply( copy.get(), s, false, why );
+
+            if( !why.empty() )
+                return bad( shortId( t->m_Uuid ) + ": " + why );
+
+            changes.emplace_back( t, std::move( copy ) );
+            continue;
+        }
+
+        std::string why2;
+        BOARD_ITEM* item = s.id().empty() ? nullptr : findAny( s.id(), why2 );
+
+        if( item && item->Type() != PCB_TEXT_T )
+        {
+            if( s.has_text() || s.at_size() || s.has_size() || s.has_thickness() || s.has_angle() || s.has_justify() )
+                return bad( "id " + s.id() + " is a " + drawingKind( item ) + ", not a text: points, width, layer, by" );
+
+            PcbShapeSpec& ss = shapeEdits.emplace_back();
+            ss.set_id( s.id() );
+
+            if( s.has_layer() )
+                ss.set_layer( s.layer() );
+
+            if( s.has_locked() )
+                ss.set_locked( s.locked() );
+
+            for( double d : s.by() )
+                ss.add_by( d );
         }
         else
         {
@@ -11221,8 +11963,8 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
 
         if( PCB_TEXT* t = find( s, why ) )
         {
-            if( !touched.insert( t ).second )
-                return bad( "the text " + shortId( t->m_Uuid ) + " is named twice in one call" );
+            if( std::string twice = claim( t ); !twice.empty() )
+                return bad( twice );
 
             removes.push_back( t );
         }
@@ -11232,9 +11974,95 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
         }
     }
 
-    // Everything checked on copies first: a bad value changes nothing
-    std::vector<std::unique_ptr<PCB_TEXT>> made;
+    for( const PcbShapeSpec& s : shapeEdits )
+    {
+        std::string why;
+        BOARD_ITEM* item = findAny( s.id(), why );
 
+        if( !item )
+        {
+            out.add_missing( why );
+            continue;
+        }
+
+        if( item->Type() == PCB_TEXT_T )
+            return bad( "id " + s.id() + " is a text: change it with edit [{id, text, at, by, ...}]" );
+
+        if( std::string twice = claim( item ); !twice.empty() )
+            return bad( twice );
+
+        auto copy = std::unique_ptr<PCB_SHAPE>( static_cast<PCB_SHAPE*>( item->Clone() ) );
+        applyShape( copy.get(), s, false, why );
+
+        if( !why.empty() )
+            return bad( shortId( item->m_Uuid ) + ": " + why );
+
+        changes.emplace_back( item, std::move( copy ) );
+        shapesTouched = true;
+    }
+
+    for( const std::string& id : req.remove_ids() )
+    {
+        std::string why;
+        BOARD_ITEM* item = findAny( id, why );
+
+        if( !item )
+        {
+            out.add_missing( why );
+            continue;
+        }
+
+        if( std::string twice = claim( item ); !twice.empty() )
+            return bad( twice );
+
+        removes.push_back( item );
+        shapesTouched |= item->Type() != PCB_TEXT_T;
+    }
+
+    // the selection moved or removed
+    if( !req.move_by().empty() || req.remove_selected() )
+    {
+        if( !req.move_by().empty() && req.remove_selected() )
+            return bad( "move_by or remove_selected, not both" );
+
+        if( !selecting )
+            return bad( "which items: area [x0, y0, x1, y1], layers and / or kinds (everything wholly inside is chosen)" );
+
+        if( !req.move_by().empty() && req.move_by_size() != 2 )
+            return bad( "move_by is [dx, dy] mm" );
+
+        int count = 0;
+
+        for( BOARD_ITEM* item : drawings )
+        {
+            if( !selected( item ) )
+                continue;
+
+            if( std::string twice = claim( item ); !twice.empty() )
+                return bad( twice + " (in the selection too)" );
+
+            if( req.remove_selected() )
+            {
+                removes.push_back( item );
+            }
+            else
+            {
+                auto copy = std::unique_ptr<BOARD_ITEM>( static_cast<BOARD_ITEM*>( item->Clone() ) );
+                copy->Move( VECTOR2I( nm( req.move_by( 0 ) ), nm( req.move_by( 1 ) ) ) );
+                changes.emplace_back( item, std::move( copy ) );
+            }
+
+            shapesTouched |= item->Type() != PCB_TEXT_T;
+            count++;
+        }
+
+        if( !count )
+            out.add_notes( "nothing is wholly inside the selection" );
+        else if( !req.move_by().empty() )
+            out.set_moved( count );
+    }
+
+    // Everything checked on copies first: a bad value changes nothing
     for( const PcbTextSpec& s : req.add() )
     {
         if( !s.has_text() || s.text().empty() )
@@ -11256,37 +12084,152 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
         made.push_back( std::move( t ) );
     }
 
-    std::vector<std::unique_ptr<PCB_TEXT>> changed;
-
-    for( auto& [t, s] : edits )
+    for( int i = 0; i < req.add_shapes_size(); ++i )
     {
-        auto        copy = std::unique_ptr<PCB_TEXT>( static_cast<PCB_TEXT*>( t->Clone() ) );
+        const PcbShapeSpec& s = req.add_shapes( i );
+        static const std::map<std::string, SHAPE_T> shapeOf = { { "line", SHAPE_T::SEGMENT }, { "rect", SHAPE_T::RECTANGLE },
+                                                                { "arc", SHAPE_T::ARC }, { "circle", SHAPE_T::CIRCLE },
+                                                                { "poly", SHAPE_T::POLY } };
+        auto kind = shapeOf.find( s.kind() );
+
+        if( kind == shapeOf.end() )
+            return bad( "add_shapes " + std::to_string( i + 1 ) + ": kind is line, arc, circle, rect or poly" );
+
+        if( s.by_size() )
+            return bad( "add_shapes " + std::to_string( i + 1 ) + ": points place it (by is for edit)" );
+
+        auto        shape = std::make_unique<PCB_SHAPE>( b, kind->second );
         std::string err;
-        apply( copy.get(), *s, false, err );
+        applyShape( shape.get(), s, true, err );
 
         if( !err.empty() )
-            return bad( shortId( t->m_Uuid ) + ": " + err );
+            return bad( "add_shapes " + std::to_string( i + 1 ) + " (" + s.kind() + "): " + err );
 
-        changed.push_back( std::move( copy ) );
+        made.push_back( std::move( shape ) );
+        shapesTouched = true;
     }
 
-    if( made.empty() && edits.empty() && removes.empty() )
+    if( made.empty() && changes.empty() && removes.empty() )
         return out;
 
     HISTORY_ENTRY entry;
+    int           nChanged = 0;
 
-    for( PCB_TEXT* t : removes )
+    for( BOARD_ITEM* item : removes )
     {
-        entry.itemsRemoved.push_back( snapshotItem( t ) );
-        out.add_removed( shortId( t->m_Uuid ) + " " + t->GetText().ToStdString() );
+        entry.itemsRemoved.push_back( snapshotItem( item ) );
+        out.add_removed( shortId( item->m_Uuid ) + " "
+                         + ( item->Type() == PCB_TEXT_T ? static_cast<PCB_TEXT*>( item )->GetText().ToStdString()
+                                                        : drawingKind( item ) ) );
     }
 
-    for( size_t i = 0; i < edits.size(); ++i )
+    for( auto& [item, copy] : changes )
     {
-        if( sameItem( *edits[i].first, *changed[i] ) )
-            out.add_notes( shortId( edits[i].first->m_Uuid ) + ": already so" );
+        if( sameItem( *item, *copy ) )
+            out.add_notes( shortId( item->m_Uuid ) + ": already so" );
         else
-            entry.itemsChanged.emplace_back( snapshotItem( edits[i].first ), snapshotItem( changed[i].get() ) );
+            entry.itemsChanged.emplace_back( snapshotItem( item ), snapshotItem( copy.get() ) ), nChanged++;
+    }
+
+    // Edge.Cuts touched: the outline as it will be, and the zones that were the old one
+    bool edge = false;
+
+    for( BOARD_ITEM* item : removes )
+        edge |= item->GetLayer() == Edge_Cuts;
+
+    for( auto& [item, copy] : changes )
+        edge |= ( item->GetLayer() == Edge_Cuts || copy->GetLayer() == Edge_Cuts ) && !sameItem( *item, *copy );
+
+    for( auto& item : made )
+        edge |= item->GetLayer() == Edge_Cuts;
+
+    std::vector<ZONE*> follow;
+    SHAPE_LINE_CHAIN   newChain;
+    std::set<KIID>     offBefore;   // parts over the old outline's edge already
+
+    auto partOff = []( const SHAPE_POLY_SET& aOutline, FOOTPRINT* aFp )
+    {
+        BOX2I fb = aFp->GetBoundingBox( false );
+        return !( aOutline.Contains( fb.GetOrigin() ) && aOutline.Contains( fb.GetEnd() )
+                  && aOutline.Contains( VECTOR2I( fb.GetRight(), fb.GetTop() ) )
+                  && aOutline.Contains( VECTOR2I( fb.GetLeft(), fb.GetBottom() ) ) );
+    };
+
+    if( edge )
+    {
+        SHAPE_POLY_SET   before, after;
+        SHAPE_LINE_CHAIN oldChain;
+        const bool       hadOutline = b->GetBoardPolygonOutlines( before, false ) && biggestOutline( before, oldChain );
+
+        if( hadOutline )
+        {
+            for( FOOTPRINT* fp : b->Footprints() )
+            {
+                if( partOff( before, fp ) )
+                    offBefore.insert( fp->m_Uuid );
+            }
+        }
+
+        std::set<BOARD_ITEM*>   gone( removes.begin(), removes.end() );
+        std::vector<PCB_SHAPE*> future;
+
+        for( BOARD_ITEM* item : b->Drawings() )
+        {
+            if( item->Type() != PCB_SHAPE_T || gone.count( item ) )
+                continue;
+
+            BOARD_ITEM* now = item;
+
+            for( auto& [orig, copy] : changes )
+            {
+                if( orig == item )
+                    now = copy.get();
+            }
+
+            if( now->GetLayer() == Edge_Cuts )
+                future.push_back( static_cast<PCB_SHAPE*>( now ) );
+        }
+
+        for( auto& item : made )
+        {
+            if( item->Type() == PCB_SHAPE_T && item->GetLayer() == Edge_Cuts )
+                future.push_back( static_cast<PCB_SHAPE*>( item.get() ) );
+        }
+
+        for( FOOTPRINT* fp : b->Footprints() )
+        {
+            for( BOARD_ITEM* item : fp->GraphicalItems() )
+            {
+                if( item->Type() == PCB_SHAPE_T && item->GetLayer() == Edge_Cuts )
+                    future.push_back( static_cast<PCB_SHAPE*>( item ) );
+            }
+        }
+
+        const bool closed = !future.empty()
+                            && ConvertOutlineToPolygon( future, after, b->GetDesignSettings().m_MaxError,
+                                                        b->GetOutlinesChainingEpsilon(), true, nullptr )
+                            && biggestOutline( after, newChain );
+
+        if( hadOutline && closed && !sameOutline( oldChain, newChain ) )
+        {
+            for( ZONE* zone : b->Zones() )
+            {
+                const SHAPE_POLY_SET* poly = zone->Outline();
+                const bool            was = poly->OutlineCount() == 1 && poly->HoleCount( 0 ) == 0
+                                 && sameOutline( poly->COutline( 0 ), oldChain );
+                std::string           what = shortId( zone->m_Uuid ) + " "
+                                   + ( zone->GetIsRuleArea() ? std::string( "rule area" ) : zone->GetNetname().ToStdString() ) + " on "
+                                   + ( zone->GetLayerSet().count() == 1 ? b->GetLayerName( zone->GetLayerSet().Seq().front() ).ToStdString()
+                                                                         : std::to_string( zone->GetLayerSet().count() ) + " layers" );
+
+                if( was && ( !req.has_zones_follow() || req.zones_follow() ) )
+                    follow.push_back( zone ), out.add_zones( "followed: " + what );
+                else if( was )
+                    out.add_zones( "left (zones_follow false): " + what );
+                else
+                    out.add_zones( "left as it is (its own outline): " + what );
+            }
+        }
     }
 
     std::vector<KIID> ids;
@@ -11295,43 +12238,119 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
     runCommit(
             [&]( BOARD_COMMIT& aCommit )
             {
-                for( PCB_TEXT* t : removes )
-                    aCommit.Remove( t );
+                for( BOARD_ITEM* item : removes )
+                    aCommit.Remove( item );
 
-                for( size_t i = 0; i < edits.size(); ++i )
+                for( auto& [item, copy] : changes )
                 {
-                    PCB_TEXT* t = edits[i].first;
-
-                    if( sameItem( *t, *changed[i] ) )
+                    if( sameItem( *item, *copy ) )
                         continue;
 
-                    aCommit.Modify( t );
-                    // the copy's settings onto the board's own text (a clone: the same KIID)
-                    t->SwapItemData( changed[i].get() );
-                    ids.push_back( t->m_Uuid );
+                    aCommit.Modify( item );
+                    // the copy's settings onto the board's own item (a clone: the same KIID)
+                    item->SwapItemData( copy.get() );
+                    ids.push_back( item->m_Uuid );
                 }
 
-                for( std::unique_ptr<PCB_TEXT>& t : made )
+                for( std::unique_ptr<BOARD_ITEM>& item : made )
                 {
-                    entry.itemsAdded.push_back( snapshotItem( t.get() ) );
-                    ids.push_back( t->m_Uuid );
-                    aCommit.Add( t.release() );
+                    entry.itemsAdded.push_back( snapshotItem( item.get() ) );
+                    ids.push_back( item->m_Uuid );
+                    aCommit.Add( item.release() );
+                }
+
+                for( ZONE* zone : follow )
+                {
+                    HISTORY_ENTRY::ITEM_SNAPSHOT was = snapshotItem( zone );
+                    aCommit.Modify( zone );
+                    zone->Outline()->RemoveAllContours();
+                    zone->Outline()->AddOutline( newChain );
+                    zone->UnFill();
+                    zone->SetNeedRefill( true );
+                    entry.itemsChanged.emplace_back( std::move( was ), snapshotItem( zone ) );
                 }
 
                 return std::vector<KIID>();
             },
-            wxS( "Agent: board texts" ), ignored );
+            wxS( "Agent: board drawings" ), ignored );
 
     if( !editorOwnsUndo() )
     {
-        for( PCB_TEXT* t : removes )
-            delete t;
+        for( BOARD_ITEM* item : removes )
+            delete item;
     }
 
     for( const KIID& id : ids )
     {
-        if( BOARD_ITEM* item = b->ResolveItem( id, true ); item && item->Type() == PCB_TEXT_T )
+        BOARD_ITEM* item = b->ResolveItem( id, true );
+
+        if( !item )
+            continue;
+
+        if( item->Type() == PCB_TEXT_T )
             describeText( static_cast<PCB_TEXT*>( item ), out.add_texts() );
+        else if( item->Type() == PCB_SHAPE_T || item->Type() == PCB_TEXTBOX_T )
+            describeShape( static_cast<PCB_SHAPE*>( item ), out.add_shapes() );
+    }
+
+    // the outline now: closed or not, its size, what is off it
+    if( edge )
+    {
+        SHAPE_POLY_SET outline;
+        std::string    why;
+        VECTOR2I       where;
+        bool           located = false;
+
+        OUTLINE_ERROR_HANDLER onError = [&]( const wxString& aMsg, BOARD_ITEM*, BOARD_ITEM*, const VECTOR2I& aPt )
+        {
+            if( why.empty() )
+                why = aMsg.ToStdString(), where = aPt, located = true;
+        };
+
+        if( !b->GetBoardPolygonOutlines( outline, false, &onError ) || outline.OutlineCount() == 0 )
+        {
+            out.add_edge( "Edge.Cuts is not a closed outline now" + ( why.empty() ? std::string() : ": " + why )
+                          + ( located ? " near " + mm4( where.x / 1e6 ) + "," + mm4( where.y / 1e6 ) : std::string() )
+                          + " (zones, DRC and export need one: join the ends)" );
+        }
+        else
+        {
+            BOX2I box = outline.BBox();
+            out.add_edge( "outline " + mm4( box.GetWidth() / 1e6 ) + " x " + mm4( box.GetHeight() / 1e6 ) + " mm, "
+                          + mm4( outline.Area() / 1e12 ) + " mm2"
+                          + ( outline.OutlineCount() > 1 ? ", " + std::to_string( outline.OutlineCount() ) + " pieces" : "" ) );
+
+            std::string off;
+            int         nOff = 0, still = 0;
+
+            for( FOOTPRINT* fp : b->Footprints() )
+            {
+                if( !partOff( outline, fp ) )
+                    continue;
+
+                if( offBefore.count( fp->m_Uuid ) )
+                    still++;
+                else if( nOff++ < 8 )
+                    off += ( off.empty() ? "" : ", " ) + fp->GetReference().ToStdString();
+            }
+
+            if( nOff )
+                out.add_edge( "parts (partly) outside it now: " + off + ( nOff > 8 ? ", ..." : "" ) + " (or over its edge on purpose: a connector)" );
+
+            if( still )
+                out.add_edge( std::to_string( still ) + " part(s) over its edge before too (connectors?)" );
+
+            int tracks = 0;
+
+            for( PCB_TRACK* track : b->Tracks() )
+            {
+                if( !outline.Contains( track->GetStart() ) || !outline.Contains( track->GetEnd() ) )
+                    tracks++;
+            }
+
+            if( tracks )
+                out.add_edge( std::to_string( tracks ) + " track(s) / via(s) outside it, or across its edge" );
+        }
     }
 
     std::string label;
@@ -11339,16 +12358,19 @@ HANDLER_RESULT<PcbTextResponse> KICADD_HANDLER_PCB::handlePcbText( const HANDLER
     if( !made.empty() )
         label += std::to_string( made.size() ) + " added";
 
-    if( !entry.itemsChanged.empty() )
-        label += ( label.empty() ? "" : ", " ) + std::to_string( entry.itemsChanged.size() ) + " changed";
+    if( nChanged )
+        label += ( label.empty() ? "" : ", " ) + std::to_string( nChanged ) + " changed";
 
     if( !removes.empty() )
         label += ( label.empty() ? "" : ", " ) + std::to_string( removes.size() ) + " removed";
 
+    if( !follow.empty() )
+        label += ( label.empty() ? "" : ", " ) + std::to_string( follow.size() ) + " zone(s) to the new outline";
+
     if( label.empty() )
         return out;
 
-    entry.label = "board texts: " + label;
+    entry.label = std::string( shapesTouched ? "board drawings: " : "board texts: " ) + label;
     out.set_history_label( entry.label );
     record( std::move( entry ) );
     return out;

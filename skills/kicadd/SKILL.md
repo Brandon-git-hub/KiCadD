@@ -38,10 +38,12 @@ jobs.
    and no-connect flags are already resolved there.
 2. **Never write the design files while the editor has them open.** The editor would overwrite
    them, or the two would disagree. Edit through the tools: `board_transform` moves the whole
-   board, `pcb_text` edits board texts, `pcb_set_fields` a part's field layout, `sync_pcb
-   update_footprints="changed"` brings in edited library footprints. If a file edit is still
-   needed: `save_board` / `sch_save`, edit the file, then `project {reload: true}` (it works in
-   the desktop editor too; no need to close KiCad), and check the result with the tools.
+   board, `pcb_shapes` edits board graphics (Edge.Cuts, silkscreen lines, arcs, boxes) and
+   texts, `pcb_set_fields` a part's field layout, `sync_pcb update_footprints="changed"` brings
+   in edited library footprints. If a file edit is still needed: `save_board` / `sch_save`, edit
+   the file, then `project {reload: true}` (it works in the desktop editor too; no need to close
+   KiCad), and check the result with the tools. A reload starts the undo history over (the
+   reply says how many board / schematic undo steps it dropped); a reload cannot be undone.
 3. **Every edit is undoable, and the user's edits are safe.** `undo` (the board; `redo:
    true` redoes), `undo {target: "schematic"}` the schematic. They take back only the agent's own edits and leave alone what the
    user changed since. The user can also Ctrl+Z any agent edit in the editor.
@@ -202,7 +204,14 @@ jobs.
 - Change: `sch_move` (stubs and labels go with the part; a longer wire on a pin is dragged as
   an L, listed in the answer), `sch_set_fields` (values, footprints, LCSC numbers, DNP, BOM flags,
   `Reference` to renumber a part with all its units; many parts at once with `refs` + `set`), `sch_disconnect`, `sch_delete` (parts, `wires` by a point
-  on them, `dangling=true` for wires hanging off nothing).
+  on them, `dangling=true` for wires hanging off nothing and power symbols left on no part's pin:
+  a GND symbol with its wire after the part's pin was disconnected). `sch_disconnect` lists
+  such groups it leaves; `sch_delete {dangling: true, dry_run: true}` lists what would go. A
+  group with a global label (a cross-sheet name not wired yet) is kept and listed.
+- Notes and grouping boxes: `sch_text` (texts, text boxes, rects, lines, circles, arcs, polys;
+  never labels or wires). A block's box with its title: `{"add": [{"kind": "rect", "points":
+  [[20, 20], [80, 60]]}, {"text": "POWER", "at": [22, 24], "size": 2}]}`; move them together
+  with `area` + `move_by` (an area is on `sheet`, default the root). No file edit needed.
 - Hierarchy: `sch_add_sheet` with `ports`; on the parent connect `SheetName.PORT`.
 - Repeated blocks (channels, phases, identical outputs): build the block once on its own sheet,
   then `sch_add_sheet {name: "CH2", file: "<that sheet's file>"}` for each copy. Every instance
@@ -259,7 +268,10 @@ jobs.
    warns `polarity reversed` then: place the part with its own symbol instead.
    The part's 3D model comes along (EasyEDA's, converted to `lcsc.3dshapes/<package>.wrl` and
    placed as EasyEDA places it) for the 3D viewer; `lcsc_fetch model=false` leaves it out. A
-   reply line says whether there was one.
+   reply line says whether there was one. Silkscreen lines EasyEDA draws over the pads' mask
+   openings are cut back to 0.05 mm from them (the corners of a QFP outline stay) in what goes
+   into `lcsc.pretty`; the reply counts them, `trim_silk: false` keeps EasyEDA's. Parts already
+   on the board are not changed.
    Pin types: EasyEDA leaves many unspecified or types an IC's supplies bidirectional (RP2040's
    IOVDD / DVDD / VREG_*); both are typed from their names (power_in, a regulator output
    power_out) and listed, so decoupling checks, `ir_drop` and ERC see them. Anything else:
@@ -313,6 +325,11 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
   "8m", "esl": "0.5n"}, "U1": {"psrr": 55, "psrr_f": "5k", "psrr_hf": 25, "loop_bw": "50k"}, "U2": {"subckt": "TPS7A02",
   "lib": "models/tps7a02.lib", "pins": ["IN", "GND", "EN", "OUT"]}}`, `exclude true` to
   leave one out. Say which numbers were estimated when you report.
+- What is outside the region (the bench supply with its lead resistance, a cable, a test
+  load): `attach` with SPICE lines, `{NET}` for the region's nets and `0` for ground:
+  `{"attach": ["Rs {VIN} n1 0.2", "V1 n1 0 dc 12"]}` is a 12 V supply through 0.2 Ω. Its other
+  nodes (n1) and names stay its own; a relative `.include` is from the project; a supply it is
+  on gets no source from its name. `netlist true` shows it as the subckt `kd_attach`.
 - ESL is the part's own: the board's mounting inductance (pads, vias) is not in `simulate`;
   `pdn` adds it from the layout.
 - `plot true` returns a PNG next to the text (tran: the probes, and the sources' / inductors'
@@ -661,12 +678,21 @@ length matching, dense escapes).
 - After `undo` (or redo) of a zone, outline or layer edit, the fills are of the other state:
   the response says so. `refill_zones` before reading `unconnected` or running DRC.
 
-## Board texts, silkscreen fields, moving the board
+## Board graphics and texts, silkscreen fields, moving the board
 
-- `pcb_text`: no arguments lists the board texts with ids; `add` (`[{"text": "REV A", "at":
-  [x, y], "layer": "F.SilkS"}]`) / `edit` (by `id` or `match`,
-  `by: [dx, dy]` moves) / `remove`. `${REVISION}` and other variables stay as written (the list
-  shows what they print). Back layers read mirrored, as in the editor.
+- `pcb_shapes` (it was `pcb_text`; the old name still runs this release): no arguments lists the
+  board's graphics and texts with ids; `layers`, `kinds`, `area` narrow it. `add` takes shapes
+  (`{"kind": "line", "points": [[x0, y0], [x1, y1]], "layer": "F.SilkS"}`; rect, arc (start, a
+  point on it, end), circle (centre + radius), poly) and texts (`{"text": "REV A", "at": [x, y]}`);
+  `edit` (by `id`, or `match` for a text; `by: [dx, dy]` moves, new `points` reshape) / `remove`.
+  A group (a silkscreen table with its box and arrows) moves together:
+  `{"area": [x0, y0, x1, y1], "layers": ["F.SilkS"], "move_by": [5, 0]}`. `${REVISION}` and other
+  variables stay as written (the list shows what they print). Back layers read mirrored.
+- Changing the outline: a whole new one with `board_outline` (`polygon [[x, y, r?], ...]` for any
+  shape, e.g. a USB-C tab); part of it with `pcb_shapes` on Edge.Cuts (remove a line, add the
+  tab's lines and arcs, or move an edge and the ends of the lines meeting it). The reply says if
+  the outline is still closed. Pours that were the old outline take the new one; other zones are
+  listed and left (`zones {ids, outline: "board"}` for those you want too).
 - A part's reference / value on the silkscreen: `pcb_set_fields` with a layout per field,
   `{"R1": {"Value": {"layer": "silk", "at": [0, 1.5], "size": 0.8}}}` (`at` from the part's
   origin, board axes), or `silk` for many at once: `refs [...]` (patterns too: `["C*"]`) with `set {"silk":
@@ -792,7 +818,8 @@ For someone else's board, a datasheet's reference design, or a design whose sour
 3. **Look before trusting a guess.** Off-page names (TA0, PD_00), a ground symbol with no text
    (`GND?`, `SYMBOL?n`), or several labels close together around one wire: `pdf_find` the
    text for its position, then `pdf_render {around: [x, y], size: [30, 20]}` and decide from
-   the picture. One look settles more than another round of guessing.
+   the picture. `pdf_render {around: "U3"}` with no `page` opens the first page U3 is on (the
+   others listed). `/regex/` in `pdf_find` is ECMAScript, already blind to case. One look settles more than another round of guessing.
 4. Then answer the question: `pdf_nets {parts: ["U3"]}` gives each pin and its net, and `nets:
    ["ECS_*"]` gives those nets with where each name came from. `show: "netlist"` gives
    every net in one go, to compare with a board or another netlist.
