@@ -3085,7 +3085,14 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                                   } );
 
         // (or an attach's source with ac in it)
-        hasAc = hasAc || std::regex_search( upper( attachSub ), std::regex( R"(^\s*[VI]\S*\s.*\bAC\b)", std::regex::multiline ) );
+        // (line by line: MSVC's std::regex has no multiline)
+        {
+            std::istringstream in( upper( attachSub ) );
+            const std::regex   acSource( R"(^\s*[VI]\S*\s.*\bAC\b.*)" );
+
+            for( std::string line; !hasAc && std::getline( in, line ); )
+                hasAc = std::regex_match( line, acSource );
+        }
 
         if( !hasAc )
             return fail( "ac: give a source or load with ac in it, e.g. sources {VIN: \"dc 5 ac 1\"} (or a V / I with ac in attach)" );
