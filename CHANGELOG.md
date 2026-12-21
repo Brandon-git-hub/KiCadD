@@ -2,6 +2,27 @@
 
 每一版 release 說明裡「這一版」的內容，最新的在上面。安裝與使用說明請看 [docs/GUIDE.md](docs/GUIDE.md)。
 
+## beta.24
+- **新平台：Linux x86_64（AppImage）：** `kicadd-linux-x86_64.AppImage`，需要 glibc 2.39 以上（Ubuntu 24.04、Debian 13、Fedora 40 起）。內附 ngspice、PDFium、範例專案與 skill。直接執行就是 KiCad；要接 Agent 請先 `--appimage-extract` 解開一次，再用 `AppRun mcp --stdio`（`launch_kicad` 開的 KiCad 會比 MCP 活得久，直接執行的 AppImage 結束後裡面的檔案就讀不到了）。CI 跑 smoke test 與 headless 測試，另在乾淨的 Debian 13 上跑 smoke test；Linux 桌面版只有人工試用。
+- **⚠️ 不相容變更：移除 `pcb_text`。** beta.23 起它已改名為 `pcb_shapes`（參數相同），這一版拿掉舊名稱，呼叫 `pcb_text` 會得到「unknown tool」。
+- **工具清單變小（41.9k → 37.8k 字）：** 少用的調校參數不再列在 tools/list，標為 advanced，例如 `audit` 的 `ir_mesh_mm`、`mouth_*`、`*_limit`，`auto_place` 的 `escape_room`、`track_room`、`group_weight`、`rotate`，`silk_tidy` 的限制，`cleanup_tracks` 的開關，`board_render` 的視角。它們照常接受與檢查，完整說明在 `tool_help` 與 TOOLS.md。每輪少花約 4k 字的 token，也留出之後加工具的空間。
+- **Windows 非英文路徑：** 帳號名稱或專案路徑含中文等非英文字元時可以正常使用。之前 `launch_kicad`、預設 socket（暫存目錄在中文帳號底下）、`board_render`、`board_diff`、`project {new}` 會失敗；現在 kicadd-mcp 和 KiCad 自己的程式一樣以 UTF-8 為字碼頁。
+- **simulate：**
+  - ratings 寫出二極體在工作點的模擬 Vf（整段都導通時是穩態值，否則是電流峰值時的 Vf）。
+  - 模型說明改寫成轉換後的 IS / N / RS，並寫明哪些是假設的值。
+  - `models` 可以設定二極體的 `is`、`n`（`rs` 原本就可以），用規格書的 I–V 曲線取代假設。
+  - 蕭特基的預設 N 從 1.05 改為 1.3，只有一個 Vf 點時，小電流的 Vf 比較接近規格書。
+  - 暫存目錄路徑含空格（例如 `C:\Users\John Smith`），或含 ngspice 字碼頁無法表示的字元時，模擬不再失敗。
+- **電源符號群組：** `sch_delete {dangling: true}` 保留含 PWR_FLAG（電源輸出腳，告訴 ERC 這條網路有驅動）的群組並列出，不再刪掉；`sch_disconnect` 只列出這次拔腳新留下的群組。
+- **小修正：**
+  - `board_outline` 沿用原板框的線寬（之前一律改成 0.1 mm），另有 `line_width` 可以指定。
+  - `zones {outline: "board"}` 的回覆列出改過的鋪銅。
+  - `project {reload}` 拒絕時，同時列出 board 和 schematic 的未存修改。
+  - `lcsc_fetch` 的絲印修剪分開寫「cut back」（修短）和「removed whole」（整段移除）。
+  - undo 回到存檔狀態時，`history` 說明「與存檔相同」（用 `board_diff` 比對），不再只說有未存修改。
+- **發版流程：** tag 一推上去就建立 draft release，三個平台各自建好就上傳檔案和 SHA256SUMS，最後到齊的那個發布，不再互等。macOS 的 tag 建置改用快取。
+- **測試：** 新增 `unicode_e2e`（專案與暫存目錄放在非英文、含空格的路徑）、`encoding_lint`。`sch_edit_e2e` 加上 PWR_FLAG 群組，`simmodel_e2e` 加上 models is / n 和 ratings 的 Vf，`shapes_e2e` 加上線寬與 `pcb_text` 已移除，`edit_e2e` 加上 undo 回到存檔與 reload 列出兩邊，`tools_e2e` 加上 tools/list 上限 38k 與 advanced 參數。
+
 ## beta.23
 - **PCB 圖形與文字：新工具 `pcb_shapes`（取代 `pcb_text`）：** 板子層級的線、弧、圓、矩形、多邊形和文字（Edge.Cuts、絲印、Fab 等）都能列出、新增、修改、依區域整塊平移、刪除，整次呼叫是一步 undo。銅層上的圖形不接受（請用 `route`、`zones`）。改到 Edge.Cuts 時，回覆會附上外框檢查：是否封閉、尺寸、新跑到框外的零件與走線。`pcb_text` 這一版還能用（參數相同，回覆提醒改名），下一版移除。
 - **板框：** `board_outline` 支援任意多邊形 `polygon: [[x, y] | [x, y, r]]`，r 是該頂點的圓角（例如 Type-C 板舌），自相交或圓角太大時拒絕。
