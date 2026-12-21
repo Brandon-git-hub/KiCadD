@@ -1,0 +1,324 @@
+# KiCadD Linux x86_64 build (beta.24): upstream KiCad at patches/UPSTREAM_BASE + KiCadD patches,
+# GCC + Ninja + Ubuntu 24.04's libraries, the same lean switches as Windows / macOS (no
+# OpenCASCADE / ngspice library / Python), packed as one AppImage.
+#
+#   build    configure, build, install into an AppDir (kicadd-mcp, libpdfium and a relocatable
+#            ngspice beside KiCad's programs), linuxdeploy (+ GTK plugin) bundles the libraries,
+#            an AppImage; smoke + headless end-to-end tests on it unpacked, and a smoke test of
+#            it in a bare Debian 13 container (a library left out shows there), upload it
+#   release  tags v* only: adds the AppImage to the draft release release.yml made
+#            (ci/release_publish.sh: the last platform up publishes it)
+#
+# Built on 24.04 for wxWidgets 3.2 (KiCad master's minimum; 22.04 has 3.0): the AppImage needs
+# glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+, Fedora 40+). GitHub-hosted, not self-hosted:
+# free for a public repository, runs beside the other platforms, and a clean machine is what
+# shows a library missing from the image. Builds use ccache (main's entry; tags too).
+name: linux
+
+on:
+  push:
+    branches: [ main, 'linux/**' ]
+    tags: [ 'v*' ]
+    paths:
+      - 'src/**'
+      - 'mcp/**'
+      - 'proto/**'
+      - 'web/**'
+      - 'cmake/**'
+      - 'patches/**'
+      - 'ci/**'
+      - '!ci/release-notes.md'
+      - '!ci/release_publish.sh'
+      - 'client/smoke.py'
+      - 'client/m5_e2e.py'
+      - 'client/fab_e2e.py'
+      - 'client/pdf_e2e.py'
+      - 'client/smd_e2e.py'
+      - 'client/sch_doc_e2e.py'
+      - 'client/sim_e2e.py'
+      - 'client/si_e2e.py'
+      - 'client/project_e2e.py'
+      - 'client/launch_e2e.py'
+      - 'client/unicode_e2e.py'
+      - 'client/run_all.py'
+      - 'client/tools_e2e.py'
+      - 'client/setup_e2e.py'
+      - 'client/history_e2e.py'
+      - '.github/workflows/linux.yml'
+  workflow_dispatch:
+    inputs:
+      clean:
+        description: 'build without ccache'
+        type: boolean
+        default: false
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      actions: write            # prune old ccache entries
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      CLEAN: ${{ inputs.clean == true }}
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 3G
+      APPIMAGE: KiCadD-x86_64.AppImage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kicadd
+      - name: Upstream KiCad + KiCadD patches
+        run: kicadd/ci/fetch_upstream.sh kicad
+      - name: Ubuntu packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential cmake ninja-build ccache pkg-config gettext file patchelf desktop-file-utils \
+            libwxgtk3.2-dev libwxgtk-webview3.2-dev libgtk-3-dev \
+            libglm-dev libglew-dev libgl-dev libglu1-mesa-dev libcurl4-openssl-dev libzstd-dev zlib1g-dev \
+            libcairo2-dev libpixman-1-dev libgit2-dev libsqlite3-dev libboost-dev libboost-locale-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libspnav-dev unixodbc-dev libsecret-1-dev \
+            protobuf-compiler libprotobuf-dev libnng-dev libssl-dev bison flex python3 python3-venv \
+            glslang-tools spirv-tools spirv-cross libvulkan-dev libpoppler-glib-dev libboost-thread-dev
+          dpkg -l libwxgtk3.2-dev libnng-dev libprotobuf-dev | tail -3
+      - name: ngspice 47 (relocatable)
+        # run by kicadd-mcp as a program from usr/ngspice (exeDir/../ngspice/bin/ngspice). spinit
+        # names the code models by the build prefix; rewritten to $SPICE_LIB_DIR/../../lib/ngspice,
+        # which kicadd-mcp sets (runProgram), as on macOS
+        run: |
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/ngspice.tar.gz" \
+            "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ngspice.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/ngspice-47"
+          ./configure --prefix="$GITHUB_WORKSPACE/ngspice-prefix" --with-x=no --with-readline=no \
+            --with-editline=no --with-fftw3=no --enable-xspice --enable-cider --disable-openmp \
+            --disable-debug CFLAGS="-O2" > "$RUNNER_TEMP/ngspice-configure.log" || {
+            tail -40 config.log; exit 1; }
+          make -j "$(nproc)" > "$RUNNER_TEMP/ngspice-make.log" 2>&1 || {
+            tail -60 "$RUNNER_TEMP/ngspice-make.log"; exit 1; }
+          make install > /dev/null
+          ng="$GITHUB_WORKSPACE/ngspice-prefix"
+          sed -i -e "s|codemodel $ng/lib/ngspice/|codemodel \$SPICE_LIB_DIR/../../lib/ngspice/|" \
+                 -e "s| $ng/lib/ngspice/| \$SPICE_LIB_DIR/../../lib/ngspice/|" "$ng/share/ngspice/scripts/spinit"
+          if grep -n "$ng" "$ng/share/ngspice/scripts/spinit"; then echo "::error::spinit still names the build prefix"; exit 1; fi
+          ldd "$ng/bin/ngspice"
+      - name: Restore the ccache folder
+        # a tag restores main's entry (a tag's own ref has none)
+        if: env.CLEAN != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ccache
+          key: ccache-linux-${{ github.run_id }}
+          restore-keys: ccache-linux-
+      - name: Configure
+        id: configure
+        run: |
+          # PCH off for ccache; with it off KiCad turns on -Wmismatched-tags under GCC, which
+          # makes GCC 13 crash (internal compiler error) on Eigen's sparse blocks: marked unsupported
+          mode=(-DKICAD_USE_PCH=OFF -DCOMPILER_SUPPORTS_WMISMATCHED_TAGS=OFF)
+          if [ "$RELEASE" = true ]; then
+            mode+=(-DKICADD_VERSION="${GITHUB_REF_NAME#v}")
+          fi
+          if [ "$CLEAN" != true ]; then
+            mode+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          fi
+          # /usr in the AppDir; KICAD_DATA (/usr/share/kicad) is overridden at run time by
+          # AppRun's KICAD_STOCK_DATA_HOME, so a system KiCad's data is never read
+          cmake -S kicad -B build -G Ninja "${mode[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DKICADD_DIR="$GITHUB_WORKSPACE/kicadd" \
+            -DKICADD_NO_OCC=ON -DKICADD_NO_SPICE=ON -DKICADD_NO_PYTHON=ON \
+            -DKICAD_BUILD_QA_TESTS=OFF -DKICAD_BUILD_I18N=OFF \
+            -DKICAD_UPDATE_CHECK=OFF -DKICAD_USE_SENTRY=OFF
+      - name: Build
+        run: |
+          rc=0
+          # -k 0: keep going, so one run shows every compile error
+          cmake --build build -- -k 0 -j "$(nproc)" || rc=$?
+          [ "$CLEAN" = true ] || ccache --show-stats
+          exit $rc
+      - name: Save the ccache folder
+        if: always() && env.RELEASE != 'true' && env.CLEAN != 'true' && steps.configure.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ccache
+          key: ccache-linux-${{ github.run_id }}
+      - name: Prune older ccache entries
+        if: always() && env.RELEASE != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ccache-linux-${{ github.run_id }}
+        run: |
+          # only this run's own ref: a branch run must not delete main's entry
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key ccache-linux- --limit 100 --json key --jq '.[].key' |
+            while read -r k; do
+              [ "$k" = "$KEEP" ] || gh cache delete "$k" -R "$GITHUB_REPOSITORY" || true
+            done
+      - name: AppDir (KiCad, kicadd-mcp, libpdfium, ngspice, the skill)
+        run: |
+          app="$GITHUB_WORKSPACE/AppDir"
+          DESTDIR="$app" cmake --install build > /dev/null
+          install -Dm755 build/kicadd-mcp "$app/usr/bin/kicadd-mcp"
+          pdfium=$(find build/pdfium -name 'libpdfium.so' | head -1)
+          install -Dm644 "$pdfium" "$app/usr/lib/libpdfium.so"
+          mkdir -p "$app/usr/share/doc/kicadd/licenses/pdfium"
+          cp build/pdfium/LICENSE "$app/usr/share/doc/kicadd/licenses/pdfium/"
+          cp -r build/pdfium/licenses/. "$app/usr/share/doc/kicadd/licenses/pdfium/" 2>/dev/null || true
+          mkdir -p "$app/usr/ngspice"
+          cp -a ngspice-prefix/bin ngspice-prefix/lib ngspice-prefix/share "$app/usr/ngspice/"
+          rm -rf "$app/usr/ngspice/share/man" "$app/usr/ngspice/share/info"
+          mkdir -p "$app/usr/share/kicadd/skills"
+          cp -r kicadd/skills/kicadd "$app/usr/share/kicadd/skills/"
+          # KiCad's own launchers out: the image is KiCadD's, one desktop entry
+          rm -f "$app"/usr/share/applications/org.kicad.*.desktop
+          # KiCad's libraries (GNUInstallDirs: usr/lib/x86_64-linux-gnu) to usr/lib, where linuxdeploy
+          # puts the rest (left there, linuxdeploy copies them over and the image holds two). The 3D
+          # plugins stay: under an AppImage KiCad looks for them in usr/lib/x86_64-linux-gnu/kicad/plugins
+          # (paths.cpp); not given to linuxdeploy (dlopened), they find the libraries by their rpath
+          mv "$app"/usr/lib/x86_64-linux-gnu/*.so* "$app/usr/lib/"
+          for so in "$app"/usr/lib/x86_64-linux-gnu/kicad/plugins/*/*.so; do
+            patchelf --set-rpath '$ORIGIN/../../../..' "$so"
+          done
+          # KiCad looks for the library data under $APPDIR/share/kicad
+          ln -sfn usr/share "$app/share"
+          ls "$app/usr/bin"
+          du -sh "$app"
+      - name: AppImage (linuxdeploy + GTK plugin)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 -O https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL --retry 4 -O https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh
+          sha256sum linuxdeploy-x86_64.AppImage linuxdeploy-plugin-gtk.sh
+          cd "$GITHUB_WORKSPACE"
+          app="$GITHUB_WORKSPACE/AppDir"
+          icon=$(find "$app/usr/share/icons/hicolor" -path '*/apps/kicad.svg' | head -1)
+          exe=()
+          for f in "$app"/usr/bin/* "$app"/usr/bin/*.kiface "$app"/usr/ngspice/bin/*; do
+            [ -f "$f" ] && file -b "$f" | grep -q ELF && exe+=(--executable "$f")
+          done
+          export APPIMAGE_EXTRACT_AND_RUN=1 DEPLOY_GTK_VERSION=3 LDAI_OUTPUT="$APPIMAGE" ARCH=x86_64
+          export LD_LIBRARY_PATH="$app/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage" --appdir "$app" "${exe[@]}" \
+            --desktop-file kicadd/ci/appimage/kicadd.desktop --icon-file "$icon" \
+            --custom-apprun kicadd/ci/appimage/AppRun \
+            --plugin gtk --output appimage
+          ls -lh "$APPIMAGE"
+      - name: Unpacked image (layout, no build-machine paths)
+        run: |
+          rm -rf squashfs-root
+          ./"$APPIMAGE" --appimage-extract > /dev/null
+          r=squashfs-root
+          test -x $r/AppRun && test -x $r/usr/bin/kicadd-mcp && test -x $r/usr/bin/kicad-cli
+          test -x $r/usr/ngspice/bin/ngspice && test -f $r/usr/lib/libpdfium.so
+          test -f $r/usr/share/kicadd/skills/kicadd/SKILL.md
+          bad=0
+          ls $r/usr/lib/libkicommon.so* $r/usr/lib/x86_64-linux-gnu/kicad/plugins/3d/*.so > /dev/null
+          # one copy of each library
+          if ls $r/usr/lib/x86_64-linux-gnu/*.so* 2> /dev/null; then echo "::error::libraries left under usr/lib/x86_64-linux-gnu"; exit 1; fi
+          for f in $r/usr/bin/* $r/usr/lib/*.so* $r/usr/lib/x86_64-linux-gnu/kicad/plugins/*/*.so; do
+            file -b "$f" | grep -q ELF || continue
+            # a library missing, or found outside the image (the build machine's, not one bundled)
+            if ldd "$f" 2>/dev/null | grep -E "not found|=> $GITHUB_WORKSPACE/(build|ngspice-prefix|AppDir)/"; then echo "^^ $f"; bad=1; fi
+          done
+          exit $bad
+      - name: Smoke test (through the AppImage, and unpacked)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          ./"$APPIMAGE" kicad-cli version
+          ./"$APPIMAGE" mcp --version
+          export APPDIR="$GITHUB_WORKSPACE/squashfs-root" KICAD_STOCK_DATA_HOME="$GITHUB_WORKSPACE/squashfs-root/usr/share/kicad"
+          python3 -I kicadd/client/smoke.py --bin squashfs-root/usr/bin --demos kicad/demos --work "$RUNNER_TEMP/smoke"
+      - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, launch, schematic PDFs, non-ASCII paths)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export APPDIR="$GITHUB_WORKSPACE/squashfs-root" KICAD_STOCK_DATA_HOME="$GITHUB_WORKSPACE/squashfs-root/usr/share/kicad"
+          bin=squashfs-root/usr/bin
+          idx="$RUNNER_TEMP/parts"
+          mkdir -p "$idx"
+          gh release download parts-index -R "$GITHUB_REPOSITORY" -p parts.db.gz -D "$idx" --clobber
+          gunzip -kf "$idx/parts.db.gz"
+          # no --ngspice: kicadd-mcp finds the image's own (usr/ngspice)
+          test -z "$(command -v ngspice)" || { echo "::error::an ngspice on the PATH would hide the image's"; exit 1; }
+          fail=0
+          python3 -I kicadd/client/fab_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/fab" || fail=1
+          python3 -I kicadd/client/smd_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/smd" --index "$idx/parts.db" || fail=1
+          python3 -I kicadd/client/sch_doc_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/schdoc" || fail=1
+          python3 -I kicadd/client/sim_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/sim" --index "$idx/parts.db" || fail=1
+          python3 -I kicadd/client/si_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/si" || fail=1
+          python3 -I kicadd/client/project_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/project" || fail=1
+          python3 -I kicadd/client/launch_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/launch" || fail=1
+          python3 -I kicadd/client/pdf_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/pdf" || fail=1
+          python3 -I kicadd/client/unicode_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/unicode" || fail=1
+          exit $fail
+      - name: End-to-end (tools, setup, undo history through run_all)
+        run: |
+          export APPDIR="$GITHUB_WORKSPACE/squashfs-root" KICAD_STOCK_DATA_HOME="$GITHUB_WORKSPACE/squashfs-root/usr/share/kicad"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet websockets
+          python3 -I kicadd/client/run_all.py --build squashfs-root/usr/bin --kicad kicad --work "$RUNNER_TEMP/all" \
+            --venv "$RUNNER_TEMP/venv/bin/python" --no-desktop --only tools,setup,history || {
+            code=$?
+            for f in "$RUNNER_TEMP"/all/*.log; do echo "==== $f"; tail -40 "$f"; done
+            exit $code
+          }
+      - name: A bare Debian 13 (a library the image left out shows here)
+        run: |
+          # what AppImages leave to the system (linuxdeploy's exclude list: glibc, GL / EGL, X11 /
+          # xcb, SM / ICE, fontconfig / freetype / harfbuzz, expat, zlib, ...): a desktop's
+          # baseline. Everything else must come from the image. Python for the smoke test
+          docker run --rm -v "$GITHUB_WORKSPACE:/w" -w /w -e DEBIAN_FRONTEND=noninteractive debian:trixie bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends python3 libgl1 libegl1 libopengl0 libglx0 \
+              libx11-6 libx11-xcb1 libxcb1 libxext6 libsm6 libice6 libfontconfig1 libfreetype6 \
+              libharfbuzz0b libexpat1 zlib1g libgbm1 libdrm2 libasound2t64 libuuid1 libgpg-error0 \
+              libcom-err2 libusb-1.0-0 libfribidi0 > /dev/null
+            missing=$(for f in squashfs-root/usr/bin/* squashfs-root/usr/lib/*.so* \
+                          squashfs-root/usr/lib/x86_64-linux-gnu/kicad/plugins/*/*.so squashfs-root/usr/ngspice/bin/*; do
+                        ldd "$f" 2>/dev/null | grep "not found" | sed "s|^|$f: |"
+                      done | sort -u)
+            if [ -n "$missing" ]; then echo "$missing"; echo "== libraries neither in the image nor the baseline:"; echo "$missing" | awk "{print \$2}" | sort -u; exit 1; fi
+            export APPIMAGE_EXTRACT_AND_RUN=1
+            ./KiCadD-x86_64.AppImage kicad-cli version
+            ./KiCadD-x86_64.AppImage mcp --version
+            export APPDIR=/w/squashfs-root KICAD_STOCK_DATA_HOME=/w/squashfs-root/usr/share/kicad
+            python3 -I kicadd/client/smoke.py --bin squashfs-root/usr/bin --demos kicad/demos --work /tmp/smoke'
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('KiCadD-x86_64.AppImage') != ''
+        with:
+          name: kicadd-linux-x86_64
+          path: KiCadD-x86_64.AppImage
+          retention-days: 14
+          compression-level: 0
+
+  release:
+    # tags v* only: adds the AppImage to the draft release.yml made; the last platform up publishes
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kicadd-linux-x86_64
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv KiCadD-x86_64.AppImage kicadd-linux-x86_64.AppImage
+          chmod +x kicadd-linux-x86_64.AppImage
+          ci/release_publish.sh linux kicadd-linux-x86_64.AppImage

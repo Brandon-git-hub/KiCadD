@@ -1,0 +1,29 @@
+#!/bin/sh
+# KiCadD AppImage entry (linux.yml): KiCad's programs and kicadd-mcp from one file.
+#   KiCadD-x86_64.AppImage                  the KiCad project manager
+#   KiCadD-x86_64.AppImage mcp --stdio      kicadd-mcp (the MCP server; args as kicadd-mcp's)
+#   KiCadD-x86_64.AppImage pcbnew | eeschema | kicad-cli | ... [args]
+# A link to the AppImage named kicadd-mcp (or pcbnew ...) runs that program.
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="${APPDIR:-$HERE}"
+
+# linuxdeploy's plugins (GTK: schemas, pixbuf loaders, the theme)
+for hook in "$APPDIR"/apprun-hooks/*.sh; do
+    [ -f "$hook" ] && . "$hook"
+done
+
+# KiCad's stock data inside the image, not a system KiCad's /usr/share/kicad
+export KICAD_STOCK_DATA_HOME="$APPDIR/usr/share/kicad"
+
+run() { b="$1"; shift; exec "$APPDIR/usr/bin/$b" "$@"; }
+
+name="$(basename "${ARGV0:-$0}")"
+case "$name" in
+    kicadd-mcp|kicad-cli|pcbnew|eeschema|gerbview|pl_editor|pcb_calculator|bitmap2component) run "$name" "$@" ;;
+esac
+
+case "${1:-}" in
+    mcp|kicadd-mcp) shift; run kicadd-mcp "$@" ;;
+    kicad|kicad-cli|pcbnew|eeschema|gerbview|pl_editor|pcb_calculator|bitmap2component) b="$1"; shift; run "$b" "$@" ;;
+    *) run kicad "$@" ;;
+esac

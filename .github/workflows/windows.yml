@@ -6,8 +6,8 @@
 #   deps     builds the vcpkg dependencies into a binary cache (saved even when it fails part way,
 #            so a re-run continues where it stopped)
 #   build    restores that cache, builds KiCadD, runs the smoke test, uploads a portable zip
-#   release  tags v* only: zips that artifact and publishes a GitHub release
-#            (a tag with a "-", e.g. v0.1.0-alpha.2, is marked as a pre-release)
+#   release  tags v* only: zips that artifact and adds it to the draft release release.yml made
+#            (ci/release_publish.sh: the last platform up publishes it; a "-" tag is a pre-release)
 #
 # Two build modes:
 #   check    (push / PR / manual): sccache, no PCH (sccache can't cache MSVC /Yu), no debug info;
@@ -30,6 +30,7 @@ on:
       - 'patches/**'
       - 'ci/**'
       - '!ci/release-notes.md'
+      - '!ci/release_publish.sh'
       - 'client/smoke.py'
       - 'client/m5_e2e.py'
       - 'client/fab_e2e.py'
@@ -57,6 +58,7 @@ on:
       - 'patches/**'
       - 'ci/**'
       - '!ci/release-notes.md'
+      - '!ci/release_publish.sh'
       - 'client/smoke.py'
       - 'client/m5_e2e.py'
       - 'client/fab_e2e.py'
@@ -431,37 +433,24 @@ jobs:
         with:
           name: kicadd-windows-x64-pdb
           path: kicadd-windows-x64-pdb
-      - name: Zip and publish
+      - name: Zip and add to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # the recommended way for an agent to use the tools (skills/kicadd): in the zip, and
-          # on its own for Claude Desktop (Settings > Capabilities > Skills takes a zip)
+          # the recommended way for an agent to use the tools (skills/kicadd): in the zip (release.yml
+          # attaches it on its own too)
           mkdir -p kicadd-windows-x64/share/kicadd/skills
           cp -r skills/kicadd kicadd-windows-x64/share/kicadd/skills/
-          (cd skills && zip -qr -9 ../kicadd-skill.zip kicadd)
           zip -qr -9 kicadd-windows-x64.zip kicadd-windows-x64
-          sha=$(sha256sum kicadd-windows-x64.zip | cut -d' ' -f1)
           # debug symbols for crash reports, as a separate asset (release assets max out at 2 GiB)
           zip -qr -9 kicadd-windows-x64-pdb.zip kicadd-windows-x64-pdb
-          assets=(kicadd-windows-x64.zip kicadd-skill.zip)
+          assets=(kicadd-windows-x64.zip)
           if [ "$(stat -c %s kicadd-windows-x64-pdb.zip)" -lt 2000000000 ]; then
             assets+=(kicadd-windows-x64-pdb.zip)
           else
             echo "::warning::PDB zip is over 2 GB, not attached (it stays a workflow artifact for 14 days)"
           fi
-          read -r up_sha up_date _ < patches/UPSTREAM_BASE
-          {
-            sed -e '/^<!--/,/-->$/d' -e "s/{{UPSTREAM}}/\`${up_sha:0:8}\`，${up_date}/" ci/release-notes.md
-            echo
-            echo '---'
-            echo "建置：commit \`${GITHUB_SHA:0:7}\`，CI run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})  "
-            echo "\`kicadd-windows-x64.zip\` SHA-256：\`${sha}\`"
-          } > notes.md
-          cat notes.md
-          pre=""
-          case "$TAG" in *-*) pre="--prerelease" ;; esac
-          gh release create "$TAG" "${assets[@]}" $pre --verify-tag \
-            --title "KiCadD ${TAG}（修剪版：Windows x64、macOS arm64）" --notes-file notes.md
+          # release.yml made the draft; the last platform up publishes it (beta.24)
+          ci/release_publish.sh windows "${assets[@]}"

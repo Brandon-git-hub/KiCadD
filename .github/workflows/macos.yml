@@ -6,9 +6,11 @@
 #            relocatable ngspice in Contents/SharedSupport/ngspice), smoke + headless end-to-end
 #            tests on the installed bundle, a .dmg (KiCadD.app, Applications link, demos, the skill)
 #            checked mounted, upload it
-#   release  tags v* only: adds the .dmg to the release the Windows workflow creates
+#   release  tags v* only: adds the .dmg to the draft release release.yml made
+#            (ci/release_publish.sh: the last platform up publishes it)
 #
-# Check builds use ccache (one actions/cache entry); tags build clean.
+# Builds use ccache (one actions/cache entry, main's): tags too since beta.24 (only what the
+# version touches recompiles: 52 -> ~15 min); workflow_dispatch clean=true builds without it.
 # The Homebrew bottles a macos-15 runner installs need macOS 15 (Sequoia) or newer, and so does the app.
 name: macos
 
@@ -25,6 +27,7 @@ on:
       - 'patches/**'
       - 'ci/**'
       - '!ci/release-notes.md'
+      - '!ci/release_publish.sh'
       - 'client/smoke.py'
       - 'client/m5_e2e.py'
       - 'client/fab_e2e.py'
@@ -41,6 +44,11 @@ on:
       - 'client/history_e2e.py'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
+    inputs:
+      clean:
+        description: 'build without ccache'
+        type: boolean
+        default: false
 
 concurrency:
   group: macos-${{ github.ref }}
@@ -55,6 +63,7 @@ jobs:
       actions: write            # prune old ccache entries
     env:
       RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      CLEAN: ${{ inputs.clean == true }}
       CCACHE_DIR: ${{ github.workspace }}/ccache
       CCACHE_MAXSIZE: 3G
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -114,7 +123,8 @@ jobs:
           done
           exit $bad
       - name: Restore the ccache folder
-        if: env.RELEASE != 'true'
+        # a tag restores main's entry (a tag's own ref has none)
+        if: env.CLEAN != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ccache
@@ -123,11 +133,12 @@ jobs:
       - name: Configure
         id: configure
         run: |
-          mode=()
+          mode=(-DKICAD_USE_PCH=OFF)
           if [ "$RELEASE" = true ]; then
             mode+=(-DKICADD_VERSION="${GITHUB_REF_NAME#v}")
-          else
-            mode+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKICAD_USE_PCH=OFF)
+          fi
+          if [ "$CLEAN" != true ]; then
+            mode+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
           fi
           brew_prefix=$(brew --prefix)
           cmake -S kicad -B build -G Ninja "${mode[@]}" \
@@ -148,10 +159,10 @@ jobs:
           rc=0
           # -k 0: keep going, so one run shows every compile error
           cmake --build build -- -k 0 -j "$(sysctl -n hw.ncpu)" || rc=$?
-          [ "$RELEASE" = true ] || ccache --show-stats
+          [ "$CLEAN" = true ] || ccache --show-stats
           exit $rc
       - name: Save the ccache folder
-        if: always() && env.RELEASE != 'true' && steps.configure.outcome == 'success'
+        if: always() && env.RELEASE != 'true' && env.CLEAN != 'true' && steps.configure.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: ccache
@@ -283,15 +294,15 @@ jobs:
           compression-level: 0
 
   release:
-    # tags v* only: the Windows workflow creates the release (notes, Windows zips); this adds the
-    # macOS disk image to it once it exists, and its SHA-256 to the notes
+    # tags v* only: adds the disk image to the draft release.yml made; the last platform up publishes
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: kicadd-macos-arm64
@@ -300,17 +311,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          # the Windows tag build takes longer (~80 min): wait for its release, at most ~4.5 h
-          for i in $(seq 1 270); do
-            gh release view "$TAG" >/dev/null 2>&1 && break
-            sleep 60
-          done
-          gh release view "$TAG" >/dev/null || { echo "::error::no release $TAG (did the Windows build fail?)"; exit 1; }
-          gh release upload "$TAG" kicadd-macos-arm64.dmg --clobber
-          sha=$(sha256sum kicadd-macos-arm64.dmg | cut -d' ' -f1)
-          gh release view "$TAG" --json body --jq .body > notes.md
-          grep -q 'kicadd-macos-arm64.dmg` SHA-256' notes.md || {
-            echo "\`kicadd-macos-arm64.dmg\` SHA-256：\`${sha}\`（macOS 建置：CI run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})）" >> notes.md
-            gh release edit "$TAG" --notes-file notes.md
-          }
+        run: ci/release_publish.sh macos kicadd-macos-arm64.dmg

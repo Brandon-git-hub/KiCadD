@@ -11,7 +11,13 @@ schematic and the board with you. This page covers the basics; the full tool ref
 - **macOS (Apple silicon, macOS 15+):** open `kicadd-macos-arm64.dmg` and drag `KiCadD.app` to
   Applications. It does not replace `KiCad.app`. The app is unsigned, so run this once:
   `xattr -dr com.apple.quarantine /Applications/KiCadD.app`. ngspice is bundled. Intel Macs are not supported.
-- **Linux:** build from source ([README](../README.md#build-from-source)).
+- **Linux x86_64:** `kicadd-linux-x86_64.AppImage` needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13,
+  Fedora 40 or newer). `chmod +x kicadd-linux-x86_64.AppImage` and run it to open KiCad. For the MCP
+  server, unpack it once instead: `./kicadd-linux-x86_64.AppImage --appimage-extract && mv squashfs-root ~/KiCadD`.
+  A KiCad that `launch_kicad` starts outlives the MCP session, and a running AppImage's files go away
+  when it exits; unpacked, nothing does (and no FUSE is needed). Then `~/KiCadD/AppRun` opens KiCad,
+  `~/KiCadD/AppRun mcp --stdio` is the MCP server, `~/KiCadD/AppRun kicad-cli ...` is kicad-cli.
+  ngspice is bundled; the demos are in `~/KiCadD/usr/share/kicad/demos`.
 
 Settings live in KiCad nightly's `10.99` folder, so an installed KiCad 9 / 10 is left alone.
 
@@ -24,7 +30,8 @@ Settings live in KiCad nightly's `10.99` folder, so an installed KiCad 9 / 10 is
 
 Register `kicadd-mcp --stdio` with your client. Claude Code:
 `claude mcp add kicadd -- <path>/kicadd-mcp --stdio`. On macOS the binary is
-`KiCadD.app/Contents/MacOS/kicadd-mcp`.
+`KiCadD.app/Contents/MacOS/kicadd-mcp`; on Linux, with the AppImage unpacked to `~/KiCadD`,
+`claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`.
 
 - **Co-pilot panel** (both editors, View → Panels): a log of agent edits and refused requests, and
   a **pause** switch (Ctrl+Alt+P). While paused, agent edits are refused; the agent can still read.

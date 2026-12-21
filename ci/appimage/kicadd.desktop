@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KiCadD
+Comment=KiCad nightly, trimmed, with an MCP server for agents
+Exec=kicad %F
+Icon=kicad
+Categories=Development;Electronics;
+Terminal=false

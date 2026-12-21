@@ -1,0 +1,39 @@
+# The tag's release, made at once as a draft: windows.yml, macos.yml and linux.yml each add their
+# files when their build is done (ci/release_publish.sh), in any order, and the last one up
+# publishes it. No platform waits for another (before beta.24 macOS waited for the Windows
+# build to make the release). Also attaches the kicadd skill on its own (Claude Desktop takes a zip).
+name: release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Draft release with the notes and the skill
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          read -r up_sha up_date _ < patches/UPSTREAM_BASE
+          {
+            sed -e '/^<!--/,/-->$/d' -e "s/{{UPSTREAM}}/\`${up_sha:0:8}\`，${up_date}/" ci/release-notes.md
+            echo
+            echo '---'
+            echo "建置：commit \`${GITHUB_SHA:0:7}\`"
+          } > notes.md
+          (cd skills && zip -qr -9 ../kicadd-skill.zip kicadd)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG is there already (a re-run): only the skill"
+            gh release upload "$TAG" kicadd-skill.zip --clobber
+          else
+            gh release create "$TAG" kicadd-skill.zip --draft --verify-tag \
+              --title "KiCadD ${TAG}（修剪版：Windows x64、macOS arm64、Linux x86_64）" --notes-file notes.md
+          fi

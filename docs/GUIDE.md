@@ -21,7 +21,14 @@ KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent �
 5. `simulate` 和 `reflection` 用的 ngspice 已經包在 app 裡（`Contents/SharedSupport/ngspice`），不必另外安裝。
 6. 只有 Intel Mac 的機器不支援。
 
-**Linux：** 沒有預先編好的版本，請從原始碼編譯，步驟見 [README](../README.md) 的「Build from source」。
+**Linux x86_64（release 的 AppImage）**
+1. 需要 glibc 2.39 以上：Ubuntu 24.04、Debian 13、Fedora 40 或更新的版本。
+2. 只開 KiCad：`chmod +x kicadd-linux-x86_64.AppImage` 之後直接執行。
+3. 要接 Agent（MCP）的話，請先解開一次：`./kicadd-linux-x86_64.AppImage --appimage-extract && mv squashfs-root ~/KiCadD`。
+   原因是 `launch_kicad` 開的 KiCad 會在 MCP 結束後繼續開著，而直接執行的 AppImage 一結束，裡面的檔案就讀不到了；解開後沒有這個問題，也不需要 FUSE。
+4. 解開後：`~/KiCadD/AppRun` 開 KiCad，`~/KiCadD/AppRun mcp --stdio` 是 MCP 服務，`~/KiCadD/AppRun kicad-cli ...` 是 kicad-cli。
+5. ngspice 已經包在裡面；範例專案在 `~/KiCadD/usr/share/kicad/demos`，skill 在 `~/KiCadD/usr/share/kicadd/skills/kicadd`。
+6. 設定檔放在 `~/.config/kicad/10.99`，和 KiCad nightly 相同，不會動到 KiCad 9 / 10 正式版。
 
 ## 2. 接上 Agent（MCP）
 
@@ -36,7 +43,7 @@ KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent �
 - **狀態列：** 顯示請求次數，以及最後一次請求是多久以前。
 - **暫停：** 勾「Pause agent edits」或按 Ctrl+Alt+P（View → Pause Agent Edits）。暫停期間 Agent 的編輯會立刻被拒絕，並告訴它是你暫停的；它仍然可以讀取設計。同一個 KiCad 裡的兩個編輯器共用這個開關。
 - **焦點：** 點了面板之後，鍵盤焦點會回到畫布，所以 Ctrl+Z 等快捷鍵照常可用。
-| **無介面（headless）** | `bin\kicad-cli.exe api-server --socket <名稱> <板子.kicad_pcb>`（macOS：`KiCadD.app/Contents/MacOS/kicad-cli`），再用 `kicadd-mcp --socket <名稱> --stdio`。 | 讓 Agent 自己跑：審查、出廠檔、批次修改、CI |
+| **無介面（headless）** | `bin\kicad-cli.exe api-server --socket <名稱> <板子.kicad_pcb>`（macOS：`KiCadD.app/Contents/MacOS/kicad-cli`；Linux：`~/KiCadD/AppRun kicad-cli`），再用 `kicadd-mcp --socket <名稱> --stdio`。 | 讓 Agent 自己跑：審查、出廠檔、批次修改、CI |
 
 Claude Desktop（`%APPDATA%\Claude\claude_desktop_config.json`）或 Cursor（`mcp.json`）：
 ```json
@@ -49,6 +56,8 @@ macOS：Claude Desktop 的設定檔在 `~/Library/Application Support/Claude/cla
 { "mcpServers": { "kicadd": { "command": "/Applications/KiCadD.app/Contents/MacOS/kicadd-mcp", "args": ["--stdio"] } } }
 ```
 Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/kicadd-mcp --stdio`。
+
+Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`；Claude Desktop / Cursor 的設定是 `"command": "/home/<你>/KiCadD/AppRun", "args": ["mcp", "--stdio"]`（要寫完整路徑）。
 
 `kicadd-mcp --http 127.0.0.1:8765` 會改用 HTTP 提供 MCP，同一個埠也有瀏覽器的 2D 檢視（`/`）。對外開放時請加 `--token`。HTTP 模式下 `launch_kicad` / `close_kicad` 預設關閉，要加 `--allow-launch` 才能用。
 
@@ -73,7 +82,7 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 
 62 個工具的搭配方式寫成一份 skill，內容包括先查再改、新板設定、審查、擺件、佈線、找料、出廠流程、undo、批次和常見陷阱。
 
-- **Claude Code：** 把 `share\kicadd\skills\kicadd`（macOS 在 dmg 的 `skills/kicadd`）整個資料夾複製到 `%USERPROFILE%\.claude\skills\`（macOS：`~/.claude/skills/`；所有專案都能用）或專案的 `.claude\skills\`。
+- **Claude Code：** 把 `share\kicadd\skills\kicadd`（macOS 在 dmg 的 `skills/kicadd`，Linux 在 `~/KiCadD/usr/share/kicadd/skills/kicadd`）整個資料夾複製到 `%USERPROFILE%\.claude\skills\`（macOS、Linux：`~/.claude/skills/`；所有專案都能用）或專案的 `.claude\skills\`。
 - **Claude Desktop：** 在設定的 Skills 頁面上傳 release 附的 `kicadd-skill.zip`。
 - **其他 Agent（Cursor 等）：** 把 `SKILL.md` 的內容貼進它的規則檔或系統提示。
 
@@ -119,7 +128,7 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 | STEP / GLB / STL 匯出 | 沒有 OpenCASCADE，3D 模型只讀 VRML（`.wrl`） |
 | ODB++ / IPC-2581 / DXF | 未支援（組裝圖已有：`export_assembly`） |
 | Python 外掛、外掛與內容管理器（PCM）、首次啟動精靈、更新檢查 | 已拿掉 |
-| KiCad 官方元件庫 | 沒有附。請用立創編號、自建，或專案自己的庫。範例專案可以試（封裝已內嵌在板子裡）：Windows 在 `share\kicad\demos\`，macOS 在 dmg 的 `demos/`（先拷到可寫的資料夾再開）。 |
+| KiCad 官方元件庫 | 沒有附。請用立創編號、自建，或專案自己的庫。範例專案可以試（封裝已內嵌在板子裡）：Windows 在 `share\kicad\demos\`，macOS 在 dmg 的 `demos/`，Linux 在 `~/KiCadD/usr/share/kicad/demos/`（先拷到可寫的資料夾再開）。 |
 | macOS Intel 版、Apple 簽章與公證 | 沒有（只有 Apple silicon，未簽章） |
 | PCB 的尺寸標註、表格、參考圖片、對位標記；電路圖的表格、圖片、bus | 工具不能新增或修改（`board_transform` 搬整塊板子時會一起移動）；請在 KiCad 編輯器裡處理 |
 | 可復原的 `project {reload}` | 還沒有。reload 會清掉 Agent 的 undo 紀錄，回覆會寫出丟掉幾步；小修改請用 `pcb_shapes`、`sch_text` 等編輯工具，保留 undo |

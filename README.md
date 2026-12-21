@@ -40,7 +40,7 @@ short to save tokens.
 |---|---|
 | Windows x64 | `kicadd-windows-x64.zip` from the releases: unzip and run `bin\kicad.exe`. It is unsigned, so SmartScreen warns once. |
 | macOS (Apple silicon, 15+) | `kicadd-macos-arm64.dmg`. It is unsigned: run `xattr -dr com.apple.quarantine /Applications/KiCadD.app` once. |
-| Linux | Build from source (below). |
+| Linux x86_64 | `kicadd-linux-x86_64.AppImage` (glibc 2.39+: Ubuntu 24.04, Debian 13, Fedora 40 or newer). `chmod +x` and run it for KiCad. For the MCP server, unpack it once: `./kicadd-linux-x86_64.AppImage --appimage-extract && mv squashfs-root ~/KiCadD` (see the guide). |
 
 Settings go to KiCad nightly's folder (`10.99`), so an installed KiCad 9 / 10 is not touched.
 
@@ -51,6 +51,7 @@ Claude Code (use the path where you put it):
 ```sh
 claude mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio
 # macOS: /Applications/KiCadD.app/Contents/MacOS/kicadd-mcp
+# Linux (the AppImage unpacked to ~/KiCadD): claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio
 ```
 
 Claude Desktop / Cursor:
@@ -117,4 +118,5 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto ki
 - **License.** GPL-3.0-or-later, the same as KiCad. The PDF tools use
   [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause, with Apache-2.0 and other
   permissive parts), built by [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries); its
-  licences ship in `share/licenses/pdfium` (Windows) and `Contents/SharedSupport/licenses/pdfium` (macOS).
+  licences ship in `share/licenses/pdfium` (Windows), `Contents/SharedSupport/licenses/pdfium` (macOS)
+  and `usr/share/doc/kicadd/licenses/pdfium` (Linux AppImage).
