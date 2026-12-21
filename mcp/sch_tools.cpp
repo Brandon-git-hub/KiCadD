@@ -1300,7 +1300,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "pin, junction, label or another wire; labels and junctions left on nothing go with it), "
             "dangling=true (every wire with an end on nothing, every label on nothing: ERC's label_dangling, and every group of "
             "wires, labels and power symbols that reaches no part's pin, sheet pin or hierarchical label: a GND symbol left by "
-            "sch_disconnect; a group with a global label is kept and listed). dry_run: what would go, each group said. sheet: for wires / dangling. "
+            "sch_disconnect; a group with a global label, or with a PWR_FLAG (a power output, there to tell ERC the net is driven), is kept and listed). dry_run: what would go, each group said. sheet: for wires / dangling. "
             "In a sheet file used more than once a part or wire goes from every instance; a sheet's name "
             "deletes only that instance (the file stays in the others).", json::object(),
             [&aIpc]( const json& a )

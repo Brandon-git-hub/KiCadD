@@ -1105,6 +1105,7 @@ message BoardOutline
   double hole_diameter = 5;   // with hole_inset (default 3.2, M3)
   bool   keep_old     = 6;    // keep the Edge.Cuts there are (add to them)
   optional bool zones_follow = 7;   // default true: zones that were the old outline get the new one
+  optional double line_width = 8;   // beta.24: mm; default the old outline's, else Board Setup's for Edge.Cuts
 }
 
 message BoardOutlineResponse

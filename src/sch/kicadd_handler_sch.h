@@ -116,6 +116,7 @@ private:
         std::vector<SCH_ITEM*> members;
         int                    powers = 0, wires = 0, labels = 0;
         std::string            global;   ///< its global labels' names
+        std::string            drives;   ///< its power symbols with a power-output pin (PWR_FLAG): it drives the net for ERC
         std::string            what;     ///< "at (x, y): 1 power symbol(s), 2 wire(s) (GND)"
     };
 

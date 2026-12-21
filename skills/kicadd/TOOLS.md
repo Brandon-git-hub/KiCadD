@@ -297,7 +297,7 @@ Arguments:
 
 Draw the board outline (rect / circle / polygon), cut-outs and mounting holes, as one undoable edit.
 
-Draw the board outline on Edge.Cuts (the old board-level Edge.Cuts shapes are replaced unless keep_old): rect [x0, y0, x1, y1] with corner_radius, circle [cx, cy, diameter], or polygon [[x, y], [x, y, r], ...] (any shape, corners in order; r rounds that corner, e.g. a USB-C tab: [[0, 0, 2], [40, 0, 2], [40, 30, 2], [26, 30], [26, 36, 1], [14, 36, 1], [14, 30], [0, 30, 2]]) (mm, Y down). cutouts: [{rect, corner_radius} | {circle} | {polygon}] inside it. Zones that were the old outline get the new one (zones_follow=false: not; zones of their own shape are listed and left), refilled. To change part of an outline: pcb_shapes. Mounting holes: hole_inset (4 holes of hole_diameter, default 3.2 = M3, each centre hole_inset mm in from the outline's corner along x and along y: its box's corner, a rounded corner's too; the hole's edge is half its diameter nearer the edge) and / or holes [[x, y, d], {x, y, diameter, plated, net}]: NPTH, or plated with a ring (e.g. to GND); they become footprints H1, H2 ... out of the BOM and the CPL; one where a part already has a hole is left out. Reports the size, area, the parts now outside or on a cut-out, and warns of holes on parts or tracks and of tracks a cut-out or the outline cuts. One undoable edit. Then zones create for a pour.
+Draw the board outline on Edge.Cuts (the old board-level Edge.Cuts shapes are replaced unless keep_old): rect [x0, y0, x1, y1] with corner_radius, circle [cx, cy, diameter], or polygon [[x, y], [x, y, r], ...] (any shape, corners in order; r rounds that corner, e.g. a USB-C tab: [[0, 0, 2], [40, 0, 2], [40, 30, 2], [26, 30], [26, 36, 1], [14, 36, 1], [14, 30], [0, 30, 2]]) (mm, Y down). cutouts: [{rect, corner_radius} | {circle} | {polygon}] inside it. Zones that were the old outline get the new one (zones_follow=false: not; zones of their own shape are listed and left), refilled. To change part of an outline: pcb_shapes. Mounting holes: hole_inset (4 holes of hole_diameter, default 3.2 = M3, each centre hole_inset mm in from the outline's corner along x and along y: its box's corner, a rounded corner's too; the hole's edge is half its diameter nearer the edge) and / or holes [[x, y, d], {x, y, diameter, plated, net}]: NPTH, or plated with a ring (e.g. to GND); they become footprints H1, H2 ... out of the BOM and the CPL; one where a part already has a hole is left out. Reports the size, area, the parts now outside or on a cut-out, and warns of holes on parts or tracks and of tracks a cut-out or the outline cuts. One undoable edit. line_width (mm): default the old outline's, else Board Setup's for Edge.Cuts. Then zones create for a pour.
 
 Arguments:
 
@@ -308,6 +308,7 @@ Arguments:
 - `hole_inset` (number, mm, >= 0)
 - `holes` (array)
 - `keep_old` (boolean)
+- `line_width` (number, mm, > 0)
 - `polygon` (array): [[x, y, r?], ...] mm
 - `rect` (array)
 - `zones_follow` (boolean)
@@ -687,7 +688,7 @@ Arguments:
 
 Delete parts, sheets or wires from the schematic.
 
-Delete from the schematic: refs (parts, with their wire stubs and labels; a sheet's name deletes the sheet with everything on it, its file stays on disk), wires (a point [x, y] on a wire deletes that wire: its segments through bends, up to where it meets a pin, junction, label or another wire; labels and junctions left on nothing go with it), dangling=true (every wire with an end on nothing, every label on nothing: ERC's label_dangling, and every group of wires, labels and power symbols that reaches no part's pin, sheet pin or hierarchical label: a GND symbol left by sch_disconnect; a group with a global label is kept and listed). dry_run: what would go, each group said. sheet: for wires / dangling. In a sheet file used more than once a part or wire goes from every instance; a sheet's name deletes only that instance (the file stays in the others).
+Delete from the schematic: refs (parts, with their wire stubs and labels; a sheet's name deletes the sheet with everything on it, its file stays on disk), wires (a point [x, y] on a wire deletes that wire: its segments through bends, up to where it meets a pin, junction, label or another wire; labels and junctions left on nothing go with it), dangling=true (every wire with an end on nothing, every label on nothing: ERC's label_dangling, and every group of wires, labels and power symbols that reaches no part's pin, sheet pin or hierarchical label: a GND symbol left by sch_disconnect; a group with a global label, or with a PWR_FLAG (a power output, there to tell ERC the net is driven), is kept and listed). dry_run: what would go, each group said. sheet: for wires / dangling. In a sheet file used more than once a part or wire goes from every instance; a sheet's name deletes only that instance (the file stays in the others).
 
 Arguments:
 

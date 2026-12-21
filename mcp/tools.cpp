@@ -426,10 +426,26 @@ std::string renderMoveResult( const kb::MoveResponse& r, bool aDetail = false )
 }
 
 
-std::string renderHistory( const kb::HistoryResponse& r )
+std::string renderHistory( const kb::HistoryResponse& r, IPC_CLIENT* aIpc = nullptr )
 {
+    // after an undo / redo: back at the saved state KiCad still marks the board modified, so
+    // board_diff says whether it is (beta.24: "unsaved changes" there misled)
+    std::string state = r.modified() ? ", unsaved changes" : ", saved";
+
+    if( r.modified() && aIpc )
+    {
+        kb::BoardDiff         req;
+        kb::BoardDiffResponse diff;
+        std::string           err;
+        req.set_limit( 1 );
+
+        if( aIpc->Call( req, diff, err ) && diff.changes() == 0 )
+            state = ", the same as the saved file (board_diff; zone fills and net classes not compared), "
+                    "though KiCad still marks it modified";
+    }
+
     std::string s = "history: " + std::to_string( r.undo_size() ) + " undo, " + std::to_string( r.redo_size() )
-                    + " redo" + ( r.modified() ? ", unsaved changes" : ", saved" );
+                    + " redo" + state;
 
     if( r.undo_size() )
         s += "; next undo: " + r.undo( r.undo_size() - 1 );
@@ -2263,6 +2279,9 @@ TOOL_RESULT boardOutline( IPC_CLIENT& aIpc, const json& aArgs )
     if( aArgs.contains( "zones_follow" ) && aArgs["zones_follow"].is_boolean() )
         req.set_zones_follow( aArgs["zones_follow"].get<bool>() );
 
+    if( double w = 0; getNumber( aArgs, "line_width", w ) )
+        req.set_line_width( w );
+
     if( aArgs.contains( "cutouts" ) )
     {
         if( !aArgs["cutouts"].is_array() )
@@ -2830,7 +2849,7 @@ TOOL_RESULT history( IPC_CLIENT& aIpc, bool aUndo, bool aDetail )
     const char* verb = aUndo ? "undo" : "redo";
 
     if( !r.ok() && r.label().empty() )
-        return { std::string( "nothing to " ) + verb + "\n" + renderHistory( r ) };
+        return { std::string( "nothing to " ) + verb + "\n" + renderHistory( r, &aIpc ) };
 
     const kb::MoveResponse& res = r.result();
     int                     already = res.already_there();
@@ -2858,7 +2877,7 @@ TOOL_RESULT history( IPC_CLIENT& aIpc, bool aUndo, bool aDetail )
     if( !r.ok() && res.missing().empty() && already > 0 )
         return { "\"" + r.label() + "\" was already " + ( aUndo ? "undone" : "redone" )
                  + " (in the editor): all " + std::to_string( already )
-                 + " part(s) are already there; nothing changed\n" + renderHistory( r ) };
+                 + " part(s) are already there; nothing changed\n" + renderHistory( r, &aIpc ) };
 
     if( !r.ok() )   // the entry was there, but everything in it had been changed by someone else
     {
@@ -2870,7 +2889,7 @@ TOOL_RESULT history( IPC_CLIENT& aIpc, bool aUndo, bool aDetail )
         if( already > 0 )
             t += "; " + std::to_string( already ) + " other part(s) are already in place";
 
-        return { t + "\n" + renderHistory( r ) };
+        return { t + "\n" + renderHistory( r, &aIpc ) };
     }
 
     std::string t = std::string( aUndo ? "undid: " : "redid: " ) + r.label() + "\n";
@@ -2909,7 +2928,7 @@ TOOL_RESULT history( IPC_CLIENT& aIpc, bool aUndo, bool aDetail )
         }
     }
 
-    return { t + renderMoveResult( shown, aDetail ) + refilled + renderHistory( r ) };
+    return { t + renderMoveResult( shown, aDetail ) + refilled + renderHistory( r, &aIpc ) };
 }
 
 
@@ -4280,20 +4299,24 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
 
     if( !haveBoard )
         before.Clear();
-    else if( haveHistory && history.modified() && !discard )
-    {
-        const std::string what = UnsavedBoardChanges( aIpc );
-        return error( "the open board (" + fs::path( before.file() ).filename().string()
-                      + ") has unsaved changes: save_board first, or discard=true to drop them" + what );
-    }
 
-    // ... nor the schematic's
+    // ... nor the schematic's: both said when both have them (beta.24: the board's alone was)
+    if( !discard )
     {
+        std::string unsaved;
+
+        if( haveBoard && haveHistory && history.modified() )
+            unsaved += "the open board (" + fs::path( before.file() ).filename().string()
+                       + ") has unsaved changes: save_board first" + UnsavedBoardChanges( aIpc );
+
         kicadd::schematic::SchSummary sum;
         std::string                   schErr;
 
-        if( !discard && aIpc.Call( kicadd::schematic::GetSchSummary(), sum, schErr ) && sum.modified() )
-            return error( "the open schematic has unsaved changes: sch_save first, or discard=true to drop them" );
+        if( aIpc.Call( kicadd::schematic::GetSchSummary(), sum, schErr ) && sum.modified() )
+            unsaved += std::string( unsaved.empty() ? "" : "\n" ) + "the open schematic has unsaved changes: sch_save first";
+
+        if( !unsaved.empty() )
+            return error( unsaved + "\n(or discard=true to drop them)" );
     }
 
     // what a reload drops (beta.23): the agent's undo steps, said in numbers (an undoable reload
@@ -4981,7 +5004,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "they become footprints H1, H2 ... out of the BOM and the CPL; one where a part already has "
                        "a hole is left out. Reports the size, area, the parts now outside or on a cut-out, and "
                        "warns of holes on parts or tracks and of tracks a cut-out or the outline cuts. One "
-                       "undoable edit. Then zones create for a pour.", json::object(),
+                       "undoable edit. line_width (mm): default the old outline's, else Board Setup's for Edge.Cuts. "
+                       "Then zones create for a pour.", json::object(),
                        [&aIpc]( const json& a ) { return boardOutline( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Array( "circle", params::Number( "" ) ),
                              params::Number( "corner_radius" ).Unit( "mm" ).Range( 0 ),
@@ -4990,6 +5014,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Number( "hole_inset" ).Unit( "mm" ).Range( 0 ),
                              params::Array( "holes", params::Any( "", {} ) ),
                              params::Boolean( "keep_old" ),
+                             params::Number( "line_width" ).Unit( "mm" ).Positive(),
                              params::Array( "polygon", params::Any( "", {} ), "[[x, y, r?], ...] mm" ),
                              params::Array( "rect", params::Number( "" ) ),
                              params::Boolean( "zones_follow" ) }} );

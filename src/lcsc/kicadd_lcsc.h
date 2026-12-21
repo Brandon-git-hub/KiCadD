@@ -66,6 +66,7 @@ struct PART
 
     // beta.23: silkscreen lines cut where they ran over a pad's mask opening (+0.05 mm)
     int                        silkTrimmed = 0;   ///< lines cut
+    int                        silkRemoved = 0;   ///< of them, lines with nothing left (all over a pad, or only dots / dashes)
     int                        silkOverPads = 0;  ///< other silk shapes (arcs, circles) still over a pad
 };
 

@@ -204,10 +204,18 @@ def main():
         check("@121,61" in t, "texts move with board_transform")
 
         print("[reload]")
+        err, t = m.tool("undo", {})
+        check(not err and "the same as the saved file" in t, "undo back to the save: history says so (beta.24): "
+              + next((ln for ln in t.splitlines() if ln.startswith("history:")), "")[:120])
+        m.tool("undo", {"redo": True})
         text = open(board, encoding="utf-8").read()
         open(board, "w", encoding="utf-8").write(text.replace('"BOTTOM"', '"EDITED ON DISK"'))
+        err, t = m.tool("sch_add_part", {"lib_id": "power:GND", "x": 25.4, "y": 25.4})
+        sch_edited = not err
         err, t = m.tool("project", {"reload": True})
         check(err and "unsaved changes" in t, "reload with the unsaved move: refused: " + t.strip()[:90])
+        check(not sch_edited or ("board" in t and "schematic" in t and "sch_save" in t and "save_board" in t),
+              "the board and the schematic both unsaved: both said (beta.24): " + " | ".join(t.strip().splitlines()[:3])[:160])
         err, t = m.tool("project", {"reload": True, "discard": True})
         check(not err and t.startswith("reloaded pic_programmer.kicad_pcb from disk"), "discard=true: reloaded: "
               + t.splitlines()[0][:100])

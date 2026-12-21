@@ -9487,6 +9487,40 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
 
     ZonesResponse out;
 
+    // the zones as they are now, in the answer
+    auto listZones = [&]()
+    {
+        auto mmOf = []( int aNm ) { return aNm / 1e6; };
+
+        for( ZONE* zone : zones )
+        {
+            ZoneInfo* z = out.add_zones();
+            z->set_id( zone->m_Uuid.AsStdString() );   // older files have ids that differ only at the end
+            z->set_name( zone->GetZoneName().ToStdString() );
+            z->set_net( zone->GetNetname().ToStdString() );
+
+            for( PCB_LAYER_ID layer : zone->GetLayerSet().Seq() )
+                z->add_layers( LSET::Name( layer ).ToStdString() );
+
+            z->set_priority( (int) zone->GetAssignedPriority() );
+            z->set_clearance( mmOf( zone->GetLocalClearance().value_or( 0 ) ) );
+            z->set_min_width( mmOf( zone->GetMinThickness() ) );
+
+            switch( zone->GetPadConnection() )
+            {
+            case ZONE_CONNECTION::FULL:        z->set_connection( "solid" ); break;
+            case ZONE_CONNECTION::THERMAL:     z->set_connection( "thermal" ); break;
+            case ZONE_CONNECTION::NONE:        z->set_connection( "none" ); break;
+            case ZONE_CONNECTION::THT_THERMAL: z->set_connection( "thermal_tht" ); break;
+            default:                           z->set_connection( "inherited" ); break;
+            }
+
+            z->set_thermal_gap( mmOf( zone->GetThermalReliefGap() ) );
+            z->set_thermal_spoke( mmOf( zone->GetThermalReliefSpokeWidth() ) );
+            z->set_filled( zone->IsFilled() );
+        }
+    };
+
     // remove / outline: chosen by ids, nets or layers (all=true too for remove), nothing else
     if( req.remove() || req.outline_size() > 0 || req.outline_board() )
     {
@@ -9592,6 +9626,7 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
             out.set_history_label( entry.label );
             out.set_changed( (int) zones.size() - same );
             record( std::move( entry ) );
+            listZones();   // (beta.24: the answer listed none)
             return out;
         }
 
@@ -9687,36 +9722,7 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
         }
     }
 
-    auto mmOf = []( int aNm ) { return aNm / 1e6; };
-
-    for( ZONE* zone : zones )
-    {
-        ZoneInfo* z = out.add_zones();
-        z->set_id( zone->m_Uuid.AsStdString() );   // older files have ids that differ only at the end
-        z->set_name( zone->GetZoneName().ToStdString() );
-        z->set_net( zone->GetNetname().ToStdString() );
-
-        for( PCB_LAYER_ID layer : zone->GetLayerSet().Seq() )
-            z->add_layers( LSET::Name( layer ).ToStdString() );
-
-        z->set_priority( (int) zone->GetAssignedPriority() );
-        z->set_clearance( mmOf( zone->GetLocalClearance().value_or( 0 ) ) );
-        z->set_min_width( mmOf( zone->GetMinThickness() ) );
-
-        switch( zone->GetPadConnection() )
-        {
-        case ZONE_CONNECTION::FULL:        z->set_connection( "solid" ); break;
-        case ZONE_CONNECTION::THERMAL:     z->set_connection( "thermal" ); break;
-        case ZONE_CONNECTION::NONE:        z->set_connection( "none" ); break;
-        case ZONE_CONNECTION::THT_THERMAL: z->set_connection( "thermal_tht" ); break;
-        default:                           z->set_connection( "inherited" ); break;
-        }
-
-        z->set_thermal_gap( mmOf( zone->GetThermalReliefGap() ) );
-        z->set_thermal_spoke( mmOf( zone->GetThermalReliefSpokeWidth() ) );
-        z->set_filled( zone->IsFilled() );
-    }
-
+    listZones();
     return out;
 }
 
@@ -9981,7 +9987,31 @@ HANDLER_RESULT<BoardOutlineResponse> KICADD_HANDLER_PCB::handleBoardOutline( con
     const BoardOutline& req = aCtx.Request;
     auto bad = [&]( const std::string& aMsg ) { return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, aMsg ) ); };
     auto nm = []( double aMm ) { return (int) std::llround( aMm * 1e6 ); };
-    const int lineWidth = 100000;   // 0.1 mm, as KiCad's default for Edge.Cuts
+    // the line width: asked, else the old outline's (the width most of its shapes have; beta.24:
+    // a polygon redrawn kept 0.05 mm), else Board Setup's for Edge.Cuts
+    int lineWidth = b->GetDesignSettings().GetLineThickness( Edge_Cuts );
+
+    if( req.has_line_width() )
+    {
+        lineWidth = nm( req.line_width() );
+    }
+    else
+    {
+        std::map<int, int> widths;
+
+        for( BOARD_ITEM* d : b->Drawings() )
+        {
+            if( d->Type() == PCB_SHAPE_T && d->GetLayer() == Edge_Cuts && static_cast<PCB_SHAPE*>( d )->GetWidth() > 0 )
+                widths[static_cast<PCB_SHAPE*>( d )->GetWidth()]++;
+        }
+
+        if( !widths.empty() )
+            lineWidth = std::max_element( widths.begin(), widths.end(),
+                                          []( const auto& a, const auto& c ) { return a.second < c.second; } )->first;
+    }
+
+    if( lineWidth <= 0 )
+        lineWidth = 100000;
 
     // One shape (rect / rounded rect / circle) on Edge.Cuts
     auto makeShape = [&]( const OutlineShape& aShape, const std::string& aWhat, std::string& aErr ) -> PCB_SHAPE*

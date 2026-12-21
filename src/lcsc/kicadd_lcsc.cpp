@@ -491,10 +491,11 @@ void attachModel( PART& aPart, bool aRefresh )
 /// only; other silk shapes over a pad are counted in aLeft.
 constexpr double SILK_TRIM_GAP_MM = 0.05;
 
-int trimSilk( FOOTPRINT& aFp, int& aLeft )
+int trimSilk( FOOTPRINT& aFp, int& aLeft, int& aRemoved )
 {
     int trimmed = 0;
     aLeft = 0;
+    aRemoved = 0;
 
     for( PCB_LAYER_ID silk : { F_SilkS, B_SilkS } )
     {
@@ -571,6 +572,7 @@ int trimSilk( FOOTPRINT& aFp, int& aLeft )
                 continue;
 
             ++trimmed;
+            bool kept = false;
 
             for( const auto& [a, b, between] : keep )
             {
@@ -585,7 +587,11 @@ int trimSilk( FOOTPRINT& aFp, int& aLeft )
                 piece->SetStart( a );
                 piece->SetEnd( b );
                 aFp.Add( piece, ADD_MODE::APPEND );
+                kept = true;
             }
+
+            if( !kept )
+                ++aRemoved;   // (beta.24: said as cut back)
 
             if( EDA_GROUP* group = line->GetParentGroup() )
                 group->RemoveItem( line );
@@ -734,7 +740,7 @@ bool convert( const json& aResult, const std::string& aLcsc, PART& aPart, std::s
     tidy( fp );
 
     if( aTrimSilk )
-        aPart.silkTrimmed = trimSilk( fp, aPart.silkOverPads );
+        aPart.silkTrimmed = trimSilk( fp, aPart.silkOverPads, aPart.silkRemoved );
     modelNode( dataStr, aPart );
 
     UTF8 name = LIB_ID::FixIllegalChars( UTF8( aPart.package ), false );
@@ -1398,9 +1404,13 @@ std::string SilkNote( const PART& aPart )
 {
     std::string t;
 
-    if( aPart.silkTrimmed )
-        t = "silkscreen: " + std::to_string( aPart.silkTrimmed ) + " line(s) over the pads cut back to 0.05 mm from "
-            "the mask opening (trim_silk: false keeps EasyEDA's)";
+    if( const int cut = aPart.silkTrimmed - aPart.silkRemoved; aPart.silkTrimmed )
+        t = "silkscreen: "
+            + ( cut ? std::to_string( cut ) + " line(s) over the pads cut back to 0.05 mm from the mask opening" : std::string() )
+            + ( cut && aPart.silkRemoved ? ", " : "" )
+            + ( aPart.silkRemoved ? std::to_string( aPart.silkRemoved ) + " line(s) removed whole (nothing of them clear of the pads)"
+                                  : std::string() )
+            + " (trim_silk: false keeps EasyEDA's)";
 
     if( aPart.silkOverPads )
         t += std::string( t.empty() ? "silkscreen: " : "; " ) + std::to_string( aPart.silkOverPads )

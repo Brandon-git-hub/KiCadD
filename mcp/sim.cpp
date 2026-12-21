@@ -682,11 +682,11 @@ const std::vector<MODEL_DEF>& modelDefs()
           { { "junction capacitance", "switches instantly apart from trr", "" },
             { "reverse recovery shape", "trr (when given) as a transit time only", "trr" },
             { "reverse leakage", "no Ir: reverse current is the model's IS only", "" },
-            { "temperature", "Vf at 25 °C", "" } }, { "vf", "if", "rs", "trr", "vr" } },
+            { "temperature", "Vf at 25 °C", "" } }, { "vf", "if", "rs", "is", "n", "trr", "vr" } },
         { "Z", "Zener",
           { { "knee shape", "breakdown is exponential at Izt, then Zzt per amp", "izt, zzt" },
             { "junction capacitance", "", "" },
-            { "temperature", "Vz at 25 °C (its tempco not applied)", "" } }, { "vf", "if", "rs", "trr", "vz", "zzt", "izt", "pd" } },
+            { "temperature", "Vz at 25 °C (its tempco not applied)", "" } }, { "vf", "if", "rs", "is", "n", "trr", "vz", "zzt", "izt", "pd" } },
         { "M", "MOSFET",
           { { "level 1", "square law; no subthreshold conduction, Rds(on) set at one Vgs", "rds_on, vgs_th" },
             { "temperature", "Rds(on) at 25 °C (it rises about 1.5-2 x hot)", "" },
@@ -1163,7 +1163,9 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         }
 
         const bool schottky = upper( aP.hit ? aP.hit->subcategory() + aP.hit->description() : s.value() ).find( "SCHOTTKY" ) != std::string::npos;
-        const double n = schottky ? 1.05 : 1.8;
+        // N: a Schottky's 1.3 (beta.24, was 1.05: BAT54's curve, 0.32 V @1 mA to 0.8 V @100 mA, is
+        // ~80 mV a decade below its series resistance; 1.05 put it 0.05 V high at a few mA)
+        const double n = hasParam( aP, "n" ) ? std::clamp( param( aP, "n" ), 0.5, 4.0 ) : schottky ? 1.3 : 1.8;
         double       vf = param( aP, "vf", schottky ? 0.45 : 0.7 );
         double       iff = 0;
 
@@ -1190,7 +1192,13 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             rs = ( vf - vj ) / iff;
         }
 
-        const double is = iff / std::exp( vj / ( n * 0.02585 ) );
+        // the datasheet's IS / N (models is, n): as given, no share of Vf assumed for the junction
+        const bool   given = hasParam( aP, "is" );
+        const double is = given ? std::max( param( aP, "is" ), 1e-20 ) : iff / std::exp( vj / ( n * 0.02585 ) );
+
+        if( given )
+            rs = hasParam( aP, "rs" ) ? std::max( 0.0, param( aP, "rs" ) ) : 0.0;
+
         std::string  model = "D(IS=" + fmt( is ) + " N=" + fmt( n ) + " RS=" + fmt( rs );
         std::string  what;
         std::string  iz;   // the breakdown branch's current, cathode to anode (its power, the ratings)
@@ -1245,9 +1253,17 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         }
 
         aN.models.push_back( ".model kd_d_" + id + " " + model + ")" );
-        aP.notes = dualNote + ( hasParam( aP, "vf" ) ? "Vf " + FormatSI( vf, "V" ) + " @" + FormatSI( iff, "A" )
-                                          : "Vf " + FormatSI( vf, "V" ) + " assumed (" + ( schottky ? "Schottky" : "silicon" ) + ")" )
-                   + ( rs > 0 ? " (" + FormatSI( vj, "V" ) + " junction + " + FormatSI( rs, "Ω" ) + ( hasParam( aP, "rs" ) ? ")" : ", split assumed)" ) : "" )
+        // (beta.24) the parameters it became, not "500 mV junction + 3 Ω": read as a drop at any
+        // current that came out 0.1 V high at 3 mA; its Vf where it runs is in the ratings
+        const std::string spice = "IS=" + fmt( is, 3 ) + ", N=" + fmt( n, 3 ) + ", RS=" + FormatSI( rs, "Ω" );
+        aP.notes = dualNote
+                   + ( given ? spice + " (models)"
+                             : ( hasParam( aP, "vf" ) ? "Vf " + FormatSI( vf, "V" ) + " @" + FormatSI( iff, "A" )
+                                                      : "Vf " + FormatSI( vf, "V" ) + " assumed (" + ( schottky ? "Schottky" : "silicon" ) + ")" )
+                                       + " -> " + spice
+                                       + ( hasParam( aP, "n" ) ? "" : ", N assumed" )
+                                       + ( rs > 0 && !hasParam( aP, "rs" ) ? ", RS from a junction share of " + FormatSI( vj, "V" ) + " assumed" : "" )
+                                       + " (models is, n, rs from the datasheet's curve)" )
                    + ( what.empty() ? "" : ", " + what ) + ( hasParam( aP, "trr" ) ? ", trr " + FormatSI( param( aP, "trr" ), "s" ) : "" )
                    + "; Cj not in the data (none)";
         return true;
@@ -2338,7 +2354,7 @@ std::vector<params::PARAM> SimulateParams()
     // models {ref: {key: value}}: every key some built-in model reads (modelDefs), and the structural ones
     static const std::map<std::string, std::string> unitOf = {
         { "c", "F" }, { "esr", "Ω" }, { "esl", "H" }, { "r", "Ω" }, { "l", "H" }, { "dcr", "Ω" }, { "srf", "Hz" }, { "i_sat", "A" },
-        { "i_rated", "A" }, { "vf", "V" }, { "if", "A" }, { "rs", "Ω" }, { "trr", "s" }, { "vz", "V" }, { "zzt", "Ω" }, { "izt", "A" },
+        { "i_rated", "A" }, { "vf", "V" }, { "if", "A" }, { "rs", "Ω" }, { "is", "A" }, { "trr", "s" }, { "vz", "V" }, { "zzt", "Ω" }, { "izt", "A" },
         { "vgs_th", "V" }, { "rds_on", "Ω" }, { "ciss", "F" }, { "coss", "F" }, { "crss", "F" }, { "vout", "V" }, { "vref", "V" },
         { "dropout", "V" }, { "iq", "A" }, { "iout", "A" }, { "psrr", "dB" }, { "psrr_f", "Hz" }, { "psrr_hf", "dB" }, { "loop_bw", "Hz" },
         { "rout", "Ω" }, { "ilim", "A" }, { "soft_start", "s" }, { "uvlo", "V" }, { "gbw", "Hz" }, { "slew", "V/µs" }, { "vos", "V" },
@@ -4290,6 +4306,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         {
             std::string ref, what, unit;
             double      at = 0, rated = 0;
+            std::string extra;   ///< after the percentage: a diode's Vf there
         };
 
         std::vector<RATE>             rates;
@@ -4378,7 +4395,37 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                     const double ifr = ratingOf( *p, "if", h ? h->current() : 0 ), vr = ratingOf( *p, "vr", h ? h->voltage() : 0 );
 
                     if( ifr > 0 )
+                    {
                         rate( c.ref, "If", steady( [&]( size_t k ) { return std::max( val( i, k ), 0.0 ); } ), ifr, "A" );
+
+                        // its Vf there, the simulated one (beta.24: read off the model's note it came
+                        // out 0.1 V high): steady when it conducts all along, else at its peak current
+                        if( i && v && nx )
+                        {
+                            double lo = 1e300, hi = -1e300, vHi = 0;
+
+                            for( size_t k = 0; k < nx; ++k )
+                            {
+                                if( analysis == "tran" ? x[k] < tstop - window : k + 1 < nx )
+                                    continue;
+
+                                lo = std::min( lo, val( i, k ) );
+
+                                if( val( i, k ) > hi )
+                                    hi = val( i, k ), vHi = val( v, k );
+                            }
+
+                            if( hi > 1e-9 )
+                            {
+                                for( RATE& r : rates )
+                                {
+                                    if( r.ref == c.ref && r.what == "If" )
+                                        r.extra = lo > 1e-9 ? ", Vf " + FormatSI( steady( [&]( size_t k ) { return val( v, k ); } ), "V" )
+                                                            : ", Vf " + FormatSI( vHi, "V" ) + " at its peak " + FormatSI( hi, "A" );
+                                }
+                            }
+                        }
+                    }
 
                     if( vr > 0 )
                         rate( c.ref, "Vr", peak( [&]( size_t k ) { return std::max( -val( v, k ), 0.0 ); } ), vr, "V" );
@@ -4499,7 +4546,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             }
 
             rt += "\n  " + r.ref + ( r.what.empty() ? "" : " " + r.what ) + " " + FormatSI( r.at, r.unit ) + " / " + FormatSI( r.rated, r.unit ) + " ("
-                  + pctOf( pct ) + "%)" + ( pct > 100 ? " [over its rating]" : over ? " [over " + fmt( lim, 3 ) + "%]" : "" );
+                  + pctOf( pct ) + "%)" + r.extra + ( pct > 100 ? " [over its rating]" : over ? " [over " + fmt( lim, 3 ) + "%]" : "" );
             shown++;
         }
 

@@ -261,16 +261,32 @@ def main():
         check(f"{r9}.2" in netlist(mcp).get("GND", set()), f"{r9}.2 on GND through a wire to two GND symbols")
         err, t = mcp.tool("sch_delete", {"dangling": True, "dry_run": True})
         check(not err and "power symbol" not in t, "while a part's pin is on it: no island (" + t.splitlines()[0][:60] + ")")
+        # (beta.24) a PWR_FLAG on a GND symbol by a short wire, on no part: put there on purpose to tell
+        # ERC the net is driven. Not said as left by a disconnect, kept by dangling.
+        flag = []
+        for lib, y in (("power:PWR_FLAG", 63.5), ("power:GND", 71.12)):
+            err, t = mcp.tool("sch_add_part", {"lib_id": lib, "x": 254.0, "y": y})
+            flag.append(re.match(r"added (\S+) ", t).group(1))
+        fp1, fp2 = (next(iter(pins_of(mcp, r).values())) for r in flag)
+        err, t = mcp.tool("sch_wire", {"points": [[fp1[0], fp1[1]], [fp2[0], fp2[1]]]})
+        check(not err, f"PWR_FLAG {flag[0]} and GND {flag[1]} joined by a short wire, on no part")
         err, t = mcp.tool("sch_disconnect", {"pins": [f"{r9}.2"]})
         check(not err and "left connected to no part" in t and "2 power symbol(s), 1 wire(s) (GND)" in t,
               "sch_disconnect says what it leaves on nothing: " + t.replace("\n", " | ")[:200])
+        check(t.count("left connected to no part") == 1 and "PWR_FLAG" not in t,
+              "the PWR_FLAG group, there before, is not said as left by the disconnect")
         err, t = mcp.tool("sch_delete", {"dangling": True, "dry_run": True})
         check(not err and "would delete" in t and "2 power symbol(s) on nothing" in t, "dry run: listed, " + t.splitlines()[0][:90])
+        check("kept" in t and "PWR_FLAG" in t, "dry run: the PWR_FLAG group kept: "
+              + next((l.strip() for l in t.splitlines() if "PWR_FLAG" in l), "(not said)")[:110])
         err, t = mcp.tool("sch_delete", {"dangling": True})
         check(not err and "2 power symbol(s) on nothing" in t and "1 wire(s)" in t, "dangling: the island goes: " + t.splitlines()[0][:90])
+        check(all(not mcp.tool("sch_part", {"ref": r})[0] for r in flag), "the PWR_FLAG and its GND symbol still there")
         err, t = mcp.tool("sch_delete", {"dangling": True})
-        check(not err and t.startswith("0 "), "again: nothing left (" + t[:40] + ")")
-        mcp.tool("sch_delete", {"refs": [r9]})
+        check(not err and t.startswith("0 ") and "PWR_FLAG" in t, "again: nothing goes, the PWR_FLAG group said kept (" + t[:40] + ")")
+        mcp.tool("sch_delete", {"refs": [r9] + flag})   # (their wire stub with them)
+        err, t = mcp.tool("sch_delete", {"dangling": True})
+        check(not err and t.startswith("0 ") and "PWR_FLAG" not in t, "the PWR_FLAG group gone with its wire: " + t[:50])
         check(netlist(mcp) == after_wires, "the nets as before")
 
         print("[sch_undo / sch_redo]")

@@ -271,7 +271,7 @@ def main():
             err, text = m.tool("lcsc_fetch", {"lcsc": "C8734", "refresh": True})
             line = next((ln for ln in text.splitlines() if "silkscreen:" in ln), "")
             n_trim = silk_lines()
-            check(not err and re.search(r"silkscreen: \d+ line\(s\) over the pads cut back", line) and "trim_silk: false" in line
+            check(not err and re.search(r"silkscreen: \d+ line\(s\) (over the pads cut back|removed whole)", line) and "trim_silk: false" in line
                   and n_trim != n_keep, f"default: cut and said ({n_keep} -> {n_trim} lines): " + line.strip()[:140])
             err, text = m.tool("lcsc_fetch", {"lcsc": "C8734"})
             check(not err and "kept lcsc.pretty" not in text, "fetching it again: the cut library copy is the same, not 'kept'")

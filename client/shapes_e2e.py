@@ -135,18 +135,27 @@ def main():
         m.tool("undo", {})
 
         print("[outline]")
+        err, t = m.tool("pcb_shapes", {"layers": ["Edge.Cuts"], "detail": True})
+        w_old = set(re.findall(r"^  [0-9a-f]{8} \w+ .* w([\d.]+)", t, re.M))
         tab = [[80, 50, 2], [180, 50, 2], [180, 120, 2], [136, 120], [136, 126, 1], [124, 126, 1], [124, 120], [80, 120, 2]]
         err, t = m.tool("board_outline", {"polygon": tab})
         check(not err and "board 100 x 76 mm" in t, "polygon outline with a tab: " + t.splitlines()[0])
         check(re.search(r"zone followed: \S+ GND", t), "the GND pour follows the new outline")
         err, t = m.tool("pcb_shapes", {"layers": ["Edge.Cuts"], "detail": True})
         check(len(ids_of(t, "arc")) == 6 and len(ids_of(t, "line")) == 8, f"6 arcs and 8 lines: {len(ids_of(t, 'arc'))} / {len(ids_of(t, 'line'))}")
+        w_new = set(re.findall(r"^  [0-9a-f]{8} \w+ .* w([\d.]+)", t, re.M))
+        check(len(w_old) == 1 and w_new == w_old, f"the old outline's line width kept (beta.24): {sorted(w_old)} -> {sorted(w_new)}")
         err, t = m.tool("board_outline", {"polygon": [[0, 0], [10, 10], [10, 0], [0, 10]]})
         check(err and "crosses itself" in t, "a bow-tie polygon: refused")
         err, t = m.tool("board_outline", {"polygon": [[0, 0, 8], [10, 0], [10, 10]]})
         check(err and "more than half a side" in t, "a corner radius too big: refused")
         err, t = m.tool("zones", {"nets": ["VCC"], "outline": "board"})
         check(not err and "to the board outline" in t, "zones outline \"board\": " + t.splitlines()[0])
+        check("0 copper zone(s)" not in t and re.search(r"^1 copper zone\(s\):\n  \S+ VCC ", t, re.M),
+              "the zone it changed listed (beta.24): " + next((ln for ln in t.splitlines() if "copper zone" in ln), "(none)"))
+        err, t = m.tool("board_outline", {"rect": [80, 50, 180, 120], "line_width": 0.15})
+        err, t = m.tool("pcb_shapes", {"layers": ["Edge.Cuts"], "detail": True})
+        check(set(re.findall(r"^  [0-9a-f]{8} \w+ .* w([\d.]+)", t, re.M)) == {"0.15"}, "line_width 0.15: the outline drawn so")
         err, t = m.tool("zones", {"nets": ["VCC"], "outline": "board"})
         check(not err and "already" in t, "again: already the board outline")
     finally:

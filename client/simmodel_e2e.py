@@ -350,7 +350,20 @@ def main():
         # ESTF30SS120U (C41417722): Vf 2.2 V @ 30 A, all of it once the junction's: 1.78 V at 4 mA
         err, t = sim({"refs": [d1, r4], "models": {d1: {"kind": "d", "vf": 2.2, "if": 30}}, "sources": {"D_IN": 5}, "probes": ["D_OUT"]})
         v = op_v(t, "D_OUT")
-        check(not err and v is not None and 4.2 < v < 4.6 and "junction +" in t, f"Vf 2.2 V @ 30 A, at 4 mA: {v and 5 - v:.3f} V (the rest is series resistance)")
+        check(not err and v is not None and 4.2 < v < 4.6 and "RS from a junction share" in t, f"Vf 2.2 V @ 30 A, at 4 mA: {v and 5 - v:.3f} V (the rest is series resistance)")
+
+        # (beta.24) the datasheet's IS / N as given (BAT54's curve: 0.32 V @1 mA, 0.40 V @10 mA), the
+        # note the parameters it became, the ratings its simulated Vf
+        err, t = sim({"refs": [d1, r4], "models": {d1: {"kind": "d", "is": 1.04e-7, "n": 1.35, "rs": 3.2, "if": 0.2}},
+                      "sources": {"D_IN": 5}, "probes": ["D_OUT"]})
+        v = op_v(t, "D_OUT")
+        note = next((ln.strip() for ln in t.splitlines() if "IS=" in ln), "")
+        rating = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith(f"{d1} If")), "")
+        check(not err and v is not None and 0.33 < 5 - v < 0.40 and "N=1.35" in note and "(models)" in note,
+              f"models is / n: {v and 5 - v:.3f} V at ~4 mA; " + note[:90])
+        m = re.search(r"Vf ([\d.]+) ?(m?)V", rating)
+        vf = m and float(m.group(1)) / (1000 if m.group(2) else 1)
+        check(vf is not None and v is not None and abs(vf - (5 - v)) < 0.005, f"the ratings say its Vf: {rating[:90]}")
 
         print("[model checks: a diode made to leak]")
         err, t = sim({"refs": [d1, r4], "models": {d1: {"kind": "d", "vf": -0.5, "if": "10m"}}, "sources": {"D_IN": -5, "D_OUT": 0}},

@@ -2422,6 +2422,32 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDisconnect( const H
     kicadd::KICADD_SCH_COMMIT commit( m_context->GetToolManager() );
     int                removed = 0;
 
+    // the groups on no part already there (a PWR_FLAG with its GND symbol, on purpose): not said
+    // after as left by these pins
+    std::set<SCH_SCREEN*> before;
+    std::set<SCH_ITEM*>   there;
+
+    for( const SchPinNet& p : aCtx.Request.pins() )
+    {
+        PIN_AT      at;
+        std::string err;
+
+        if( !findPin( p.ref(), p.pin(), at, err ) || !before.insert( at.screen ).second )
+            continue;
+
+        std::vector<ISLAND> found;
+        islands( at.sheet, found );
+
+        for( const ISLAND& island : found )
+        {
+            for( SCH_ITEM* m : island.members )
+            {
+                if( m->Type() == SCH_SYMBOL_T )
+                    there.insert( m );
+            }
+        }
+    }
+
     for( const SchPinNet& p : aCtx.Request.pins() )
     {
         PIN_AT      at;
@@ -2470,7 +2496,10 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDisconnect( const H
 
             for( const ISLAND& island : left )
             {
-                if( island.global.empty() && out.warnings_size() < 6 )
+                const bool old = std::all_of( island.members.begin(), island.members.end(), [&]( SCH_ITEM* m )
+                                              { return m->Type() != SCH_SYMBOL_T || there.count( m ); } );
+
+                if( !old && island.global.empty() && island.drives.empty() && out.warnings_size() < 6 )
                     out.add_warnings( "left connected to no part " + island.what + ": sch_delete dangling=true removes it" );
             }
         }
@@ -2670,7 +2699,7 @@ void KICADD_HANDLER_SCH::islands( const SCH_SHEET_PATH& aSheet, std::vector<ISLA
     {
         bool                  carries = false;
         ISLAND                island;
-        std::set<std::string> names, globals;
+        std::set<std::string> names, globals, drivers;
 
         for( int i : members )
         {
@@ -2679,11 +2708,22 @@ void KICADD_HANDLER_SCH::islands( const SCH_SHEET_PATH& aSheet, std::vector<ISLA
             switch( m->Type() )
             {
             case SCH_SYMBOL_T:
-                if( static_cast<SCH_SYMBOL*>( m )->IsPower() )
+                if( auto* sym = static_cast<SCH_SYMBOL*>( m ); sym->IsPower() )
                 {
                     island.members.push_back( m );
-                    names.insert( str( static_cast<SCH_SYMBOL*>( m )->GetValue( &aSheet, FOR_GUI ) ) );
+                    const std::string name = str( sym->GetValue( &aSheet, FOR_GUI ) );
+                    names.insert( name );
                     island.powers++;
+
+                    // a PWR_FLAG (its pin a power output): put there to tell ERC the net is driven
+                    for( SCH_PIN* pin : sym->GetPins( &aSheet ) )
+                    {
+                        if( pin->GetType() == ELECTRICAL_PINTYPE::PT_POWER_OUT )
+                        {
+                            drivers.insert( name );
+                            break;
+                        }
+                    }
                 }
                 else
                 {
@@ -2734,6 +2774,9 @@ void KICADD_HANDLER_SCH::islands( const SCH_SHEET_PATH& aSheet, std::vector<ISLA
 
         for( const std::string& n : globals )
             island.global += ( island.global.empty() ? "" : ", " ) + n;
+
+        for( const std::string& n : drivers )
+            island.drives += ( island.drives.empty() ? "" : ", " ) + n;
 
         const int p = island.powers, w = island.wires, l = island.labels;
         SCH_ITEM* first = *std::find_if( island.members.begin(), island.members.end(),
@@ -2950,6 +2993,15 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleDeleteParts( const 
                 {
                     if( out.notes_size() < 12 )
                         out.add_notes( "kept, no part's pin on it but global label(s) " + island.global + ": " + island.what );
+
+                    continue;
+                }
+
+                if( !island.drives.empty() )
+                {
+                    if( out.notes_size() < 12 )
+                        out.add_notes( "kept, no part's pin on it but " + island.drives + " (a power output: it tells ERC "
+                                       "the net is driven): " + island.what );
 
                     continue;
                 }
