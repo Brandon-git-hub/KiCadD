@@ -91,10 +91,9 @@ async def test_http_sdk(url):
         tools = await client.list_tools()
         props = {t.name: t.input_schema.get("properties", {}) for t in tools.tools}
         descr = lambda tool, arg: props.get(tool, {}).get(arg, {}).get("description", "")
-        check(all(descr(t, "nets").startswith("Net names") for t in ("route_short", "fanout", "teardrops", "delete_tracks", "zones"))
-              and descr("zones", "layers").startswith("Layer names") and descr("zones", "ids").startswith("Zone ids")
-              and any(descr(t, "refs").startswith("Reference designators") for t in props),
-              "nets / layers / ids described as what they are (not reference designators)")
+        # (beta.24: refs / nets carry no description in tools/list, the name says it; tool_help does)
+        check(not any("eference designator" in descr(t, a) for t in props for a in ("nets", "layers", "ids")),
+              "nets / layers / ids never described as reference designators")
         names = sorted(t.name for t in tools.tools)
         check(len(names) == (67 if "pdf_open" in names else 63) and "sch_text" in names and "pcb_text" not in names and "cleanup_tracks" in names and "sch_title_block" in names and all(n in names for n in ("board_transform", "pcb_shapes", "export", "project", "undo", "launch_kicad", "close_kicad", "simulate", "tool_help", "pdn", "reflection", "impedance", "sch_annotate", "silk_tidy", "board_diff", "sch_render", "stitch_vias", "teardrops", "board_render", "lcsc_match", "board_outline", "board_setup", "route", "route_short", "fanout", "sch_set_fields", "pcb_set_fields", "set_rules", "zones", "batch")) and all(n in names for n in ("delete_tracks", "sch_move", "sch_wire", "run_erc", "lib_register", "audit", "lcsc_search", "lib_create_symbol", "lib_create_footprint")) and "lcsc_fetch" in names and "sch_connect" in names and "auto_place" in names and "sch_add_sheet" in names, f"tools/list -> {names}")
         check(all(t.input_schema.get("type") == "object" for t in tools.tools), "every inputSchema is an object")

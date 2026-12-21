@@ -22,7 +22,7 @@ Parameter notes:
 Arguments:
 
 - `kinds` (array): Item kinds to include (default: footprint, pad, track, arc, via)
-- `limit` (integer, >= 0): Max items (default 64; via spots 8)
+- `limit` (integer, >= 0): default 64; via spots 8
 - `radius` (number, mm, > 0, required): Radius, mm
 - `ref` (string): Centre on this footprint
 - `via_net` (string): Instead of items: free spots for a through via of this net (its class's size) within the radius, nearest first
@@ -37,7 +37,7 @@ Pads, tracks, vias and zones on one net (topology of a single net).
 
 Arguments:
 
-- `limit` (integer, >= 0): Max items (default 256)
+- `limit` (integer, >= 0, advanced: not in tools/list): Max items (default 256)
 - `net` (string, required): Net name, e.g. GND or /USB/D+
 
 ## move_footprints
@@ -59,7 +59,7 @@ Arguments:
 - `flip` (boolean): Move to the other side (F.Cu <-> B.Cu), mirrored left-right
 - `parts` (map): {ref: {x, y, rotation, side}}, absolute
 - `pivot` (one of each, group): Rotate/flip each part around its own anchor (default) or the parts as one group around their common centre
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 - `rotate` (number, °): Rotation delta, degrees CCW
 
 ## lcsc_fetch
@@ -72,10 +72,10 @@ Arguments:
 
 - `lcsc` (string, required): LCSC part number, e.g. C8734
 - `model` (boolean): the 3D model too (default true)
-- `pin_types` (map): set pin types: {"VREG_VOUT": "power_out", "12": "input"}
-- `refresh` (boolean): Fetch again; replaces an edited footprint / 3D model
+- `pin_types` (map): e.g. {"VREG_VOUT": "power_out", "12": "input"}
+- `refresh` (boolean): fetch again (replaces an edited footprint / 3D model)
 - `trim_silk` (boolean): default true
-- `unnumbered_pads` (string): number shell pads with no number as this pin
+- `unnumbered_pads` (string, advanced: not in tools/list): number shell pads with no number as this pin
 
 ## add_footprint
 
@@ -95,7 +95,7 @@ Arguments:
 - `detail` (boolean): List every part / violation (default: long lists cut short)
 - `footprint` (string): Library:Name
 - `lcsc` (string): LCSC part number, e.g. C8734 (instead of footprint)
-- `like` (string): Copy the footprint of this ref instead
+- `like` (string): copy this ref's footprint
 - `nets` (map): Pad number -> net name, e.g. {"1": "+3V3", "2": "GND"}
 - `ref` (string): Reference, e.g. C301 or C? (default: prefix of like)
 - `rotate` (number, °): Orientation, degrees CCW
@@ -113,7 +113,7 @@ Delete footprints as one undoable edit (undo restores them with their nets). Tra
 Arguments:
 
 - `detail` (boolean): List every part / violation (default: long lists cut short)
-- `refs` (strings, required): Reference designators, e.g. ["U5", "C12"]
+- `refs` (strings, required): reference designators, e.g. ["U5", "C12"]
 
 ## delete_tracks
 
@@ -125,11 +125,11 @@ Arguments:
 
 - `all` (boolean)
 - `detail` (boolean): List every part / violation (default: long lists cut short)
-- `include_locked` (boolean)
-- `keep_vias` (boolean)
-- `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
-- `ids` (strings): track / via ids from query_area / query_net
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `include_locked` (boolean, advanced: not in tools/list)
+- `keep_vias` (boolean, advanced: not in tools/list)
+- `nets` (strings): net names, e.g. ["GND", "/USB_D+"]
+- `ids` (strings): from query_area / query_net
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 - `region` (array)
 
 ## cleanup_tracks
@@ -141,13 +141,13 @@ KiCad's Cleanup Tracks & Vias as one undoable edit, for boards edited by hand, i
 Arguments:
 
 - `dry_run` (boolean)
-- `merge_collinear` (boolean): default true
-- `redundant_vias` (boolean): default true
-- `remove_dangling` (boolean): default false: a route half done goes too
-- `dangling_vias` (boolean)
-- `tracks_in_pads` (boolean)
-- `remove_shorts` (boolean)
-- `overlaps` (boolean): default true: one net's collinear tracks partly overlapping
+- `merge_collinear` (boolean, advanced: not in tools/list): default true
+- `redundant_vias` (boolean, advanced: not in tools/list): default true
+- `remove_dangling` (boolean, advanced: not in tools/list): a route half done goes too
+- `dangling_vias` (boolean, advanced: not in tools/list)
+- `tracks_in_pads` (boolean, advanced: not in tools/list)
+- `remove_shorts` (boolean, advanced: not in tools/list)
+- `overlaps` (boolean, advanced: not in tools/list): default true: one net's collinear tracks partly overlapping
 - `detail` (boolean): List every part / violation (default: long lists cut short)
 - `nets` (strings): only these nets
 
@@ -166,7 +166,7 @@ Arguments:
 - `dry_run` (boolean)
 - `from` (any, required): "U1.5" or [x, y] (a point inside a pad: the track leaves the pad there, not at its centre)
 - `layer` (string)
-- `strict` (boolean): refuse a route that leaves the boxes between waypoints
+- `strict` (boolean, advanced: not in tools/list): refuse a route that leaves the boxes between waypoints
 - `to` (any): "C3.1", [x, y], or "zone" (the net's pour); omit: ratsnest
 - `via` (array)
 - `waypoints` (array)
@@ -180,14 +180,14 @@ Route the unrouted connections (ratsnest lines) of refs and / or nets, shortest 
 
 Arguments:
 
-- `allow_under_ic` (boolean): vias under a QFN's body too (default false)
+- `allow_under_ic` (boolean): vias under a QFN's body too
 - `detail` (boolean): List every part / violation (default: long lists cut short)
 - `dry_run` (boolean)
 - `include_poured` (boolean): also nets with a zone (default: skipped)
 - `layer` (string)
 - `max_length` (number, mm, > 0)
-- `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `nets` (strings): net names, e.g. ["GND", "/USB_D+"]
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 - `skip_nets` (strings): net globs left alone, e.g. ["GND"]
 - `vias` (boolean): default true
 
@@ -202,9 +202,9 @@ Arguments:
 - `detail` (boolean): List every part / violation (default: long lists cut short)
 - `dry_run` (boolean)
 - `layer` (string)
-- `nets` (strings, required): Net names, e.g. ["GND", "/USB_D+"]
+- `nets` (strings, required): net names, e.g. ["GND", "/USB_D+"]
 - `refill` (boolean)
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 
 ## stitch_vias
 
@@ -220,7 +220,7 @@ Arguments:
 - `islands` (boolean)
 - `max` (integer, >= 0)
 - `net` (string)
-- `refill` (boolean)
+- `refill` (boolean, advanced: not in tools/list)
 - `spacing` (number, mm, > 0): mm
 - `under_parts` (boolean)
 
@@ -233,9 +233,9 @@ Teardrops (KiCad's own: copper that widens a track into its pad or via) on every
 Arguments:
 
 - `dry_run` (boolean)
-- `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
+- `nets` (strings): net names, e.g. ["GND", "/USB_D+"]
 - `pth` (boolean)
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 - `remove` (boolean)
 - `smd` (boolean)
 - `vias` (boolean)
@@ -253,7 +253,7 @@ Arguments:
 - `constraints` (map)
 - `drc` (boolean)
 - `preset` (one of jlcpcb_2layer, jlcpcb_4layer, jlcpcb_6layer)
-- `remove_classes` (strings): Net class names to remove, e.g. ["USB"]
+- `remove_classes` (strings): e.g. ["USB"]
 
 ## zones
 
@@ -278,18 +278,18 @@ Arguments:
   - `create.min_width` (number, mm, > 0)
   - `create.name` (string)
   - `create.net` (string): e.g. GND
-  - `create.outline` (array): [[x, y], ...] in mm; default the board outline
+  - `create.outline` (array): [[x, y], ...] mm; default the board outline
   - `create.priority` (integer, >= 0): default 0, or above the bigger zones it lies in
-  - `create.rect` (array): [x0, y0, x1, y1] in mm: a rectangle
-- `ids` (strings): Zone ids from the list
-- `layers` (strings): Layer names, e.g. ["F.Cu", "In1.Cu"]
+  - `create.rect` (array): [x0, y0, x1, y1] mm
+- `ids` (strings): from the list
+- `layers` (strings): e.g. ["F.Cu", "In1.Cu"]
 - `min_width` (number, mm, > 0)
-- `nets` (strings): Net names, e.g. ["GND", "/USB_D+"]
+- `nets` (strings): net names, e.g. ["GND", "/USB_D+"]
 - `outline` (array): [[x, y], ...] mm, or "board"
 - `priority` (integer, >= 0)
-- `rect` (array): the chosen zone's new outline, [x0, y0, x1, y1] in mm
+- `rect` (array): its new outline, [x0, y0, x1, y1] mm
 - `refill` (boolean)
-- `remove` (boolean): delete the zones chosen (ids, nets, layers or all)
+- `remove` (boolean): delete the zones chosen
 - `thermal_gap` (number, mm, >= 0)
 - `thermal_spoke` (number, mm, > 0)
 
@@ -388,7 +388,7 @@ Change footprints' fields and attributes on the board as one undoable edit. part
 Arguments:
 
 - `parts` (map)
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 - `set` (map)
 
 ## undo
@@ -416,8 +416,8 @@ Parameter notes:
 Arguments:
 
 - `include_warnings` (boolean): Default true
-- `limit` (integer, >= 0): Max violations listed (default 40)
-- `refs` (strings): Only violations involving these footprints
+- `limit` (integer, >= 0): default 40
+- `refs` (strings): only violations on these parts
 - `types` (strings): Only these types, e.g. ["clearance", "shorting_items"]
 - `local` (boolean)
 - `detail` (boolean): List every part / violation (default: long lists cut short)
@@ -444,14 +444,14 @@ Arguments:
 - `basic_only` (boolean)
 - `category` (string): resistor, capacitor, inductor, or a JLCPCB category word ("LDO", "MOSFET")
 - `dielectric` (string)
-- `keyword` (string): words of the part, or LCSC numbers (C14289 C25804)
+- `keyword` (string): words, or LCSC numbers (C14289 C25804)
 - `like` (string): an LCSC number: its spec as the conditions not given
 - `limit` (integer, >= 0)
 - `live` (integer)
 - `min_stock` (integer, >= 0)
 - `package` (string)
 - `tolerance` (number, %, >= 0): %, at most
-- `update` (boolean): fetch the index again now
+- `update` (boolean, advanced: not in tools/list): fetch the index again now
 - `value` (string): 100nF, 10k, 4k7, 2.2uH
 - `voltage_min` (number, V, >= 0): V rating, at least
 - `where` (map): parameter -> condition: "<=20m", ">=30V", "1u..10u", "3.3"
@@ -472,7 +472,7 @@ Arguments:
 - `back` (boolean)
 - `labels` (boolean)
 - `layers` (strings): front, back, copper, silk, fab, assembly, or layer names (F.Cu, In1.Cu, F.Silkscreen, F.Fab, ...)
-- `margin` (number, mm, >= 0): mm around a zoom (3)
+- `margin` (number, mm, >= 0, advanced: not in tools/list): mm around a zoom (3)
 - `marks` (array): [[x, y, "label"], ...] mm
 - `nets` (strings)
 - `path` (string)
@@ -483,11 +483,11 @@ Arguments:
 - `view` (one of 2d, 3d)
 - `side` (one of top, bottom, front, back, left, right)
 - `rot_x` (number)
-- `rot_y` (number)
-- `rot_z` (number)
-- `quality` (one of basic, high)
-- `floor` (boolean)
-- `perspective` (boolean)
+- `rot_y` (number, advanced: not in tools/list)
+- `rot_z` (number, advanced: not in tools/list)
+- `quality` (one of basic, high, advanced: not in tools/list)
+- `floor` (boolean, advanced: not in tools/list)
+- `perspective` (boolean, advanced: not in tools/list)
 
 ## export
 
@@ -523,7 +523,7 @@ Open or make the project on the server (kicad-cli api-server), replacing the ope
 
 Parameter notes:
 
-- discard: Drop the open board's unsaved changes (default false)
+- discard: drop unsaved changes
 
 Arguments:
 
@@ -536,9 +536,9 @@ Arguments:
   - `new.path` (string, required): Absolute: the folder, or the .kicad_pro
   - `new.stackup` (string)
   - `new.thickness` (number, mm, > 0)
-- `discard` (boolean): Drop the open board's unsaved changes (default false)
+- `discard` (boolean): drop unsaved changes
 - `reload` (boolean): The open files from disk again
-- `rename` (string): The open project's new name (files renamed)
+- `rename` (string): new name (files renamed)
 
 ## save_board
 
@@ -548,7 +548,7 @@ Write the in-memory board back to its .kicad_pcb file. It is written in this bui
 
 Arguments:
 
-- `overwrite` (boolean): save over a file changed on disk since KiCad read it
+- `overwrite` (boolean): save over a file changed on disk
 
 ## silk_tidy
 
@@ -561,11 +561,11 @@ Arguments:
 - `all` (boolean)
 - `detail` (boolean): every move (default: 15)
 - `dry_run` (boolean)
-- `gap` (number, mm, >= 0)
-- `hide_stuck` (boolean): hide the texts with no free spot (default false)
-- `max_distance` (number, mm, >= 0): mm from the part's body at most (default: no limit)
-- `max_move` (number, mm, >= 0): mm from where the text is now at most (default: no limit)
-- `refs` (strings): Reference designators, e.g. ["U5", "C12"]
+- `gap` (number, mm, >= 0, advanced: not in tools/list)
+- `hide_stuck` (boolean, advanced: not in tools/list): hide the texts with no free spot
+- `max_distance` (number, mm, >= 0, advanced: not in tools/list): mm from the part's body at most (default: no limit)
+- `max_move` (number, mm, >= 0, advanced: not in tools/list): mm from where the text is now at most (default: no limit)
+- `refs` (strings): reference designators, e.g. ["U5", "C12"]
 - `values` (boolean)
 
 ## board_diff
@@ -577,8 +577,8 @@ What changed since the board was last saved (or against another .kicad_pcb, file
 Arguments:
 
 - `file` (string)
-- `git` (string): a revision: "HEAD", "HEAD~1", a tag or commit
-- `limit` (integer, >= 0)
+- `git` (string): "HEAD", "HEAD~1", a tag or commit
+- `limit` (integer, >= 0, advanced: not in tools/list)
 
 ## sch_summary
 
@@ -609,7 +609,7 @@ Arguments:
 - `ref` (string)
 - `rotation` (integer)
 - `sheet` (string): sheet to put it on (name or path; default the root)
-- `unit` (integer, >= 1): Multi-unit parts: which unit (default 1)
+- `unit` (integer, >= 1): which unit (default 1)
 - `value` (string): e.g. 10k, 100nF
 - `x` (number, mm): mm
 - `y` (number, mm): mm, down is +
@@ -652,7 +652,7 @@ Take pins off their nets: removes the wire from the pin (through its bends, up t
 
 Arguments:
 
-- `pins` (strings, required): Pins as "REF.PIN", e.g. ["R1.2", "U1.VDD"]
+- `pins` (strings, required): "REF.PIN", e.g. ["R1.2", "U1.VDD"]
 
 ## sch_netlist
 
@@ -721,15 +721,12 @@ Parameter notes:
 
 - back: parts that may go to the bottom side, e.g. ["C*", "R12"]
 - back_decaps: decoupling caps may go to the bottom, under their IC pin
-- escape_room: mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)
 - force: apply the result even when the current placement is better
-- group_weight: pull to the block's centre, 1 = like a two-pin net (default 3)
 - groups: {"LDO": ["U2", "C3"], ...} blocks to keep together, "sheets", or false: no blocks
 - keepout: areas no part may go: [[x0, y0, x1, y1], ...] or [{"area": [...], "side": "top"|"bottom"|"both"}]
 - measure_only: move nothing, report the numbers for the parts as they are
 - rules: placement rules; refs may be patterns ("J*"). edge: {"J1": "left"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own "PCB Edge" line on the edge (else its front flush with it); {"J1": {"side": "left", "overhang": 1}} puts its front 1 mm past the edge, "inside": true keeps it inside like any part, "along": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {"U1": [x0, y0, x1, y1]} (mm, the courtyard inside; "block:AFE" for every part of a block); rotation: {"J1": 90}; near: [{"refs": ["Y1", "U1"], "max": 5}] (mm between the centres of their pads). edge/region/rotation are hard, near is reported when it can't be met
 - time_limit: seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way
-- track_room: mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)
 
 Arguments:
 
@@ -738,20 +735,20 @@ Arguments:
 - `back_decaps` (boolean): decoupling caps may go to the bottom, under their IC pin
 - `detail` (boolean): list every moved part (default: the first 15)
 - `edge` (number, mm, >= 0): courtyard to board edge, mm (default 0.5)
-- `escape_room` (number, mm, >= 0): mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)
+- `escape_room` (number, mm, >= 0, advanced: not in tools/list): mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)
 - `fixed` (strings)
 - `force` (boolean): apply the result even when the current placement is better
-- `group_weight` (number, >= 0): pull to the block's centre, 1 = like a two-pin net (default 3)
+- `group_weight` (number, >= 0, advanced: not in tools/list): pull to the block's centre, 1 = like a two-pin net (default 3)
 - `groups` (any): {"LDO": ["U2", "C3"], ...} blocks to keep together, "sheets", or false: no blocks
 - `keepout` (array): areas no part may go: [[x0, y0, x1, y1], ...] or [{"area": [...], "side": "top"|"bottom"|"both"}]
 - `measure_only` (boolean): move nothing, report the numbers for the parts as they are
 - `refs` (strings)
-- `rotate` (boolean): try 90/180/270 (default true)
+- `rotate` (boolean, advanced: not in tools/list): try 90/180/270 (default true)
 - `rules` (map): placement rules; refs may be patterns ("J*"). edge: {"J1": "left"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own "PCB Edge" line on the edge (else its front flush with it); {"J1": {"side": "left", "overhang": 1}} puts its front 1 mm past the edge, "inside": true keeps it inside like any part, "along": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {"U1": [x0, y0, x1, y1]} (mm, the courtyard inside; "block:AFE" for every part of a block); rotation: {"J1": 90}; near: [{"refs": ["Y1", "U1"], "max": 5}] (mm between the centres of their pads). edge/region/rotation are hard, near is reported when it can't be met
 - `silk_room` (boolean): room for silkscreen (default true)
 - `spacing` (number, mm, >= 0): courtyard gap, mm (default 0.25)
 - `time_limit` (number, s, >= -1): seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way
-- `track_room` (number, mm, >= 0): mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)
+- `track_room` (number, mm, >= 0, advanced: not in tools/list): mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)
 
 ## sch_move
 
@@ -761,7 +758,7 @@ Move and/or rotate a placed part on the schematic (or move a hierarchical sheet:
 
 Arguments:
 
-- `allow_rewire` (boolean): do it even if pin nets change (default false)
+- `allow_rewire` (boolean): even if pin nets change
 - `dx` (number, mm)
 - `dy` (number, mm)
 - `ref` (string, required)
@@ -817,44 +814,44 @@ Design review by rules, for you to judge (not a sign-off). Schematic: decoupling
 
 Arguments:
 
-- `bga_return_via_mm` (number, mm, >= 0)
+- `bga_return_via_mm` (number, mm, >= 0, advanced: not in tools/list)
 - `currents` (map): net -> A
 - `ir_drop` (map): net glob -> mV
-- `ir_limit` (integer, >= 0)
+- `ir_limit` (integer, >= 0, advanced: not in tools/list)
 - `ir_loads` (map): net glob -> "U5:0.5,U7" (A per part)
-- `ir_mesh_mm` (number, mm, > 0): cell size (default 0.1, coarser on big pours)
+- `ir_mesh_mm` (number, mm, > 0, advanced: not in tools/list): cell size (default 0.1, coarser on big pours)
 - `ir_nets` (strings)
 - `ir_source` (map): net glob -> "U1" / "U1.5,U1.6"
-- `length_limit` (integer, >= 0)
+- `length_limit` (integer, >= 0, advanced: not in tools/list)
 - `length_match` (map): net glob -> mm
 - `length_nets` (strings)
-- `max_decap_mm` (number, mm, > 0)
-- `mouth_clear_mm` (number, mm, > 0): a part this near in front: warning
-- `mouth_edge_mm` (number, mm, >= 0): front farther from the edge: warning
-- `mouth_refs` (strings): connector ref globs (default J* P* CN* USB*)
+- `max_decap_mm` (number, mm, > 0, advanced: not in tools/list)
+- `mouth_clear_mm` (number, mm, > 0, advanced: not in tools/list): a part this near in front: warning
+- `mouth_edge_mm` (number, mm, >= 0, advanced: not in tools/list): front farther from the edge: warning
+- `mouth_refs` (strings, advanced: not in tools/list): connector ref globs (default J* P* CN* USB*)
 - `max_length` (map): net glob -> mm
 - `min_length` (map): net glob -> mm
 - `pair_gap` (map): net glob -> mm tolerance
 - `pairs_only` (boolean)
 - `plane_gap` (map): net glob -> mm
-- `plane_limit` (integer, >= 0)
+- `plane_limit` (integer, >= 0, advanced: not in tools/list)
 - `plane_nets` (strings)
 - `return_via` (map): net glob -> mm
-- `sections` (strings): only these, e.g. ["drc", "unrouted", "impedance"]
+- `sections` (strings): only these, e.g. ["drc", "unrouted"]
 - `skew` (map): net glob -> mm
-- `stub_parts` (strings): ref globs: protection parts (default: TVS / ESD)
-- `keep_stubs` (boolean): count branches to protection parts too
-- `temp_rise` (number, °C, > 0, default 10): C over ambient (10)
+- `stub_parts` (strings, advanced: not in tools/list): ref globs: protection parts (default: TVS / ESD)
+- `keep_stubs` (boolean, advanced: not in tools/list): count branches to protection parts too
+- `temp_rise` (number, °C, > 0, default 10, advanced: not in tools/list): C over ambient (10)
 - `two_sided` (strings)
 - `uncoupled` (map): net glob -> mm
 - `via_current` (map): net glob -> A per via
 - `voltages` (map): net -> V
 - `xtalk_length` (map): net glob -> mm coupled
-- `xtalk_limit` (integer, >= 0)
+- `xtalk_limit` (integer, >= 0, advanced: not in tools/list)
 - `xtalk_nets` (strings)
 - `xtalk_spacing` (number, > 0, default 3): the gap limit in H (default 3)
 - `z_diff_target` (map): diff pair glob -> ohm (Zdiff)
-- `z_limit` (integer, >= 0)
+- `z_limit` (integer, >= 0, advanced: not in tools/list)
 - `z_nets` (strings)
 - `z_off_mm` (number, mm, > 0, default 1): mm off target allowed (default 1)
 - `z_target` (map): net glob -> ohm (Z0)
@@ -1034,7 +1031,7 @@ Write the schematic to its .kicad_sch file(s), every sheet. They are written in 
 
 Arguments:
 
-- `overwrite` (boolean): save over sheet files changed on disk since KiCad read them
+- `overwrite` (boolean): save over sheet files changed on disk
 
 ## pdn
 
@@ -1138,7 +1135,7 @@ Arguments:
 - `text` (string, required)
 - `page` (integer, >= 1): default: all
 - `exact` (boolean): the whole word
-- `limit` (integer, 1 - 500, default 30)
+- `limit` (integer, 1 - 500, default 30, advanced: not in tools/list)
 
 ## pdf_nets
 
@@ -1160,7 +1157,7 @@ Arguments:
   - `roles.body` (string)
   - `roles.label` (string)
   - `roles.part` (string)
-- `limit` (integer, 1 - 1000, default 40)
+- `limit` (integer, 1 - 1000, default 40, advanced: not in tools/list)
 
 ## batch
 

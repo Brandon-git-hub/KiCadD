@@ -327,6 +327,9 @@ json schemaOf( const PARAM& aP )
 
             for( const PARAM& f : aP.fields )
             {
+                if( f.advanced )
+                    continue;
+
                 props[f.name] = schemaOf( f );
 
                 if( f.required )
@@ -403,7 +406,7 @@ void docsOf( const PARAM& aP, const std::string& aPath, int aDepth, std::string&
     if( aP.required )
         what += ", required";
 
-    aOut += std::string( aDepth * 2, ' ' ) + "- `" + aPath + "` (" + what + ")" + ( aP.brief.empty() && aP.doc.empty() ? "" : ": " + ( aP.doc.empty() ? aP.brief : aP.brief.empty() ? aP.doc : aP.brief + "; " + aP.doc ) ) + "\n";
+    aOut += std::string( aDepth * 2, ' ' ) + "- `" + aPath + "` (" + what + ( aP.advanced ? ", advanced: not in tools/list" : "" ) + ")" + ( aP.brief.empty() && aP.doc.empty() ? "" : ": " + ( aP.doc.empty() ? aP.brief : aP.brief.empty() ? aP.doc : aP.brief + "; " + aP.doc ) ) + "\n";
 
     for( const PARAM& f : aP.fields )
         docsOf( f, aPath + "." + f.name, aDepth + 1, aOut );
@@ -472,6 +475,9 @@ json Schema( const std::vector<PARAM>& aParams )
 
     for( const PARAM& p : aParams )
     {
+        if( p.advanced )   // tool_help says it; Validate still checks it
+            continue;
+
         props[p.name] = schemaOf( p );
 
         if( p.required )

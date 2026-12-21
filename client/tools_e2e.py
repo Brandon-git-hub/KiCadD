@@ -136,7 +136,15 @@ try:
     longest = max(tools, key=lambda x: len(x["description"]))
     check(all(len(x["description"]) < 200 for x in tools), f"each description under 200 characters (longest {longest['name']} {len(longest['description'])})")
     size = len(json.dumps(tools, ensure_ascii=False))
-    check(size < 42000, f"tools/list {size} characters (under 42k: 40k before the four pdf_* tools; 67.7k before the briefs)")
+    check(size < 38000, f"tools/list {size} characters (under 38k: 41.9k before the advanced arguments (beta.24), 67.7k before the briefs)")
+    # (beta.24) an advanced argument: not in tools/list, said in tool_help, checked as any other
+    audit = next(x for x in tools if x["name"] == "audit")
+    check("ir_mesh_mm" not in audit["inputSchema"]["properties"] and "ir_drop" in audit["inputSchema"]["properties"],
+          "audit.ir_mesh_mm left out of tools/list, ir_drop listed")
+    err, t = m.tool("tool_help", {"name": "audit"})
+    check(not err and re.search(r"`ir_mesh_mm` \([^)]*advanced: not in tools/list\)", t), "tool_help says it, marked advanced")
+    err, t = m.tool("audit", {"sections": ["drc"], "ir_mesh_mm": -1})
+    check(err and "ir_mesh_mm" in t, "and checks it: ir_mesh_mm -1 refused: " + t.strip()[:80])
     params = []
 
     def walk(name, s):

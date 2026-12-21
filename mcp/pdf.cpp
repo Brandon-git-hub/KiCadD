@@ -4510,7 +4510,7 @@ void AddPdfTools( std::vector<TOOL>& aTools )
             "the top-left), colour and height. Then pdf_render around it to see it.",
             json::object(), pdfFind, "",
             with( { String( "text" ).Required(), Integer( "page", "default: all" ).Range( 1 ),
-                    Boolean( "exact", "the whole word" ), Integer( "limit" ).Range( 1, 500 ).Default( 30 ) } ) } );
+                    Boolean( "exact", "the whole word" ), Integer( "limit" ).Range( 1, 500 ).Default( 30 ).Advanced() } ) } );
 
     aTools.push_back( { "pdf_nets",
             "The connectivity read from a schematic PDF's drawing: parts (reference, value), their pins and the nets, "
@@ -4535,7 +4535,7 @@ void AddPdfTools( std::vector<TOOL>& aTools )
                                        Any( "label", { "string", "array" } ), Any( "part", { "string", "array" } ) },
                             "{wire: \"#800040\", pin, body, label, part}" )
                             .Flat(),
-                    Integer( "limit" ).Range( 1, 1000 ).Default( 40 ) } ) } );
+                    Integer( "limit" ).Range( 1, 1000 ).Default( 40 ).Advanced() } ) } );
 }
 
 } // namespace kicadd::mcp

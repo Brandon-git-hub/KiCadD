@@ -4648,7 +4648,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "Use this instead of dumping the board.", json::object(),
                        [&aIpc]( const json& a ) { return queryArea( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Array( "kinds", params::Enum( "", { "footprint", "pad", "track", "arc", "via", "zone" } ), "Item kinds to include (default: footprint, pad, track, arc, via)" ),
-                             params::Integer( "limit", "Max items (default 64; via spots 8)" ).Range( 0 ),
+                             params::Integer( "limit", "default 64; via spots 8" ).Range( 0 ),
                              params::Number( "radius", "Radius, mm" ).Unit( "mm" ).Positive().Required(),
                              params::String( "ref", "Centre on this footprint" ),
                              params::String( "via_net", "Instead of items: free spots for a through via of this net (its class's size) within the radius, nearest first" ),
@@ -4658,7 +4658,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
     tools.push_back( { "query_net",
                        "Pads, tracks, vias and zones on one net (topology of a single net).", json::object(),
                        [&aIpc]( const json& a ) { return queryNet( aIpc, a ); }, "", std::vector<params::PARAM>{
-                             params::Integer( "limit", "Max items (default 256)" ).Range( 0 ),
+                             params::Integer( "limit", "Max items (default 256)" ).Range( 0 ).Advanced(),
                              params::String( "net", "Net name, e.g. GND or /USB/D+" ).Required() }} );
 
     tools.push_back( { "move_footprints",
@@ -4677,7 +4677,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "flip", "Move to the other side (F.Cu <-> B.Cu), mirrored left-right" ),
                              params::Map( "parts", params::Any( "", {} ), "{ref: {x, y, rotation, side}}, absolute" ),
                              params::Enum( "pivot", { "each", "group" }, "Rotate/flip each part around its own anchor (default) or the parts as one group around their common centre" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Number( "rotate", "Rotation delta, degrees CCW" ).Unit( "°" ) }} );
 
     tools.push_back( { "lcsc_fetch",
@@ -4698,10 +4698,10 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        [&aIpc]( const json& a ) { return lcscFetch( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::String( "lcsc", "LCSC part number, e.g. C8734" ).Required(),
                              params::Boolean( "model", "the 3D model too (default true)" ),
-                             params::Map( "pin_types", params::Any( "", {} ), "set pin types: {\"VREG_VOUT\": \"power_out\", \"12\": \"input\"}" ),
-                             params::Boolean( "refresh", "Fetch again; replaces an edited footprint / 3D model" ),
+                             params::Map( "pin_types", params::Any( "", {} ), "e.g. {\"VREG_VOUT\": \"power_out\", \"12\": \"input\"}" ),
+                             params::Boolean( "refresh", "fetch again (replaces an edited footprint / 3D model)" ),
                              params::Boolean( "trim_silk", "default true" ),
-                             params::String( "unnumbered_pads", "number shell pads with no number as this pin" ) }} );
+                             params::String( "unnumbered_pads", "number shell pads with no number as this pin" ).Advanced() }} );
 
     tools.push_back( { "add_footprint",
                        "Place a new footprint as one undoable edit: from a library (footprint = "
@@ -4715,7 +4715,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::String( "footprint", "Library:Name" ),
                              params::String( "lcsc", "LCSC part number, e.g. C8734 (instead of footprint)" ),
-                             params::String( "like", "Copy the footprint of this ref instead" ),
+                             params::String( "like", "copy this ref's footprint" ),
                              params::Map( "nets", params::String( "" ), "Pad number -> net name, e.g. {\"1\": \"+3V3\", \"2\": \"GND\"}" ).ItemSchema(),
                              params::String( "ref", "Reference, e.g. C301 or C? (default: prefix of like)" ),
                              params::Number( "rotate", "Orientation, degrees CCW" ).Unit( "°" ),
@@ -4729,7 +4729,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "Tracks and vias stay; a net nothing else is on goes with them. Returns the new unrouted count.", json::object(),
                        [&aIpc]( const json& a ) { return deleteFootprints( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ).Required() }} );
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ).Required() }} );
 
     tools.push_back( { "delete_tracks",
                        "Delete routing (tracks, arcs, vias) as one undoable edit, e.g. before auto_place "
@@ -4742,11 +4742,11 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        [&aIpc]( const json& a ) { return deleteTracks( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "all" ),
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
-                             params::Boolean( "include_locked" ),
-                             params::Boolean( "keep_vias" ),
-                             params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
-                             params::Strings( "ids", "track / via ids from query_area / query_net" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Boolean( "include_locked" ).Advanced(),
+                             params::Boolean( "keep_vias" ).Advanced(),
+                             params::Strings( "nets" ).Doc( "net names, e.g. [\"GND\", \"/USB_D+\"]" ),
+                             params::Strings( "ids", "from query_area / query_net" ),
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Array( "region", params::Number( "" ) ) }} );
 
     tools.push_back( { "cleanup_tracks",
@@ -4795,13 +4795,13 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            return { s };
                        }, "", std::vector<params::PARAM>{
                              params::Boolean( "dry_run" ),
-                             params::Boolean( "merge_collinear", "default true" ),
-                             params::Boolean( "redundant_vias", "default true" ),
-                             params::Boolean( "remove_dangling", "default false: a route half done goes too" ),
-                             params::Boolean( "dangling_vias" ),
-                             params::Boolean( "tracks_in_pads" ),
-                             params::Boolean( "remove_shorts" ),
-                             params::Boolean( "overlaps", "default true: one net's collinear tracks partly overlapping" ),
+                             params::Boolean( "merge_collinear", "default true" ).Advanced(),
+                             params::Boolean( "redundant_vias", "default true" ).Advanced(),
+                             params::Boolean( "remove_dangling", "a route half done goes too" ).Advanced(),
+                             params::Boolean( "dangling_vias" ).Advanced(),
+                             params::Boolean( "tracks_in_pads" ).Advanced(),
+                             params::Boolean( "remove_shorts" ).Advanced(),
+                             params::Boolean( "overlaps", "default true: one net's collinear tracks partly overlapping" ).Advanced(),
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::Strings( "nets", "only these nets" ) }} );
 
@@ -4827,7 +4827,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "dry_run" ),
                              params::Any( "from", {}, "\"U1.5\" or [x, y] (a point inside a pad: the track leaves the pad there, not at its centre)" ).Required(),
                              params::String( "layer" ),
-                             params::Boolean( "strict", "refuse a route that leaves the boxes between waypoints" ),
+                             params::Boolean( "strict", "refuse a route that leaves the boxes between waypoints" ).Advanced(),
                              params::Any( "to", {}, "\"C3.1\", [x, y], or \"zone\" (the net's pour); omit: ratsnest" ),
                              params::Array( "via", params::Number( "" ) ),
                              params::Array( "waypoints", params::Any( "", {} ) ),
@@ -4850,14 +4850,14 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "All of it is one undoable edit; dry_run reports "
                        "what would and would not route without drawing.", json::object(),
                        [&aIpc]( const json& a ) { return routeShort( aIpc, a ); }, "", std::vector<params::PARAM>{
-                             params::Boolean( "allow_under_ic", "vias under a QFN's body too (default false)" ),
+                             params::Boolean( "allow_under_ic", "vias under a QFN's body too" ),
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::Boolean( "dry_run" ),
                              params::Boolean( "include_poured", "also nets with a zone (default: skipped)" ),
                              params::String( "layer" ),
                              params::Number( "max_length" ).Unit( "mm" ).Positive(),
-                             params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Strings( "nets" ).Doc( "net names, e.g. [\"GND\", \"/USB_D+\"]" ),
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Strings( "skip_nets", "net globs left alone, e.g. [\"GND\"]" ),
                              params::Boolean( "vias", "default true" ) }} );
 
@@ -4873,9 +4873,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::Boolean( "dry_run" ),
                              params::String( "layer" ),
-                             params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ).Required(),
+                             params::Strings( "nets" ).Doc( "net names, e.g. [\"GND\", \"/USB_D+\"]" ).Required(),
                              params::Boolean( "refill" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ) }} );
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ) }} );
 
     tools.push_back( { "stitch_vias",
                        "Stitching vias for a net's pours (default GND): through vias on a grid (spacing, "
@@ -4895,7 +4895,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "islands" ),
                              params::Integer( "max" ).Range( 0 ),
                              params::String( "net" ),
-                             params::Boolean( "refill" ),
+                             params::Boolean( "refill" ).Advanced(),
                              params::Number( "spacing", "mm" ).Unit( "mm" ).Positive(),
                              params::Boolean( "under_parts" ) }} );
 
@@ -4907,9 +4907,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "zones are refilled.", json::object(),
                        [&aIpc]( const json& a ) { return teardrops( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "dry_run" ),
-                             params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
+                             params::Strings( "nets" ).Doc( "net names, e.g. [\"GND\", \"/USB_D+\"]" ),
                              params::Boolean( "pth" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Boolean( "remove" ),
                              params::Boolean( "smd" ),
                              params::Boolean( "vias" ) }} );
@@ -4946,7 +4946,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Map( "constraints", params::Any( "", {} ) ),
                              params::Boolean( "drc" ),
                              params::Enum( "preset", { "jlcpcb_2layer", "jlcpcb_4layer", "jlcpcb_6layer" } ),
-                             params::Strings( "remove_classes", "Net class names to remove, e.g. [\"USB\"]" ) }} );
+                             params::Strings( "remove_classes", "e.g. [\"USB\"]" ) }} );
 
     tools.push_back( { "zones",
                        "Copper zones (pours): list, create, or change them. No arguments: the list (id, net, "
@@ -4974,18 +4974,18 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                  params::Number( "min_width" ).Unit( "mm" ).Positive(),
                                  params::String( "name" ),
                                  params::String( "net", "e.g. GND" ),
-                                 params::Array( "outline", params::Any( "", {} ), "[[x, y], ...] in mm; default the board outline" ),
+                                 params::Array( "outline", params::Any( "", {} ), "[[x, y], ...] mm; default the board outline" ),
                                  params::Integer( "priority", "default 0, or above the bigger zones it lies in" ).Range( 0 ),
-                                 params::Array( "rect", params::Number( "" ), "[x0, y0, x1, y1] in mm: a rectangle" ) }, "a new zone (not together with nets / layers / ids / all)" ),
-                             params::Strings( "ids", "Zone ids from the list" ),
-                             params::Strings( "layers", "Layer names, e.g. [\"F.Cu\", \"In1.Cu\"]" ),
+                                 params::Array( "rect", params::Number( "" ), "[x0, y0, x1, y1] mm" ) }, "a new zone (not together with nets / layers / ids / all)" ),
+                             params::Strings( "ids", "from the list" ),
+                             params::Strings( "layers", "e.g. [\"F.Cu\", \"In1.Cu\"]" ),
                              params::Number( "min_width" ).Unit( "mm" ).Positive(),
-                             params::Strings( "nets", "Net names, e.g. [\"GND\", \"/USB_D+\"]" ),
+                             params::Strings( "nets" ).Doc( "net names, e.g. [\"GND\", \"/USB_D+\"]" ),
                              params::Any( "outline", { "array", "string" }, "[[x, y], ...] mm, or \"board\"" ),
                              params::Integer( "priority" ).Range( 0 ),
-                             params::Array( "rect", params::Number( "" ), "the chosen zone's new outline, [x0, y0, x1, y1] in mm" ),
+                             params::Array( "rect", params::Number( "" ), "its new outline, [x0, y0, x1, y1] mm" ),
                              params::Boolean( "refill" ),
-                             params::Boolean( "remove", "delete the zones chosen (ids, nets, layers or all)" ),
+                             params::Boolean( "remove", "delete the zones chosen" ),
                              params::Number( "thermal_gap" ).Unit( "mm" ).Range( 0 ),
                              params::Number( "thermal_spoke" ).Unit( "mm" ).Positive() }} );
 
@@ -5063,20 +5063,6 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "remove_selected" ),
                              params::Boolean( "zones_follow" ) }} );
 
-    // beta.23: pcb_text is pcb_shapes now; the old name runs (texts only, as before) for one release
-    {
-        TOOL old = { "pcb_text", "Board texts: pcb_shapes now (this name goes after beta.23).", json::object(),
-                     [&aIpc]( const json& a )
-                     {
-                         TOOL_RESULT r = pcbShapes( aIpc, a, false );
-                         r.text += "(pcb_text is deprecated: use pcb_shapes, the same arguments; this name goes after beta.23)\n";
-                         return r;
-                     },
-                     "", tools.back().params };
-        old.hidden = true;
-        tools.push_back( std::move( old ) );
-    }
-
     tools.push_back( { "board_setup",
                        "The board's layers and stackup. No arguments: what they are (copper layers, thickness, "
                        "each layer of the stackup). copper_layers (2, 4, 6, ...), thickness (mm, e.g. 1.6), "
@@ -5134,7 +5120,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "{\"silk\": \"value_only\"}). sync_pcb keeps layouts.", json::object(),
                        [&aIpc]( const json& a ) { return pcbSetFields( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Map( "parts", params::Map( "", params::Any( "", {} ) ) ).ItemSchema(),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Map( "set", params::Any( "", {} ) ) }} );
 
     tools.push_back( { "undo",
@@ -5154,7 +5140,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "Local DRC for the given footprints against their surroundings, without moving them.", json::object(),
                        [&aIpc]( const json& a ) { return checkDrc( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ).Required() }} );
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ).Required() }} );
 
     tools.push_back( { "flush_ratsnest",
                        "Rebuild the ratsnest of large nets deferred during moves; returns the complete "
@@ -5169,8 +5155,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "detail'. Refill zones first if parts moved.", json::object(),
                        [&aIpc]( const json& a ) { return runDrc( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "include_warnings", "Default true" ),
-                             params::Integer( "limit", "Max violations listed (default 40)" ).Range( 0 ),
-                             params::Strings( "refs", "Only violations involving these footprints" ),
+                             params::Integer( "limit", "default 40" ).Range( 0 ),
+                             params::Strings( "refs", "only violations on these parts" ),
                              params::Strings( "types", "Only these types, e.g. [\"clearance\", \"shorting_items\"]" ) }} );
 
     tools.push_back( { "refill_zones",
@@ -5205,14 +5191,14 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "basic_only" ),
                              params::String( "category", "resistor, capacitor, inductor, or a JLCPCB category word (\"LDO\", \"MOSFET\")" ),
                              params::String( "dielectric" ),
-                             params::String( "keyword", "words of the part, or LCSC numbers (C14289 C25804)" ),
+                             params::String( "keyword", "words, or LCSC numbers (C14289 C25804)" ),
                              params::String( "like", "an LCSC number: its spec as the conditions not given" ),
                              params::Integer( "limit" ).Range( 0 ),
                              params::Integer( "live" ),
                              params::Integer( "min_stock" ).Range( 0 ),
                              params::String( "package" ),
                              params::Number( "tolerance", "%, at most" ).Unit( "%" ).Range( 0 ),
-                             params::Boolean( "update", "fetch the index again now" ),
+                             params::Boolean( "update", "fetch the index again now" ).Advanced(),
                              params::String( "value", "100nF, 10k, 4k7, 2.2uH" ),
                              params::Number( "voltage_min", "V rating, at least" ).Unit( "V" ).Range( 0 ),
                              params::Map( "where", params::Any( "", {} ), "parameter -> condition: \"<=20m\", \">=30V\", \"1u..10u\", \"3.3\"" ) }} );
@@ -5232,7 +5218,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "back" ),
                              params::Boolean( "labels" ),
                              params::Strings( "layers", "front, back, copper, silk, fab, assembly, or layer names (F.Cu, In1.Cu, F.Silkscreen, F.Fab, ...)" ),
-                             params::Number( "margin", "mm around a zoom (3)" ).Unit( "mm" ).Range( 0 ),
+                             params::Number( "margin", "mm around a zoom (3)" ).Unit( "mm" ).Range( 0 ).Advanced(),
                              params::Array( "marks", params::Array( "", params::Any( "", {} ) ), "[[x, y, \"label\"], ...] mm" ),
                              params::Strings( "nets" ),
                              params::String( "path" ),
@@ -5252,14 +5238,14 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "In the desktop editor the window waits while it renders (seconds). path also saves the "
                        "PNG (relative: in the project folder).", json::object(),
                        [&aIpc]( const json& a ) { return boardRender3d( aIpc, a ); }, "", std::vector<params::PARAM>{
-                             params::Boolean( "floor" ),
+                             params::Boolean( "floor" ).Advanced(),
                              params::Integer( "height" ).Positive(),
                              params::String( "path" ),
-                             params::Boolean( "perspective" ),
-                             params::Enum( "quality", { "basic", "high" } ),
+                             params::Boolean( "perspective" ).Advanced(),
+                             params::Enum( "quality", { "basic", "high" } ).Advanced(),
                              params::Number( "rot_x" ),
-                             params::Number( "rot_y" ),
-                             params::Number( "rot_z" ),
+                             params::Number( "rot_y" ).Advanced(),
+                             params::Number( "rot_z" ).Advanced(),
                              params::Enum( "side", { "top", "bottom", "front", "back", "left", "right" } ),
                              params::Integer( "width" ).Positive(),
                              params::Number( "zoom" ).Positive() }} );
@@ -5323,7 +5309,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "unsaved changes, unless discard=true (the refusal lists what board_diff finds changed). Not available with the desktop editor: there the user "
                        "opens the file in pcbnew.", json::object(),
                        [&aIpc]( const json& a ) { return openBoard( aIpc, a ); }, "", std::vector<params::PARAM>{
-                             params::Boolean( "discard", "Drop the open board's unsaved changes (default false)" ),
+                             params::Boolean( "discard", "drop unsaved changes" ),
                              params::String( "path", "Absolute path on the server" ).Required() }} );
 
     tools.push_back( { "save_board",
@@ -5334,7 +5320,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "the disk's version, overwrite=true keeps the open one.", json::object(),
                        [&aIpc]( const json& a ) { return saveBoard( aIpc, a.value( "overwrite", false ) ); }, "",
                        std::vector<params::PARAM>{
-                               params::Boolean( "overwrite", "save over a file changed on disk since KiCad read it" ) }} );
+                               params::Boolean( "overwrite", "save over a file changed on disk" ) }} );
 
     tools.push_back( { "silk_tidy",
                        "Move silkscreen references that are over an exposed pad (within 0.15 mm), over another "
@@ -5420,11 +5406,11 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "all" ),
                              params::Boolean( "detail", "every move (default: 15)" ),
                              params::Boolean( "dry_run" ),
-                             params::Number( "gap" ).Unit( "mm" ).Range( 0 ),
-                             params::Boolean( "hide_stuck", "hide the texts with no free spot (default false)" ),
-                             params::Number( "max_distance", "mm from the part's body at most (default: no limit)" ).Unit( "mm" ).Range( 0 ),
-                             params::Number( "max_move", "mm from where the text is now at most (default: no limit)" ).Unit( "mm" ).Range( 0 ),
-                             params::Strings( "refs", "Reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Number( "gap" ).Unit( "mm" ).Range( 0 ).Advanced(),
+                             params::Boolean( "hide_stuck", "hide the texts with no free spot" ).Advanced(),
+                             params::Number( "max_distance", "mm from the part's body at most (default: no limit)" ).Unit( "mm" ).Range( 0 ).Advanced(),
+                             params::Number( "max_move", "mm from where the text is now at most (default: no limit)" ).Unit( "mm" ).Range( 0 ).Advanced(),
+                             params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
                              params::Boolean( "values" ) }} );
 
     tools.push_back( { "board_diff",
@@ -5496,8 +5482,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            return { t + "\n" };
                        }, "", std::vector<params::PARAM>{
                              params::String( "file" ),
-                             params::String( "git", "a revision: \"HEAD\", \"HEAD~1\", a tag or commit" ),
-                             params::Integer( "limit" ).Range( 0 ) }} );
+                             params::String( "git", "\"HEAD\", \"HEAD~1\", a tag or commit" ),
+                             params::Integer( "limit" ).Range( 0 ).Advanced() }} );
 
     AddSchematicTools( tools, aIpc );     // M5a, sch_tools.cpp
     tools.push_back( PdnTool( aIpc ) );           // phase 3 item 3, pdn.cpp

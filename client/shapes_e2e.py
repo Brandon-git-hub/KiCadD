@@ -16,6 +16,7 @@ On a copy of KiCad's pic_programmer demo (outline 73.66..233.68 x 40.64..139.7, 
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -70,8 +71,9 @@ def main():
         check(not err and len(ids_of(t, "line")) == 1, "area + kinds: the one top line wholly inside: " + t.strip()[:120])
         names = [x["name"] for x in m.rpc("tools/list", {})["result"]["tools"]]
         check("pcb_shapes" in names and "pcb_text" not in names, "tools/list: pcb_shapes, no pcb_text")
-        err, t = m.tool("pcb_text", {})
-        check(not err and "deprecated" in t and " line " not in t, "pcb_text still runs (texts only), says deprecated: " + t.strip()[-90:])
+        r = m.rpc("tools/call", {"name": "pcb_text", "arguments": {}})
+        check("unknown tool" in json.dumps(r.get("error", {})), "pcb_text gone (beta.24; deprecated in beta.23): "
+              + json.dumps(r.get("error", r))[:70])
 
         print("[longer]")
         err, t = m.tool("zones", {"create": {"net": "GND", "layers": ["B.Cu"]}})

@@ -139,7 +139,7 @@ const std::map<std::string, std::string> PARAM_BRIEFS = {
     { "auto_place.group_weight", "pull to the block's centre (default 3)" },
     { "auto_place.groups", "{name: [refs]}, \"sheets\", or false" },
     { "auto_place.measure_only", "report only, move nothing" },
-    { "auto_place.rules", "edge / region / rotation / near (tool_help auto_place)" },
+    { "auto_place.rules", "edge / region / rotation / near" },
     { "auto_place.time_limit", "seconds of improving (default 10, -1 none)" },
 };
 

@@ -4,7 +4,7 @@
  * Each parameter of a tool is one PARAM: its name, type (number, SI value, integer, string, enum,
  * boolean, array, object with known fields, map with free keys), unit, range, default and a short
  * description. From the list come:
- *   - the tool's inputSchema (tools/list),
+ *   - the tool's inputSchema (tools/list; an Advanced() one is left out of it, still checked),
  *   - the check before the tool runs: types, ranges, enums, unknown keys in nested objects, one
  *     error format for every tool ("simulate: tran.stop: a time in s, e.g. \"2m\"; got \"\\\"4n\\\"\" (extra quotes)"),
  *     SI strings turned into numbers in place (the tool reads plain numbers),
@@ -64,6 +64,8 @@ struct PARAM
     std::vector<std::string>            types;            ///< ANY: the JSON types the schema allows ("string", "array" ...)
     bool                                itemInSchema = false;   ///< MAP: its value's schema as additionalProperties
     std::string                         shorthand;        ///< OBJECT: a bare value means {shorthand: value} (tran: "2m")
+    bool                                advanced = false; ///< a tuning knob with a working default: not in tools/list
+                                                          ///< (beta.24, its budget), still checked; tool_help says it
     CHECK                               check;
 
     // --- building (each returns *this for chaining)
@@ -79,6 +81,7 @@ struct PARAM
     PARAM& Shorthand( const std::string& aField ) { shorthand = aField; return *this; }
     PARAM& ItemSchema() { itemInSchema = true; return *this; }
     PARAM& Allowed( std::vector<double> aValues ) { allowed = std::move( aValues ); return *this; }
+    PARAM& Advanced() { advanced = true; return *this; }
 };
 
 PARAM Number( const std::string& aName, const std::string& aBrief = "", const std::string& aUnit = "" );

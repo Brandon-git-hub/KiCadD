@@ -292,9 +292,9 @@ void MergeTools( std::vector<TOOL>& aTools )
             },
             "",
             { params::String( "open", "a .kicad_pcb / .kicad_pro, absolute" ), params::Object( "new", newProps ),
-              params::Boolean( "discard", "Drop the open board's unsaved changes (default false)" ),
+              params::Boolean( "discard", "drop unsaved changes" ),
               params::Boolean( "reload", "The open files from disk again" ),
-              params::String( "rename", "The open project's new name (files renamed)" ) } };
+              params::String( "rename", "new name (files renamed)" ) } };
 
         m.drop( "open_board" );
         m.drop( "new_project" );
@@ -390,11 +390,11 @@ void MergeTools( std::vector<TOOL>& aTools )
         p.push_back( params::Enum( "view", { "2d", "3d" } ) );
         p.push_back( params::Enum( "side", { "top", "bottom", "front", "back", "left", "right" } ) );
         p.push_back( params::Number( "rot_x" ) );
-        p.push_back( params::Number( "rot_y" ) );
-        p.push_back( params::Number( "rot_z" ) );
-        p.push_back( params::Enum( "quality", { "basic", "high" } ) );
-        p.push_back( params::Boolean( "floor" ) );
-        p.push_back( params::Boolean( "perspective" ) );
+        p.push_back( params::Number( "rot_y" ).Advanced() );
+        p.push_back( params::Number( "rot_z" ).Advanced() );
+        p.push_back( params::Enum( "quality", { "basic", "high" } ).Advanced() );
+        p.push_back( params::Boolean( "floor" ).Advanced() );
+        p.push_back( params::Boolean( "perspective" ).Advanced() );
 
         render.run = [flat, solid]( const json& a ) -> TOOL_RESULT
         {

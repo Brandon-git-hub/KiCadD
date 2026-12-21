@@ -1086,7 +1086,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::String( "ref" ),
                               params::Integer( "rotation" ).Allowed( { 0, 90, 180, 270 } ),
                               params::String( "sheet", "sheet to put it on (name or path; default the root)" ),
-                              params::Integer( "unit", "Multi-unit parts: which unit (default 1)" ).Range( 1 ),
+                              params::Integer( "unit", "which unit (default 1)" ).Range( 1 ),
                               params::String( "value", "e.g. 10k, 100nF" ),
                               params::Number( "x", "mm" ).Unit( "mm" ),
                               params::Number( "y", "mm, down is +" ).Unit( "mm" ) }} );
@@ -1170,7 +1170,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 return connectResult( r, "pin(s) connected" );
             }, "", std::vector<params::PARAM>{
                               params::Boolean( "global" ),
-                              params::Map( "nets", params::Strings( "", "Pins as \"REF.PIN\", e.g. [\"R1.2\", \"U1.VDD\"]" ), "net name -> pins" ).ItemSchema().Required(),
+                              params::Map( "nets", params::Strings( "", "\"REF.PIN\", e.g. [\"R1.2\", \"U1.VDD\"]" ), "net name -> pins" ).ItemSchema().Required(),
                               params::Boolean( "partial", "connect what fits, list the pins at fault (default: all or none)" ),
                               params::Strings( "ports", "nets that are ports of their sheet: \"VOUT\" or \"VOUT:output\" (input, output, bidirectional, tri_state, passive)" ),
                               params::Strings( "power", "nets connected with a power symbol, e.g. [\"GND\", \"+3V3\"]" ) }} );
@@ -1199,7 +1199,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 return connectResult( r, "pin(s) disconnected" );
             }, "", std::vector<params::PARAM>{
-                              params::Strings( "pins", "Pins as \"REF.PIN\", e.g. [\"R1.2\", \"U1.VDD\"]" ).Required() }} );
+                              params::Strings( "pins", "\"REF.PIN\", e.g. [\"R1.2\", \"U1.VDD\"]" ).Required() }} );
 
     aTools.push_back( { "sch_netlist",
             "Nets of the schematic with their pins (\"REF.PIN\"), the pins on no net (unconnected) and "
@@ -2056,20 +2056,20 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Boolean( "back_decaps", "decoupling caps may go to the bottom, under their IC pin" ),
                               params::Boolean( "detail", "list every moved part (default: the first 15)" ),
                               params::Number( "edge", "courtyard to board edge, mm (default 0.5)" ).Unit( "mm" ).Range( 0 ),
-                              params::Number( "escape_room", "mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)" ).Unit( "mm" ).Range( 0 ),
+                              params::Number( "escape_room", "mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)" ).Unit( "mm" ).Range( 0 ).Advanced(),
                               params::Strings( "fixed" ),
                               params::Boolean( "force", "apply the result even when the current placement is better" ),
-                              params::Number( "group_weight", "pull to the block's centre, 1 = like a two-pin net (default 3)" ).Range( 0 ),
+                              params::Number( "group_weight", "pull to the block's centre, 1 = like a two-pin net (default 3)" ).Range( 0 ).Advanced(),
                               params::Any( "groups", {}, "{\"LDO\": [\"U2\", \"C3\"], ...} blocks to keep together, \"sheets\", or false: no blocks" ),
                               params::Array( "keepout", params::Any( "", {} ), "areas no part may go: [[x0, y0, x1, y1], ...] or [{\"area\": [...], \"side\": \"top\"|\"bottom\"|\"both\"}]" ),
                               params::Boolean( "measure_only", "move nothing, report the numbers for the parts as they are" ),
                               params::Strings( "refs" ),
-                              params::Boolean( "rotate", "try 90/180/270 (default true)" ),
+                              params::Boolean( "rotate", "try 90/180/270 (default true)" ).Advanced(),
                               params::Map( "rules", params::Any( "", {} ), "placement rules; refs may be patterns (\"J*\"). edge: {\"J1\": \"left\"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own \"PCB Edge\" line on the edge (else its front flush with it); {\"J1\": {\"side\": \"left\", \"overhang\": 1}} puts its front 1 mm past the edge, \"inside\": true keeps it inside like any part, \"along\": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {\"U1\": [x0, y0, x1, y1]} (mm, the courtyard inside; \"block:AFE\" for every part of a block); rotation: {\"J1\": 90}; near: [{\"refs\": [\"Y1\", \"U1\"], \"max\": 5}] (mm between the centres of their pads). edge/region/rotation are hard, near is reported when it can't be met" ),
                               params::Boolean( "silk_room", "room for silkscreen (default true)" ),
                               params::Number( "spacing", "courtyard gap, mm (default 0.25)" ).Unit( "mm" ).Range( 0 ),
                               params::Number( "time_limit", "seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way" ).Unit( "s" ).Range( -1 ),
-                              params::Number( "track_room", "mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)" ).Unit( "mm" ).Range( 0 ) }} );
+                              params::Number( "track_room", "mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)" ).Unit( "mm" ).Range( 0 ).Advanced() }} );
 
     aTools.push_back( { "sch_move",
             "Move and/or rotate a placed part on the schematic (or move a hierarchical sheet: ref its "
@@ -2123,7 +2123,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 return TOOL_RESULT{ t, false };
             }, "", std::vector<params::PARAM>{
-                              params::Boolean( "allow_rewire", "do it even if pin nets change (default false)" ),
+                              params::Boolean( "allow_rewire", "even if pin nets change" ),
                               params::Number( "dx" ).Unit( "mm" ),
                               params::Number( "dy" ).Unit( "mm" ),
                               params::String( "ref" ).Required(),
@@ -2862,44 +2862,44 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 return TOOL_RESULT{ t, false };
             }, "", std::vector<params::PARAM>{
-                              params::Number( "bga_return_via_mm" ).Unit( "mm" ).Range( 0 ),
+                              params::Number( "bga_return_via_mm" ).Unit( "mm" ).Range( 0 ).Advanced(),
                               params::Map( "currents", params::Number( "", "", "A" ).Range( 0 ), "net -> A" ),
                               params::Map( "ir_drop", params::Number( "", "", "mV" ).Range( 0 ), "net glob -> mV" ),
-                              params::Integer( "ir_limit" ).Range( 0 ),
+                              params::Integer( "ir_limit" ).Range( 0 ).Advanced(),
                               params::Map( "ir_loads", params::String( "" ), "net glob -> \"U5:0.5,U7\" (A per part)" ),
-                              params::Number( "ir_mesh_mm", "cell size (default 0.1, coarser on big pours)" ).Unit( "mm" ).Positive(),
+                              params::Number( "ir_mesh_mm", "cell size (default 0.1, coarser on big pours)" ).Unit( "mm" ).Positive().Advanced(),
                               params::Strings( "ir_nets" ),
                               params::Map( "ir_source", params::String( "" ), "net glob -> \"U1\" / \"U1.5,U1.6\"" ),
-                              params::Integer( "length_limit" ).Range( 0 ),
+                              params::Integer( "length_limit" ).Range( 0 ).Advanced(),
                               params::Map( "length_match", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Strings( "length_nets" ),
-                              params::Number( "max_decap_mm" ).Unit( "mm" ).Positive(),
-                              params::Number( "mouth_clear_mm", "a part this near in front: warning" ).Unit( "mm" ).Positive(),
-                              params::Number( "mouth_edge_mm", "front farther from the edge: warning" ).Unit( "mm" ).Range( 0 ),
-                              params::Strings( "mouth_refs", "connector ref globs (default J* P* CN* USB*)" ),
+                              params::Number( "max_decap_mm" ).Unit( "mm" ).Positive().Advanced(),
+                              params::Number( "mouth_clear_mm", "a part this near in front: warning" ).Unit( "mm" ).Positive().Advanced(),
+                              params::Number( "mouth_edge_mm", "front farther from the edge: warning" ).Unit( "mm" ).Range( 0 ).Advanced(),
+                              params::Strings( "mouth_refs", "connector ref globs (default J* P* CN* USB*)" ).Advanced(),
                               params::Map( "max_length", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Map( "min_length", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Map( "pair_gap", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm tolerance" ),
                               params::Boolean( "pairs_only" ),
                               params::Map( "plane_gap", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
-                              params::Integer( "plane_limit" ).Range( 0 ),
+                              params::Integer( "plane_limit" ).Range( 0 ).Advanced(),
                               params::Strings( "plane_nets" ),
                               params::Map( "return_via", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
-                              params::Strings( "sections", "only these, e.g. [\"drc\", \"unrouted\", \"impedance\"]" ),
+                              params::Strings( "sections", "only these, e.g. [\"drc\", \"unrouted\"]" ),
                               params::Map( "skew", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
-                              params::Strings( "stub_parts", "ref globs: protection parts (default: TVS / ESD)" ),
-                              params::Boolean( "keep_stubs", "count branches to protection parts too" ),
-                              params::Number( "temp_rise", "C over ambient (10)" ).Unit( "°C" ).Positive().Default( 10 ),
+                              params::Strings( "stub_parts", "ref globs: protection parts (default: TVS / ESD)" ).Advanced(),
+                              params::Boolean( "keep_stubs", "count branches to protection parts too" ).Advanced(),
+                              params::Number( "temp_rise", "C over ambient (10)" ).Unit( "°C" ).Positive().Default( 10 ).Advanced(),
                               params::Strings( "two_sided" ),
                               params::Map( "uncoupled", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Map( "via_current", params::Number( "", "", "A" ).Range( 0 ), "net glob -> A per via" ),
                               params::Map( "voltages", params::Number( "", "", "V" ), "net -> V" ),
                               params::Map( "xtalk_length", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm coupled" ),
-                              params::Integer( "xtalk_limit" ).Range( 0 ),
+                              params::Integer( "xtalk_limit" ).Range( 0 ).Advanced(),
                               params::Strings( "xtalk_nets" ),
                               params::Number( "xtalk_spacing", "the gap limit in H (default 3)" ).Positive().Default( 3 ),
                               params::Map( "z_diff_target", params::Number( "", "", "Ω" ).Positive(), "diff pair glob -> ohm (Zdiff)" ),
-                              params::Integer( "z_limit" ).Range( 0 ),
+                              params::Integer( "z_limit" ).Range( 0 ).Advanced(),
                               params::Strings( "z_nets" ),
                               params::Number( "z_off_mm", "mm off target allowed (default 1)" ).Unit( "mm" ).Positive().Default( 1 ),
                               params::Map( "z_target", params::Number( "", "", "Ω" ).Positive(), "net glob -> ohm (Z0)" ),
@@ -3582,7 +3582,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 return TOOL_RESULT{ r.history_label(), false };
             }, "", std::vector<params::PARAM>{
-                    params::Boolean( "overwrite", "save over sheet files changed on disk since KiCad read them" ) }} );
+                    params::Boolean( "overwrite", "save over sheet files changed on disk" ) }} );
 }
 
 } // namespace kicadd::mcp

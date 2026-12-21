@@ -23,6 +23,10 @@ text of each tool (arguments in detail, examples, defaults, formulas, limits) is
 [TOOLS.md](TOOLS.md) next to this file, and `tool_help {"name": "auto_place"}` returns it for one
 tool. Read it before the first use of a tool with many options (audit, auto_place, simulate,
 set_rules, zones, pdn, reflection), or when a call fails: a tool's first error also points there.
+Tuning knobs with a working default (audit's ir_mesh_mm / mouth_* / *_limit, auto_place's
+escape_room / track_room / group_weight / rotate, silk_tidy's limits, cleanup_tracks' switches,
+board_render's camera ...) are left out of the tool list and marked "advanced" there; they are
+accepted and checked as any other argument.
 
 Without this skill installed, the server serves it as MCP resources: `kicadd://skill`, or one
 section at a time (`kicadd://skill/routing-the-repetitive-part-not-an-autorouter`; the list
@@ -680,7 +684,7 @@ length matching, dense escapes).
 
 ## Board graphics and texts, silkscreen fields, moving the board
 
-- `pcb_shapes` (it was `pcb_text`; the old name still runs this release): no arguments lists the
+- `pcb_shapes` (`pcb_text` before beta.23): no arguments lists the
   board's graphics and texts with ids; `layers`, `kinds`, `area` narrow it. `add` takes shapes
   (`{"kind": "line", "points": [[x0, y0], [x1, y1]], "layer": "F.SilkS"}`; rect, arc (start, a
   point on it, end), circle (centre + radius), poly) and texts (`{"text": "REV A", "at": [x, y]}`);
