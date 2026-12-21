@@ -51,7 +51,7 @@ def main():
     shutil.copytree(os.path.join(a.kicad, "demos", "pic_programmer"), pic)
     for name, head in (("fp-lib-table", "fp_lib_table"), ("sym-lib-table", "sym_lib_table"),
                        ("design-block-lib-table", "design_block_lib_table")):
-        with open(os.path.join(cfg, "10.99", name), "w") as f:
+        with open(os.path.join(cfg, "10.99", name), "w", encoding="utf-8") as f:
             f.write(f"({head}\n  (version 7)\n)\n")
     _, kicadd_mcp, env = binaries(os.path.abspath(a.build))
     env = dict(env, KICAD_CONFIG_HOME=cfg, TMPDIR=tmp, DISPLAY=a.display, LIBGL_ALWAYS_SOFTWARE="1")

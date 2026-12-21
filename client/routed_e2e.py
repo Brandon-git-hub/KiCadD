@@ -93,7 +93,7 @@ try:
     check(re.search(r"^drc: ", u, re.M) is not None, "the DRC line is still there")
     err, u = m.tool("undo", {"redo": True, "detail": True})
     check(not err and len(re.findall(r"^\S+ @", u, re.M)) > 50, "redo detail=true: every part")
-    refs = sorted(set(re.findall(r'\(property "Reference" "([^"#]+)"', open(os.path.join(work, "p", "pic_programmer.kicad_pcb")).read())))
+    refs = sorted(set(re.findall(r'\(property "Reference" "([^"#]+)"', open(os.path.join(work, "p", "pic_programmer.kicad_pcb"), encoding="utf-8").read())))
     err, t = m.tool("move_footprints", {"refs": refs, "dx": 1})
     check(not err and len(re.findall(r"^\S+ @", t, re.M)) == 5 and "more part(s) moved" in t, "move_footprints: five, then a count")
     drc_lines = [l for l in t.splitlines()[t.splitlines().index(next(l for l in t.splitlines() if l.startswith("drc:"))) + 1:]]
@@ -124,7 +124,7 @@ try:
     err, t = m.tool("undo", {"redo": True})
     check(not err and "set rules" in t, "redo: " + t.splitlines()[0])
     err, t = m.tool("save_board")
-    pro = open(os.path.join(work, "p", "pic_programmer.kicad_pro")).read()
+    pro = open(os.path.join(work, "p", "pic_programmer.kicad_pro"), encoding="utf-8").read()
     check('"Power"' in pro and '"VCC"' in pro, "save_board: the class and its patterns in the project file")
 
     print("[7] zones")

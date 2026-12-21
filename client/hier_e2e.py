@@ -65,7 +65,7 @@ def main():
     shutil.copy(os.path.join(a.kicad, "demos", "pic_programmer", "libs", "pic_programmer_fp.pretty",
                              "SolderJumper-2_P1.3mm_Open_TrianglePad1.0x1.5mm.kicad_mod"),
                 os.path.join(pretty, "SolderJumper-2.kicad_mod"))
-    open(os.path.join(proj, "fp-lib-table"), "w").write(
+    open(os.path.join(proj, "fp-lib-table"), "w", encoding="utf-8").write(
         '(fp_lib_table\n  (version 7)\n  (lib (name "fp")(type "KiCad")(uri "${KIPRJMOD}/fp.pretty")'
         '(options "")(descr ""))\n)\n')
 
@@ -191,7 +191,7 @@ def main():
         mcp.close()
         mcp = None
         server.stop()
-        open(os.path.join(proj, "sym-lib-table"), "w").write("(sym_lib_table\n  (version 7)\n)\n")
+        open(os.path.join(proj, "sym-lib-table"), "w", encoding="utf-8").write("(sym_lib_table\n  (version 7)\n)\n")
         os.remove(os.path.join(proj, "Device.kicad_sym"))
         check(server.start(), "restarted with no Device library (as an old project here)")
         mcp = Mcp(mcp_cmd, env)
@@ -202,10 +202,10 @@ def main():
         err, t = mcp.tool("sch_add_part", {"lib_id": "Device:C"})
         check(not err and "from the schematic's own copy of Device:C" in t, "Device:C too (its copy on Power, placed on the root)")
         err, t = mcp.tool("sch_save")
-        power_sch = open(os.path.join(proj, "Power.kicad_sch")).read()
+        power_sch = open(os.path.join(proj, "Power.kicad_sch"), encoding="utf-8").read()
         check(power_sch.count('(symbol "Device:R"') == 1 and '"Device:R_1"' not in power_sch,
               "saved: one Device:R copy in Power.kicad_sch, shared (no Device:R_1)")
-        root_sch = open(os.path.join(proj, "blank.kicad_sch")).read()
+        root_sch = open(os.path.join(proj, "blank.kicad_sch"), encoding="utf-8").read()
         check('(symbol "Device:C"' in root_sch, "the root sheet got its own copy of Device:C")
         err, t = mcp.tool("sch_add_part", {"lib_id": "Device:R_Small", "ref": "R?"})
         print("      ", t.strip()[:300])

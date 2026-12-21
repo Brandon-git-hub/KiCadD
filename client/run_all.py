@@ -61,7 +61,7 @@ def stack_start(state):
     sock = state["sock"]
     if os.path.exists(sock):
         os.unlink(sock)
-    log = open(state["log"], "a")
+    log = open(state["log"], "a", encoding="utf-8")
     d = subprocess.Popen([kicad_cli, "api-server", "--socket", sock, state["board"]], env=env, stdout=log,
                          stderr=subprocess.STDOUT, **DETACH)
     if os.name == "nt":      # a named pipe there, no file: ask until it answers
@@ -88,12 +88,12 @@ def stack_start(state):
                 raise RuntimeError("kicadd-mcp did not start (see " + state["log"] + ")")
             time.sleep(0.2)
     state["pids"] = [d.pid, m.pid]
-    json.dump(state, open(state["file"], "w"))
+    json.dump(state, open(state["file"], "w", encoding="utf-8"))
 
 
 def alive(pid):
     if os.name == "nt":      # os.kill would end it there
-        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, text=True).stdout
+        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         return str(pid) in out.split()
     try:
         os.kill(pid, 0)
@@ -109,7 +109,7 @@ def stack_stop(state):
     # history_e2e restarts the stack from another process (--restart-stack): the servers running
     # now are the ones in the state file, not the ones this process started
     try:
-        state["pids"] = json.load(open(state["file"])).get("pids", state.get("pids", []))
+        state["pids"] = json.load(open(state["file"], encoding="utf-8")).get("pids", state.get("pids", []))
     except (OSError, ValueError):
         pass
     for pid in reversed(state.get("pids", [])):
@@ -125,12 +125,12 @@ def stack_stop(state):
                 break
             time.sleep(0.5)
     state["pids"] = []
-    json.dump(state, open(state["file"], "w"))
+    json.dump(state, open(state["file"], "w", encoding="utf-8"))
 
 
 def stack_restart(state_file):
     """history_e2e's restart command: the same board (now saved) on the same port."""
-    state = json.load(open(state_file))
+    state = json.load(open(state_file, encoding="utf-8"))
     stack_stop(state)
     stack_start(state)
 
@@ -154,6 +154,7 @@ def tests(a):
     c = lambda n: os.path.join(HERE, n)   # noqa: E731
     out = [
         ("params_lint", "headless", [], lambda w: py + [c("params_lint.py")]),
+        ("encoding_lint", "headless", [], lambda w: py + [c("encoding_lint.py")]),
         ("smoke", "headless", [], lambda w: py + [c("smoke.py"), "--bin", a.build, "--demos", a.demos, "--work", w, "--build-tree"]),
         ("fab", "headless", [], lambda w: py + [c("fab_e2e.py")] + b + d + ["--work", w]),
         ("smd", "headless", ["index"], lambda w: py + [c("smd_e2e.py")] + b + d + ["--work", w, "--index", a.index]),
@@ -237,7 +238,7 @@ def missing(a, needs):
 
 def run(argv, log, timeout, env=None):
     t0 = time.time()
-    with open(log, "w") as f:
+    with open(log, "w", encoding="utf-8") as f:
         try:
             p = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT, timeout=timeout, env=env, cwd=ROOT)
             code = p.returncode
@@ -248,7 +249,7 @@ def run(argv, log, timeout, env=None):
 
 
 def verdict(code, log):
-    lines = open(log, errors="replace").read().splitlines()
+    lines = open(log, encoding="utf-8", errors="replace").read().splitlines()
     result = next((l for l in reversed(lines) if l.startswith("RESULT:")), "")
     fails = [l.strip() for l in lines if l.lstrip().startswith("FAIL ")]
     if code == 0 and "FAIL" not in result:

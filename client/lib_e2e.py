@@ -35,7 +35,7 @@ def main():
                                                 "footprint": "kicadd:SOT-23-5", "pins": pins})
         print("      ", t[:140])
         check(not err and t.startswith("made kicadd:MYLDO: 6 pins") and "added to sym-lib-table" in t, "symbol made, library registered")
-        check('(name "kicadd")' in open(os.path.join(proj, "sym-lib-table")).read(), "sym-lib-table row on disk")
+        check('(name "kicadd")' in open(os.path.join(proj, "sym-lib-table"), encoding="utf-8").read(), "sym-lib-table row on disk")
         check("no footprint library kicadd" in t, "the footprint it names is not there yet: said so")
         err, t = mcp.tool("lib_create_symbol", {"name": "MYLDO", "pins": pins})
         check(err and "exists already" in t, "a second one of that name is refused")
@@ -82,8 +82,8 @@ def main():
 
         # SOIC-8 against KiCad's own land pattern (a demo's copy): pad 1 within 0.1 mm
         ref = open(os.path.join(a.kicad, "demos", "kit-dev-coldfire-xilinx_5213", "kit-dev-coldfire.pretty",
-                                "SOIC-8_3.9x4.9mm_P1.27mm.kicad_mod")).read()
-        ours = open(os.path.join(proj, "kicadd.pretty", "SOIC-8_3.9mm_P1.27mm.kicad_mod")).read()
+                                "SOIC-8_3.9x4.9mm_P1.27mm.kicad_mod"), encoding="utf-8").read()
+        ours = open(os.path.join(proj, "kicadd.pretty", "SOIC-8_3.9mm_P1.27mm.kicad_mod"), encoding="utf-8").read()
         pat = r'\(pad "1"[^()]*\(at (\S+) (\S+)\)\s*\(size (\S+) (\S+)\)'
         r1 = [float(v) for v in re.search(pat, " ".join(ref.split())).groups()]
         o1 = [float(v) for v in re.search(pat, ours).groups()]

@@ -23,19 +23,19 @@ cfg, tmp, bd = (os.path.join(work, d) for d in ("cfg", "tmp", "board"))
 os.makedirs(os.path.join(cfg, "10.99")); os.makedirs(tmp)
 shutil.copytree(os.path.join(a.demos, "pic_programmer"), bd)
 for name, head in (("fp-lib-table", "fp_lib_table"), ("sym-lib-table", "sym_lib_table"), ("design-block-lib-table", "design_block_lib_table")):
-    open(os.path.join(cfg, "10.99", name), "w").write(f"({head}\n  (version 7)\n)\n")
+    open(os.path.join(cfg, "10.99", name), "w", encoding="utf-8").write(f"({head}\n  (version 7)\n)\n")
 env = dict(os.environ, KICAD_CONFIG_HOME=cfg, TMPDIR=tmp, KICAD_RUN_FROM_BUILD_DIR="1", LIBGL_ALWAYS_SOFTWARE="1", DISPLAY=disp)
 env.pop("KICADD_SOCK", None)
 sock = os.path.join(tmp, "kicad", "api.sock")
 xv = subprocess.Popen(["Xvfb", disp, "-screen", "0", "1600x1000x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1)
 gui = subprocess.Popen([os.path.join(build, "pcbnew", "pcbnew"), os.path.join(bd, "pic_programmer.kicad_pcb")], env=env,
-                       stdout=open(os.path.join(work, "pcbnew.log"), "w"), stderr=subprocess.STDOUT)
+                       stdout=open(os.path.join(work, "pcbnew.log"), "w", encoding="utf-8"), stderr=subprocess.STDOUT)
 fails = []
 def check(c, label):
     print(("  ok   " if c else "  FAIL ") + label); c or fails.append(label)
 def xs(*a):
-    return subprocess.run(["xdotool", *a], env=env, capture_output=True, text=True).stdout.split()
+    return subprocess.run(["xdotool", *a], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.split()
 try:
     t0 = time.time()
     while time.time() - t0 < 120:

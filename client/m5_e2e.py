@@ -157,7 +157,7 @@ def make_project(kicad, work):
         f'(sheet_instances (path "/" (page "1"))) (embedded_fonts no))\n')
 
     shutil.copy(os.path.join(kicad, "qa", "data", "libraries", "Device.kicad_sym"), proj)
-    open(os.path.join(proj, "sym-lib-table"), "w").write(
+    open(os.path.join(proj, "sym-lib-table"), "w", encoding="utf-8").write(
         '(sym_lib_table\n  (version 7)\n  (lib (name "Device")(type "KiCad")(uri "${KIPRJMOD}/Device.kicad_sym")'
         '(options "")(descr ""))\n)\n')
     return proj
@@ -173,7 +173,7 @@ class Server:
     def start(self):
         if os.path.exists(self.sock):
             os.unlink(self.sock)
-        self.p = subprocess.Popen(self.cmd, env=self.env, stdout=open(self.log, "a"), stderr=subprocess.STDOUT)
+        self.p = subprocess.Popen(self.cmd, env=self.env, stdout=open(self.log, "a", encoding="utf-8"), stderr=subprocess.STDOUT)
         if os.name == "nt":      # NNG's ipc is a named pipe there, no file: ask until it answers
             return self.answers()
         for _ in range(240):     # the log is block-buffered: wait for the socket
@@ -213,7 +213,7 @@ class Server:
         if self.p:
             self.p.terminate()
             self.p.wait(30)
-            open(self.log, "a").write("\n--restart--\n")
+            open(self.log, "a", encoding="utf-8").write("\n--restart--\n")
 
 
 def pins_of(text):

@@ -61,7 +61,7 @@ def main():
     shutil.copytree(os.path.join(a.demos, "pic_programmer"), proj)
     for name, head in (("fp-lib-table", "fp_lib_table"), ("sym-lib-table", "sym_lib_table"),
                        ("design-block-lib-table", "design_block_lib_table")):
-        with open(os.path.join(cfg, "10.99", name), "w") as f:
+        with open(os.path.join(cfg, "10.99", name), "w", encoding="utf-8") as f:
             f.write(f"({head}\n  (version 7)\n)\n")
     sch_file = os.path.join(proj, "pic_programmer.kicad_sch")
     sch_before = open(sch_file, "rb").read()
@@ -76,7 +76,7 @@ def main():
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
     d = Desktop(a.display, env)
-    log = open(os.path.join(work, "kicad.log"), "w")
+    log = open(os.path.join(work, "kicad.log"), "w", encoding="utf-8")
     gui = subprocess.Popen([os.path.join(a.build, "kicad", "kicad"), os.path.join(proj, "pic_programmer.kicad_pro")],
                            env=d.env, stdout=log, stderr=subprocess.STDOUT)
     mcp = None
@@ -340,7 +340,7 @@ def main():
         log.close()
 
     if FAILS:
-        print("kicad log tail:\n" + open(os.path.join(work, "kicad.log"), errors="replace").read()[-2000:])
+        print("kicad log tail:\n" + open(os.path.join(work, "kicad.log"), encoding="utf-8", errors="replace").read()[-2000:])
     print("\nRESULT:", "PASS" if not FAILS else f"FAIL ({len(FAILS)})")
     return 1 if FAILS else 0
 

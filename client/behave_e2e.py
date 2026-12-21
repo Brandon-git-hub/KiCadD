@@ -232,7 +232,7 @@ def main():
         check('"filename": "fresh2.kicad_pro"' in pro, "the .kicad_pro's own name in it")
         check('"X"' in open(os.path.join(fresh, "fresh2.kicad_pcb"), encoding="utf-8").read(),
               "saved before the rename (the unsaved text is in the file)")
-        open(os.path.join(fresh, "taken.kicad_sch"), "w").write("")
+        open(os.path.join(fresh, "taken.kicad_sch"), "w", encoding="utf-8").write("")
         err, t = m.tool("project", {"rename": "taken"})
         check(err and "taken.kicad_sch is there already" in t and os.path.exists(os.path.join(fresh, "fresh2.kicad_pcb")),
               "rename onto an existing file: refused, nothing changed")

@@ -171,7 +171,7 @@ try:
     check(err and "unsaved changes" in t and "StickHub.kicad_pcb" in t, "unsaved changes (the flush / undo above): refused")
     check("the same as the saved file" in t, "and board_diff finds nothing: said so (undone back to it)")
     junk = os.path.join(work, "junk.kicad_pcb")
-    open(junk, "w").write("this is not a board\n")
+    open(junk, "w", encoding="utf-8").write("this is not a board\n")
     err, t = m.tool("project", {"open": junk, "discard": True})
     print("      ", t.strip()[:200])
     check(err and "could not open" in t and "StickHub.kicad_pcb is open again" in t, "not a board: refused, stickhub reopened")

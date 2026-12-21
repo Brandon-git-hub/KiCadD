@@ -52,7 +52,7 @@ def main():
     sock = sys.argv[1]
     wait_ready(sock)
     if len(sys.argv) > 2:
-        start = float(open(sys.argv[2]).read())
+        start = float(open(sys.argv[2], encoding="utf-8").read())
         print(f"server ready (load + parse + listen): {time.time() - start:.1f}s")
 
     c = kc.Client("ipc://" + sock, timeout_ms=600000)

@@ -71,7 +71,7 @@ def main():
         check(all(f"H{i} @" in t for i in range(1, 5)) and "H1 @3.5,3.5 d3.2" in t, "4 M3 holes at the corners")
         check("not (wholly) inside" not in t, "R1, R2 are on the board")
         err, t = mcp.tool("export", {"fab": {"dir": os.path.join(work, "fab0"), "zip": False}})
-        bom = open(os.path.join(work, "fab0", [f for f in os.listdir(os.path.join(work, "fab0")) if f.endswith("-bom.csv")][0])).read()
+        bom = open(os.path.join(work, "fab0", [f for f in os.listdir(os.path.join(work, "fab0")) if f.endswith("-bom.csv")][0]), encoding="utf-8").read()
         check("H1" not in bom and "R1" in bom, "the holes are not in the BOM")
         err, t = mcp.tool("undo")
         check(not err and t.startswith("undid: board outline"), "undo: " + t.splitlines()[0])

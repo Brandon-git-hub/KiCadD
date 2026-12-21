@@ -62,7 +62,7 @@ def main():
     src_fp = os.path.join(a.kicad, "demos", "pic_programmer", "libs", "pic_programmer_fp.pretty",
                           "SolderJumper-2_P1.3mm_Open_TrianglePad1.0x1.5mm.kicad_mod")
     shutil.copy(src_fp, os.path.join(pretty, "SolderJumper-2.kicad_mod"))
-    open(os.path.join(proj, "fp-lib-table"), "w").write(
+    open(os.path.join(proj, "fp-lib-table"), "w", encoding="utf-8").write(
         '(fp_lib_table\n  (version 7)\n  (lib (name "fp")(type "KiCad")(uri "${KIPRJMOD}/fp.pretty")'
         '(options "")(descr ""))\n)\n')
     # libraries on disk but not in the tables yet (lib_register)
@@ -406,7 +406,7 @@ def main():
         check(err and "already has a library Device" in t, "a taken nickname is refused")
         err, t = mcp.tool("lib_register", {"path": os.path.join(proj, "mylib", "Mine.pretty")})
         check(not err and "fp-lib-table (1 footprint" in t, "footprint library added: " + t[:90])
-        table = open(os.path.join(proj, "fp-lib-table")).read()
+        table = open(os.path.join(proj, "fp-lib-table"), encoding="utf-8").read()
         check('(name "Mine")' in table and "${KIPRJMOD}/mylib/Mine.pretty" in table, "fp-lib-table row on disk")
         err, t = mcp.tool("add_footprint", {"footprint": "Mine:Jumper", "ref": "JP?", "x": 10, "y": 10})
         check(not err and "from library table" in t, "add_footprint finds Mine:Jumper right away: " + t.splitlines()[0][:60])
@@ -525,7 +525,7 @@ def main():
         def bom_value():
             mcp.tool("export", {"fab": {"dir": fab, "zip": False}})
             bom = [f for f in os.listdir(fab) if f.endswith("-bom.csv")][0]
-            line = next(ln for ln in open(os.path.join(fab, bom)) if "R77" in ln)
+            line = next(ln for ln in open(os.path.join(fab, bom), encoding="utf-8") if "R77" in ln)
             return line.split(",")[0].strip('"')
 
         v0 = bom_value()

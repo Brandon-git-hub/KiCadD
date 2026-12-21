@@ -85,7 +85,7 @@ class Desktop:
         self.env = dict(env, DISPLAY=display)
 
     def x(self, *args, check_rc=False):
-        r = subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True)
+        r = subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return r.stdout.strip()
 
     def titles(self):
@@ -130,7 +130,7 @@ def main():
     shutil.copytree(os.path.join(a.demos, "pic_programmer"), board_dir)
     for name, head in (("fp-lib-table", "fp_lib_table"), ("sym-lib-table", "sym_lib_table"),
                        ("design-block-lib-table", "design_block_lib_table")):
-        with open(os.path.join(cfg, "10.99", name), "w") as f:
+        with open(os.path.join(cfg, "10.99", name), "w", encoding="utf-8") as f:
             f.write(f"({head}\n  (version 7)\n)\n")
 
     env = dict(os.environ, KICAD_CONFIG_HOME=cfg, TMPDIR=tmp, KICAD_RUN_FROM_BUILD_DIR="1",
@@ -141,7 +141,7 @@ def main():
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
     d = Desktop(a.display, env)
-    log = open(os.path.join(work, "pcbnew.log"), "w")
+    log = open(os.path.join(work, "pcbnew.log"), "w", encoding="utf-8")
     gui = subprocess.Popen(a.wrap.split() + [os.path.join(a.build, "pcbnew", "pcbnew"),
                             os.path.join(board_dir, "pic_programmer.kicad_pcb")],
                            env=d.env, stdout=log, stderr=subprocess.STDOUT)
@@ -462,7 +462,7 @@ def main():
         log.close()
 
     if FAILS:
-        print("pcbnew log tail:\n" + open(os.path.join(work, "pcbnew.log"), errors="replace").read()[-2000:])
+        print("pcbnew log tail:\n" + open(os.path.join(work, "pcbnew.log"), encoding="utf-8", errors="replace").read()[-2000:])
     print("\nRESULT:", "PASS" if not FAILS else f"FAIL ({len(FAILS)})")
     return 1 if FAILS else 0
 

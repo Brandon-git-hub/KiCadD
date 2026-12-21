@@ -25,7 +25,7 @@ def check(c, label):
 
 
 def body(path):
-    return [l for l in open(path, errors="replace").read().splitlines()
+    return [l for l in open(path, encoding="utf-8", errors="replace").read().splitlines()
             if "CreationDate" not in l and not l.startswith(("G04", ";"))]
 
 
@@ -287,7 +287,7 @@ try:
     print("[board_diff git]")
     repo = os.path.join(work, "p")
     g = lambda *args: subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                                     capture_output=True, text=True)
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace")
     g("init", "-q")
     err, t = m.tool("board_diff", {"git": "HEAD"})
     check(err and "no revision HEAD" in t, "a repository with no commit: said: " + t.strip()[:120])

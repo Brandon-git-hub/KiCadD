@@ -82,7 +82,7 @@ def main():
     md = "\n".join(out)
     print(md)
     if a.md:
-        open(a.md, "w").write(md + "\n")
+        open(a.md, "w", encoding="utf-8").write(md + "\n")
 
 
 if __name__ == "__main__":

@@ -197,7 +197,7 @@ def main():
         sha = hashlib.sha256(open(gz, "rb").read()).hexdigest()
         meta = {"date": today, "source": BASE, "source_modified": modified, "parts": total, "basic": basic,
                 "preferred": preferred, "bytes": os.path.getsize(gz), "db_bytes": os.path.getsize(db), "sha256": sha}
-        json.dump(meta, open(os.path.join(a.out, "parts-meta.json"), "w"), indent=1)
+        json.dump(meta, open(os.path.join(a.out, "parts-meta.json"), "w", encoding="utf-8"), indent=1)
         print(json.dumps(meta))
     finally:
         shutil.rmtree(work, ignore_errors=True)

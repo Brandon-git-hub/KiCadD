@@ -53,9 +53,9 @@ def lcsc_library(proj):
     head = text[:text.index("\t(symbol ")]
     open(os.path.join(proj, "Lc.kicad_sym"), "w", encoding="utf-8").write(head + sym + "\n)\n")
     table = os.path.join(proj, "sym-lib-table")
-    t = open(table).read().rstrip()
+    t = open(table, encoding="utf-8").read().rstrip()
     assert t.endswith(")")
-    open(table, "w").write(t[:-1] + '  (lib (name "Lc")(type "KiCad")(uri "${KIPRJMOD}/Lc.kicad_sym")(options "")(descr ""))\n)\n')
+    open(table, "w", encoding="utf-8").write(t[:-1] + '  (lib (name "Lc")(type "KiCad")(uri "${KIPRJMOD}/Lc.kicad_sym")(options "")(descr ""))\n)\n')
 
 
 def main():

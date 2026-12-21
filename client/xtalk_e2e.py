@@ -41,8 +41,8 @@ def board(a, work, demo, fname, unpour=()):
     shutil.copytree(os.path.join(a.demos, demo), dst)
     if unpour:
         p = os.path.join(dst, fname)
-        t = open(p).read()
-        open(p, "w").write(strip(t, unpour))
+        t = open(p, encoding="utf-8").read()
+        open(p, "w", encoding="utf-8").write(strip(t, unpour))
     sock = dst + ".sock"
     _, kicadd_mcp, env = binaries(a.build)
     srv = Server(a.build, sock, os.path.join(dst, fname), env, dst + ".log")

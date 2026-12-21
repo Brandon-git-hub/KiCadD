@@ -207,7 +207,7 @@ try:
 
     # bad input: an error the agent can act on, and the server goes on
     print("[bad input]")
-    bad = os.path.join(work, "bad.pdf"); open(bad, "w").write("not a PDF")
+    bad = os.path.join(work, "bad.pdf"); open(bad, "w", encoding="utf-8").write("not a PDF")
     for args, want in (({"path": bad}, "not a PDF"), ({"path": os.path.join(work, "none.pdf")}, "no such file"),
                        ({"path": pdf, "page": 99}, "page"), ({"text": ""}, "empty"), ({"text": "/[/"}, "regular expression")):
         tool = "pdf_find" if "text" in args else "pdf_render"

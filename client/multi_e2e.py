@@ -154,8 +154,8 @@ def multichannel(a, env):
     rows = "".join('  (lib (name "%s")(type "KiCad")(uri "${KIPRJMOD}/multichannel_mixer.pretty")(options "")(descr ""))\n' % n
                    for n in ("Resistors SMD", "Capacitors SMD", "Capacitors THD", "ICs And Semiconductors SMD",
                              "Connector_Audio", "Potentiometer_THT", "Miscellaneous THD"))
-    table = open(os.path.join(work, "fp-lib-table")).read().rstrip()
-    open(os.path.join(work, "fp-lib-table"), "w").write(table[:-1] + rows + ")\n")
+    table = open(os.path.join(work, "fp-lib-table"), encoding="utf-8").read().rstrip()
+    open(os.path.join(work, "fp-lib-table"), "w", encoding="utf-8").write(table[:-1] + rows + ")\n")
     board = os.path.join(work, "multichannel_mixer.kicad_pcb")
 
     server, mcp, ok = start(a.build, board, work, env)

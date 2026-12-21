@@ -42,7 +42,7 @@ def find(bin_dir, name):
 
 def run(cmd, env, timeout=300):
     t0 = time.perf_counter()
-    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
     ms = (time.perf_counter() - t0) * 1000
     if r.returncode != 0:
         print(f"    $ {' '.join(cmd)}\n    exit {r.returncode}\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
@@ -142,7 +142,7 @@ def main():
     os.makedirs(lcsc_cache, exist_ok=True)
     server = subprocess.Popen([cli, "api-server", "--socket", sock, board],
                               env=dict(env, KICADD_LCSC_OFFLINE="1", KICADD_LCSC_CACHE=lcsc_cache),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     out = []
     threading.Thread(target=lambda: out.extend(server.stdout), daemon=True).start()
     try:

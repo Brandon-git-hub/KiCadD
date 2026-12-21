@@ -89,7 +89,7 @@ async def main(base):
                     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "other", "version": "1"}}}
                 call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                         "params": {"name": "move_footprints", "arguments": {"refs": ["U78"], "dx": dx}}}
-                p = subprocess.Popen([mcp, "--socket", sock, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                p = subprocess.Popen([mcp, "--socket", sock, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
                 p.stdin.write(json.dumps(init) + "\n"); p.stdin.flush(); p.stdout.readline()
                 p.stdin.write(json.dumps(call) + "\n"); p.stdin.flush(); p.stdout.readline()
                 done = time.perf_counter()

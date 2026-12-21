@@ -37,7 +37,7 @@ from m5_e2e import FAILS, Mcp, Server, binaries, check  # noqa: E402
 
 def gone(pid):
     if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         return str(pid) not in out
     try:
         os.kill(pid, 0)
@@ -243,7 +243,7 @@ def desktop(a, m_unused, work, pic, sock_unused, started):
     os.makedirs(tmp)
     for name, head in (("fp-lib-table", "fp_lib_table"), ("sym-lib-table", "sym_lib_table"),
                        ("design-block-lib-table", "design_block_lib_table")):
-        with open(os.path.join(cfg, "10.99", name), "w") as f:
+        with open(os.path.join(cfg, "10.99", name), "w", encoding="utf-8") as f:
             f.write(f"({head}\n  (version 7)\n)\n")
     _, kicadd_mcp, env = binaries(os.path.abspath(a.build))
     env = dict(env, KICAD_CONFIG_HOME=cfg, TMPDIR=tmp, DISPLAY=a.display, LIBGL_ALWAYS_SOFTWARE="1")
@@ -293,7 +293,7 @@ def desktop(a, m_unused, work, pic, sock_unused, started):
         os.makedirs(lone)
         shutil.copy(os.path.join(pic, "pic_programmer.kicad_pcb"), os.path.join(lone, "board.kicad_pcb"))
         stale = os.path.join(lone, "~old.kicad_pcb.lck")   # someone else's, from before
-        open(stale, "w").write('{"username": "someone", "hostname": "elsewhere"}')
+        open(stale, "w", encoding="utf-8").write('{"username": "someone", "hostname": "elsewhere"}')
         err, t = m.tool("launch_kicad", {"mode": "desktop", "path": os.path.join(lone, "board.kicad_pcb")})
         pid = pid_of(t)
         started.append(pid)

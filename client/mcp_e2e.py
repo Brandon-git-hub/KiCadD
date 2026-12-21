@@ -104,13 +104,13 @@ async def test_http_sdk(url):
 async def test_stdio_sdk(binary, sock):
     print("\n[stdio, official SDK ClientSession]")
     params = StdioServerParameters(command=binary, args=["--socket", sock, "--stdio"])
-    with open(os.devnull, "w") as devnull:
+    with open(os.devnull, "w", encoding="utf-8") as devnull:
         async with stdio_client(params, errlog=devnull) as (read, write):
             async with ClientSession(read, write) as session:
                 init = await session.initialize()
                 check(init.protocol_version == "2025-11-25", f"negotiated protocol {init.protocol_version}")
                 check(init.server_info.name == "kicadd", "serverInfo.name == kicadd")
-                out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
+                out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace").stdout.strip()
                 ver = out.removeprefix("kicadd-mcp ")
                 check(out.startswith("kicadd-mcp ") and ver and init.server_info.version.startswith(ver + "+t"),
                       f"--version '{out}' is serverInfo.version's release ({init.server_info.version})")
@@ -220,7 +220,7 @@ def main():
     try:
         time.sleep(0.5)
         refused = subprocess.run([binary, "--socket", sock, "--http", f"0.0.0.0:{port + 2}"],
-                                 capture_output=True, text=True, timeout=10)
+                                 capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
         print("[startup]")
         check(refused.returncode == 2 and "without --token" in refused.stderr,
               "non-loopback bind without --token is refused")
