@@ -110,6 +110,14 @@ void usage()
 
 int main( int argc, char** argv )
 {
+#if defined( _WIN32 )
+    // resources/msw/kicadd-mcp.manifest makes UTF-8 the ANSI code page (Windows 10 1903+), so
+    // argv, getenv, GetTempPathA, std::filesystem's narrow strings and NNG's pipe names are UTF-8,
+    // as in KiCad's own programs. Say so when it did not take: non-ASCII paths would then fail.
+    if( GetACP() != CP_UTF8 )
+        std::fprintf( stderr, "kicadd-mcp: warning: the ANSI code page is %u, not UTF-8 (Windows older than "
+                              "10 1903?): paths and temp folders with non-ASCII names may fail\n", GetACP() );
+#endif
     std::string  socket = std::getenv( "KICADD_SOCK" ) ? std::getenv( "KICADD_SOCK" ) : "";
     bool         stdio = false, httpMode = false, allowLaunch = false;
     int          timeoutMs = 120000;

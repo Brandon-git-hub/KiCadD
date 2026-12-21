@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  kicadd-mcp.exe runs with UTF-8 as its ANSI code page, like KiCad's own programs (KiCad's
+  resources/msw/manifests/dpi_aware_pmv2.manifest, which kicad-cli embeds too). Then every narrow
+  string kicadd-mcp hands Windows or the C runtime is UTF-8 - getenv, GetTempPathA,
+  std::filesystem::path from / to std::string, fopen, fstreams - and NNG's named pipe for a socket
+  path gets the same name in both processes. Without it the code page is the system's (cp950 on a
+  Traditional Chinese Windows, cp1252 on an English one): a non-ASCII temp folder (a Chinese account
+  name) broke launch_kicad and the default socket, and board_render / board_diff / project {new}
+  failed on non-ASCII paths (client/unicode_e2e.py). Needs Windows 10 1903 or later; main.cpp
+  warns when the setting did not take.
+  cmake/kicadd.cmake adds this file to the target; the linker merges it into the exe's manifest.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>

@@ -156,6 +156,8 @@ add_executable( kicadd-mcp
     )
 if( WIN32 )
     target_sources( kicadd-mcp PRIVATE ${KICADD_DIR}/resources/icon/kicadd-mcp.rc )   # the exe's icon
+    # UTF-8 as the ANSI code page, as KiCad's programs have (merged into the linker's manifest)
+    target_sources( kicadd-mcp PRIVATE ${KICADD_DIR}/resources/msw/kicadd-mcp.manifest )
 elseif( APPLE )
     # installed into KiCad.app/Contents/MacOS (kicad/CMakeLists.txt, KiCadD hunk): libkiapi and
     # the Homebrew libraries are copied to Contents/Frameworks
