@@ -1,9 +1,9 @@
 """Non-ASCII paths: a project in a Chinese-named folder, with the temp folder Chinese-named too.
 
-usage: python3 -I unicode_e2e.py --build BUILD --kicad KICAD_SRC --work DIR
+usage: python3 -I unicode_e2e.py --build BUILD --kicad KICAD_SRC --work DIR [--ngspice NGSPICE]
 
 What a user with a Chinese Windows account name and project folder meets (C:\\Users\\王小明\\
-文件\\專案\\...): TMP / TEMP / TMPDIR point at <work>/暫存, so the default socket (<temp>/kicad/
+文件\\專案\\...): TMP / TEMP / TMPDIR point at <work>/暫存 한, so the default socket (<temp>/kicad/
 api.sock), launch_kicad's log and every temp file live under a non-ASCII path, and the project sits
 in <work>/測試 專案 (a space as well). kicadd-mcp runs without --socket, as an agent starts it.
   launch      launch_kicad on the folder: server up on the default socket under the temp folder,
@@ -16,7 +16,13 @@ in <work>/測試 專案 (a space as well). kicadd-mcp runs without --socket, as 
   new         project {new} at 電源板/: 電源板.kicad_pro / .kicad_pcb / .kicad_sch written and
               opened; a symbol made in the project (sym-lib-table under the Chinese path), placed,
               saved
+  simulate    KiCad's demos/simulation/rectifier copied into 測試 專案/模擬 (its diode model
+              .include'd from there): a transient through ngspice, whose run folder is under the
+              temp folder; ngspice is a program of its own with the system code page
+              (with --ngspice, or the one beside kicadd-mcp; skipped when there is none)
   close       close_kicad, the server gone
+The temp folder's name mixes Chinese and Korean, so no single-byte or East Asian code page holds
+it: cp1252 (English Windows, the GitHub runner) lacks both, cp950 (the zh-TW VM) lacks the Korean.
 On Windows the paths cross every narrow / wide boundary: getenv, GetTempPath, fs::path::string()
 (the ANSI code page), argv to kicad-cli, NNG's named pipe, PDFium, git.
 """
@@ -31,9 +37,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from m5_e2e import FAILS, Mcp, binaries, check  # noqa: E402
+from m5_e2e import FAILS, Mcp, binaries, check, make_project  # noqa: E402
 
-TEMP_NAME = "暫存"
+TEMP_NAME = "暫存 한"   # neither cp1252 nor cp950 holds all of it
 PROJ_NAME = "測試 專案"
 
 
@@ -43,6 +49,7 @@ def main():
     ap.add_argument("--build", required=True)
     ap.add_argument("--kicad", required=True)
     ap.add_argument("--work", required=True)
+    ap.add_argument("--ngspice", help="ngspice program for simulate (default: the one beside kicadd-mcp, if any)")
     a = ap.parse_args()
     work = os.path.abspath(a.work)
     shutil.rmtree(work, ignore_errors=True)
@@ -56,6 +63,10 @@ def main():
     _, kicadd_mcp, env = binaries(os.path.abspath(a.build))
     env = dict(env, TMP=tmp, TEMP=tmp, TMPDIR=tmp)
     env.pop("KICADD_SOCK", None)
+    if a.ngspice:
+        env["KICADD_NGSPICE"] = os.path.abspath(a.ngspice)
+    ngspice = a.ngspice or next((p for p in (os.path.join(os.path.dirname(kicadd_mcp), "ngspice", "bin", "ngspice_con.exe"),)
+                                 if os.path.isfile(p)), None)
     m = Mcp([kicadd_mcp, "--stdio", "--timeout-ms", "60000"], env)
     try:
         print("[launch]")
@@ -135,6 +146,26 @@ def main():
             err2, t2 = m.tool("sch_save")
             check(not err and not err2 and "kicadd:BUF1" in open(files[".kicad_sch"], encoding="utf-8").read(),
                   "placed and saved in 電源板.kicad_sch" + ("" if not err else ": " + t[:120]))
+
+        print("[simulate]")
+        if not ngspice:
+            print("       (no ngspice: skipped)")
+        else:
+            rect = os.path.join(root, "模擬")
+            shutil.copytree(os.path.join(a.kicad, "demos", "simulation", "rectifier"), rect)
+            blank = make_project(a.kicad, os.path.join(work, "blank"))
+            shutil.copy(os.path.join(blank, "blank.kicad_pcb"), os.path.join(rect, "rectifier.kicad_pcb"))
+            err, t = m.tool("project", {"open": os.path.join(rect, "rectifier.kicad_pro"), "discard": True})
+            check(not err, "the rectifier demo open from 模擬/" + ("" if not err else ": " + t[:160]))
+            err, t = m.tool("simulate", {"sheet": "/", "tran": {"stop": "50m", "step": "10u"}, "netlist": True})
+            print("      ", "\n       ".join(ln for ln in t.splitlines()
+                                             if ln.startswith(("simulate", "  rect_out", ".include", "tool failed", "ngspice"))
+                                             or "error" in ln.lower())[:1500])
+            check(not err and "5 of 5 part(s) modelled" in t, "simulate ran: all five parts modelled" + ("" if not err else ": " + t[:200]))
+            check(re.search(r'\.include ".*模擬.*diode\.mod"', t) is not None, "the diode model included from 模擬/")
+            v = re.search(r"\n  rect_out: ([\d.]+) mV", t)
+            v = float(v.group(1)) if v else None
+            check(v is not None and 300 < v < 450, f"rect_out {v} mV (1 V peak through a 1N4148 into 100 nF || 100 k)")
 
         print("[close]")
         err, t = m.tool("close_kicad", {"discard": True})

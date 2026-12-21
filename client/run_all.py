@@ -201,7 +201,8 @@ def tests(a):
         ("project", "headless", [], lambda w: py + [c("project_e2e.py")] + b + k + ["--work", w]),
         ("launch", "headless", [], lambda w: py + [c("launch_e2e.py")] + b + k + ["--work", w]),
         ("pdf", "headless", [], lambda w: py + [c("pdf_e2e.py")] + b + d + ["--work", w]),
-        ("unicode", "headless", [], lambda w: py + [c("unicode_e2e.py")] + b + k + ["--work", w]),
+        ("unicode", "headless", [], lambda w: py + [c("unicode_e2e.py")] + b + k + ["--work", w]
+         + (["--ngspice", a.ngspice] if os.path.isfile(a.ngspice) else [])),
         ("m5", "headless", ["lcsc_cache"], lambda w: py + [c("m5_e2e.py")] + b + k + ["--work", w, "--cache", a.lcsc_cache]),
         ("lcsc", "headless", ["lcsc_cache"], "lcsc"),
         ("model", "headless", ["lcsc_cache"], lambda w: py + [c("model_e2e.py")] + b + k + ["--work", w, "--cache", a.lcsc_cache]),

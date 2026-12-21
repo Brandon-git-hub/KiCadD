@@ -1873,9 +1873,9 @@ std::string findNgspice()
 
 /// run aExe with aArgs, at most aTimeoutS seconds; the exit code, -1 not started, -2 timed out.
 /// No shell. Its stdout / stderr into the files aOut / aErr ("": discarded); an aExe without a
-/// directory is looked up on the PATH
+/// directory is looked up on the PATH. aCwd ("": ours) is the folder it starts in
 int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, int aTimeoutS, const std::string& aOut = "",
-                const std::string& aErr = "" )
+                const std::string& aErr = "", const std::string& aCwd = "" )
 {
 #ifdef _WIN32
     auto wide = []( const std::string& s )
@@ -1919,8 +1919,9 @@ int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, 
         si.hStdError = herr;
     }
 
-    const BOOL started = CreateProcessW( nullptr, cmd.data(), nullptr, nullptr, redirect ? TRUE : FALSE, CREATE_NO_WINDOW, nullptr,
-                                         nullptr, &si, &pi );
+    const std::wstring cwd = wide( aCwd );
+    const BOOL         started = CreateProcessW( nullptr, cmd.data(), nullptr, nullptr, redirect ? TRUE : FALSE, CREATE_NO_WINDOW,
+                                                 nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi );
 
     for( HANDLE h : { hin, hout, herr } )
     {
@@ -1963,6 +1964,9 @@ int runProgram( const std::string& aExe, const std::vector<std::string>& aArgs, 
     posix_spawn_file_actions_addopen( &fa, 0, "/dev/null", O_RDONLY, 0 );
     posix_spawn_file_actions_addopen( &fa, 1, aOut.empty() ? "/dev/null" : aOut.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600 );
     posix_spawn_file_actions_addopen( &fa, 2, aErr.empty() ? "/dev/null" : aErr.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600 );
+
+    if( !aCwd.empty() )
+        posix_spawn_file_actions_addchdir_np( &fa, aCwd.c_str() );   // glibc 2.29, macOS 10.15
 
     // a relocated ngspice tree (macOS bundle: bin/ngspice, share/ngspice/scripts/spinit,
     // lib/ngspice/*.cm): SPICE_LIB_DIR tells it where spinit is, and that spinit names its code
@@ -2075,19 +2079,21 @@ RUN runSpice( const std::string& aExe, const std::string& aCircuit, const std::s
         return r;
     }
 
+    // ngspice starts in the run folder and gets only these names: the temp folder's path may hold
+    // spaces (wrdata splits its arguments on them) or characters ngspice's code page lacks (it is
+    // a program of its own; on Windows its command line goes through that code page)
     fs::path cir = dir / "circuit.cir";
     fs::path out = dir / "out.txt";
     fs::path log = dir / "ngspice.log";
 
     {
         std::ofstream f( cir );
-        std::string   outName = genericOf( out );
 
         f << aCircuit;
         f << ".control\nset wr_singlescale\nset wr_vecnames\noption numdgt=7\n" << aAnalysis << "\n";
 
         // wrdata writes at most a line's worth of vectors well; a few dozen is fine
-        f << "wrdata " << outName;
+        f << "wrdata out.txt";
 
         for( const std::string& v : aVectors )
             f << " " << v;
@@ -2096,7 +2102,9 @@ RUN runSpice( const std::string& aExe, const std::string& aCircuit, const std::s
     }
 
     auto t0 = std::chrono::steady_clock::now();
-    int  code = runProgram( aExe, { "-b", "-o", fromPath( log ), fromPath( cir ) }, aTimeoutS );
+    // a program path relative to our folder would not be found from the run folder
+    std::string exe = aExe.find_first_of( "/\\" ) == std::string::npos ? aExe : fromPath( fs::absolute( toPath( aExe ), ec ) );
+    int         code = runProgram( exe, { "-b", "-o", "ngspice.log", "circuit.cir" }, aTimeoutS, "", "", fromPath( dir ) );
     r.seconds = std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
 
     auto logErrors = [&]()
