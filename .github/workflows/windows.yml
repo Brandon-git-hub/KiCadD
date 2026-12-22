@@ -14,6 +14,12 @@
 #            the sccache folder is one actions/cache entry (older ones are pruned). It answers
 #            "does Windows still build", fast when few files changed.
 #   release  (tags v*): clean build, PCH on, /Zi, the PDBs go out with the release.
+#
+# Where: GitHub's windows-2022, or our own VM when the repository variable WIN_RUNNER is
+# "self-hosted" (a manual run can choose). Same steps either way. The VM is reset before every job
+# and keeps only D:\cache (vcpkg packages, sccache), so there is no deps job and no actions/cache
+# there. Pull requests always go to GitHub's runner: the repository is public. If the VM is down,
+# set WIN_RUNNER to windows-2022 and start the run again.
 # Pushes that touch only docs or Linux-only tests don't build (tags always do).
 name: windows
 
@@ -77,6 +83,12 @@ on:
       - 'client/encoding_lint.py'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'where to build'
+        type: choice
+        options: [ default, self-hosted, windows-2022 ]
+        default: default
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -88,7 +100,35 @@ env:
   VCPKG_DISABLE_METRICS: 1
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      self: ${{ steps.pick.outputs.self }}
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          ASKED: ${{ inputs.runner }}
+          DEFAULT: ${{ vars.WIN_RUNNER }}
+        run: |
+          where=$ASKED
+          case "$where" in ''|default) where=$DEFAULT ;; esac
+          case "$EVENT" in push|workflow_dispatch) ;; *) where=windows-2022 ;; esac
+          if [ "$where" = self-hosted ]; then
+            # the run id: the VM's one-job runner is made for this run only
+            echo "self=true" >> "$GITHUB_OUTPUT"
+            echo "runner=[\"self-hosted\",\"kicadd-win\",\"run-$GITHUB_RUN_ID\"]" >> "$GITHUB_OUTPUT"
+          else
+            echo "self=false" >> "$GITHUB_OUTPUT"
+            echo 'runner="windows-2022"' >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   deps:
+    needs: plan
+    if: needs.plan.outputs.self == 'false'
     runs-on: windows-2022
     timeout-minutes: 350
     outputs:
@@ -162,8 +202,9 @@ jobs:
           key: ${{ steps.key.outputs.key }}-${{ github.run_id }}
 
   build:
-    needs: deps
-    runs-on: windows-2022
+    needs: [ plan, deps ]
+    if: ${{ !cancelled() && (needs.deps.result == 'success' || needs.plan.outputs.self == 'true') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner) }}
     timeout-minutes: 350
     permissions:
       contents: read
@@ -173,6 +214,15 @@ jobs:
       SCCACHE_DIR: ${{ github.workspace }}\sccache
       SCCACHE_CACHE_SIZE: 4G
     steps:
+      - name: Caches on the VM's own disk
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\cache\vcpkg-bincache, D:\cache\vcpkg-downloads, D:\cache\sccache | Out-Null
+          @('VCPKG_BINARY_SOURCES=clear;files,D:\cache\vcpkg-bincache,readwrite',
+            'VCPKG_DOWNLOADS=D:\cache\vcpkg-downloads',
+            'SCCACHE_DIR=D:\cache\sccache', 'SCCACHE_CACHE_SIZE=20G',
+            'VSLANG=1033') >> $env:GITHUB_ENV      # VSLANG: the VM's Windows is not English
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
@@ -199,6 +249,7 @@ jobs:
           [ -f vcpkg/vcpkg.exe ] || vcpkg/bootstrap-vcpkg.bat -disableMetrics
           vcpkg/vcpkg.exe version | head -1
       - uses: actions/cache/restore@v4
+        if: runner.environment == 'github-hosted'
         with:
           path: vcpkg-bincache
           key: ${{ needs.deps.outputs.key }}-${{ github.run_id }}
@@ -228,7 +279,7 @@ jobs:
           python -I -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); n = next(x for x in z.namelist() if x.endswith('/sccache.exe')); open(sys.argv[2], 'wb').write(z.read(n))" "$RUNNER_TEMP/sccache-v0.19.0-x86_64-pc-windows-msvc.zip" "$RUNNER_TEMP/sccache-bin/sccache.exe"
           echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
       - name: Restore the sccache folder
-        if: env.RELEASE != 'true'
+        if: env.RELEASE != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@v4
         with:
           path: sccache
@@ -284,13 +335,13 @@ jobs:
           if ($env:RELEASE -ne 'true') { sccache --show-stats; sccache --stop-server | Out-Null }
           if ($rc -ne 0) { exit $rc }
       - name: Save the sccache folder
-        if: always() && env.RELEASE != 'true' && steps.configure.outcome != 'skipped'
+        if: always() && env.RELEASE != 'true' && runner.environment == 'github-hosted' && steps.configure.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: sccache
           key: sccache-win-${{ needs.deps.outputs.key }}-${{ github.run_id }}
       - name: Prune older sccache entries
-        if: always() && env.RELEASE != 'true'
+        if: always() && env.RELEASE != 'true' && runner.environment == 'github-hosted'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -338,7 +389,7 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: |
-          python -I kicadd/client/smoke.py --bin dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/smoke"
+          python -I -X utf8 kicadd/client/smoke.py --bin dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/smoke"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: End-to-end (fab, SMD, schematic documents, simulation, PDN / reflections, new project, schematic PDFs, non-ASCII paths through kicadd-mcp)
         # the tools themselves on Windows, on the installed folder: export_fab against kicad-cli,
@@ -356,27 +407,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I -c "import gzip, shutil, sys; shutil.copyfileobj(gzip.open(sys.argv[1]), open(sys.argv[2], 'wb'))" "$idx/parts.db.gz" "$idx/parts.db"
           $fail = 0
-          python -I kicadd/client/encoding_lint.py
+          python -I -X utf8 kicadd/client/encoding_lint.py
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/fab_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/fab"
+          python -I -X utf8 kicadd/client/fab_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/fab"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/smd_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/smd" --index "$idx/parts.db"
+          python -I -X utf8 kicadd/client/smd_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/smd" --index "$idx/parts.db"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/sch_doc_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/schdoc"
+          python -I -X utf8 kicadd/client/sch_doc_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/schdoc"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/sim_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/sim" --index "$idx/parts.db" --ngspice dist/bin/ngspice/bin/ngspice_con.exe
+          python -I -X utf8 kicadd/client/sim_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/sim" --index "$idx/parts.db" --ngspice dist/bin/ngspice/bin/ngspice_con.exe
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/si_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/si" --ngspice dist/bin/ngspice/bin/ngspice_con.exe
+          python -I -X utf8 kicadd/client/si_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/si" --ngspice dist/bin/ngspice/bin/ngspice_con.exe
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/project_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/project"
+          python -I -X utf8 kicadd/client/project_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/project"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/launch_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/launch"
+          python -I -X utf8 kicadd/client/launch_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/launch"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
-          python -I kicadd/client/pdf_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/pdf"
+          python -I -X utf8 kicadd/client/pdf_e2e.py --build dist/bin --demos kicad/demos --work "$env:RUNNER_TEMP/pdf"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
           # non-ASCII project and temp folders (a Chinese account name); English Windows' cp1252 cannot
           # even hold these names, so a narrow-string path anywhere in kicadd-mcp shows here
-          python -I kicadd/client/unicode_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/unicode"
+          python -I -X utf8 kicadd/client/unicode_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/unicode"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
           exit $fail
       - name: End-to-end (tools, setup, undo history through run_all)
@@ -390,7 +441,7 @@ jobs:
           python -m pip install --quiet websockets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $py = (Get-Command python).Source
-          python -I kicadd/client/run_all.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/all" --venv $py --no-desktop --only tools,setup,history
+          python -I -X utf8 kicadd/client/run_all.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/all" --venv $py --no-desktop --only tools,setup,history
           $code = $LASTEXITCODE
           if ($code -ne 0) { Get-ChildItem "$env:RUNNER_TEMP/all/*.log" | ForEach-Object { "==== $($_.Name)"; Get-Content $_ -Tail 40 } }
           exit $code
@@ -419,7 +470,8 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    # deps is skipped on the VM, and a skipped job up the chain would skip this one too
+    if: ${{ !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
