@@ -112,7 +112,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 | 3D 圖 | `board_render_3d`：用 KiCad 的光線追蹤渲染目前的板子（任何一面、可傾斜、縮放），列出沒有 3D 模型的零件（這個 build 只載入 VRML） |
 | 組裝圖 | `export_assembly`：組裝圖 PDF（正面一頁，背面有零件時加一頁並從背面看），Fab 層沒有圖的零件補外框、pin 1、位號，DNP 畫叉 |
 | 開關 KiCad | `launch_kicad`：在 kicadd-mcp 的 socket 上啟動 headless 伺服器，或桌面版（帶 `.kicad_pro` 時開專案視窗與 PCB、電路圖編輯器，板子與電路圖工具都能用；只有 `.kicad_pcb` 時單開 PCB 編輯器）；`close_kicad`：關掉它啟動的那一個，有未存檔修改就拒絕，除非 `discard=true` |
-| 電路圖到 PCB | `sync_pcb`（照 UUID 對應，重新編號的零件原地改名）、`auto_place`（依連線擺放、去耦電容靠 IC，可設分群和擺件規則；USB、RJ45、DC 插座等連接器可依板邊規則朝外伸出板框） |
+| 電路圖到 PCB | `sync_pcb`（照 UUID 對應，重新編號的零件原地改名）、`auto_place`（依連線擺放、去耦電容依電源腳一顆一腳分配、緊貼 IC 並列出距離，可設分群和擺件規則（含「C5 離 U1.17 不超過 2 mm」）；USB、RJ45、DC 插座等連接器可依板邊規則朝外伸出板框） |
 | PCB 編輯 | 查詢、移動、翻面、新增 / 刪除封裝、`pcb_set_fields`、`delete_tracks`、`pcb_shapes`（板子層級的圖形與文字：Edge.Cuts、絲印、Fab 的線 / 弧 / 圓 / 矩形 / 多邊形，增刪改、整區平移；改板框時，外框等於舊板框的鋪銅會跟著改）、`board_outline`（矩形 / 圓 / 帶圓角的多邊形，例如 Type-C 板舌）、`board_setup`（疊層，或 JLCPCB 的阻抗疊層）、`set_rules`（網路類別、JLCPCB 製程預設、依電流算線寬、依阻抗算線寬 / 差分間距）、`impedance`（各銅層的控制阻抗線寬）、`zones` |
 | 佈線（逐條） | `route`（一條線，可以指定經過點和換層位置）、`route_short`、`fanout`、`stitch_vias`、`teardrops`；`add_tracks` 寫入外部佈線器（或腳本）算好的走線和過孔：整批檢查，有違規就不寫入並列出全部，一次復原 |
 | 審查與出廠 | `audit`（去耦、電源、ESD、電流對線寬、電壓對間距、絲印、測試點、參考平面：跨分割、平面缺口、回流地孔；差分對 skew / 耦合間距 / 未耦合長度與等長群組（只檢查，不繞線）；電源軌 DC 壓降（鋪銅、走線、過孔的電阻網路，最差負載、損耗分佈、最忙過孔）；平行走線串擾初篩（同層間距小於 3H 的耦合長度）；沿線阻抗剖面（每段依線寬、層與上下實際的銅算 Z0 / 差分對 Zdiff，與目標阻抗比對）；不給門檻時只回總覽，門檻由 agent 依網路萬用字元指定 mm）、`run_drc`、`board_diff`、`silk_tidy`、`board_render`（`marks` 標示熱點）、`export_fab`（先跑 DRC，再輸出 Gerber、鑽孔、BOM、CPL） |

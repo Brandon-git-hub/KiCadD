@@ -42,6 +42,7 @@ struct PAD
     int      net = -1;    ///< index into the net list, -1 = no net
     BOX2I    box;         ///< its copper, relative to the anchor at rotation 0
     bool     hole = false;
+    bool     power = false;   ///< its symbol pin is a power input / output
 };
 
 struct PART
@@ -53,6 +54,8 @@ struct PART
     std::vector<VECTOR2I> outline;    ///< courtyard (or body) points relative to the anchor, rotation 0
     std::vector<VECTOR2I> copper;     ///< pad extents, same frame: what must clear the obstacles
     std::vector<PAD> pads;
+    bool             cap = false;       ///< a capacitor (reference C<n>)
+    bool             connector = false; ///< J / P / CN ...: its pins ask for no decoupling
     int              group = -1;      ///< functional block (0 .. groups-1), -1 = none
     bool             back = false;    ///< on the bottom side: shares no room with the top's parts...
     bool             tht = false;     ///< ... except through-hole parts: their pads go through both sides
@@ -82,11 +85,16 @@ struct PART
 
 enum { EDGE_LEFT = 0, EDGE_RIGHT, EDGE_TOP, EDGE_BOTTOM, EDGE_ANY };
 
-/// Parts kept within maxDist of each other (centres of their pads); soft, reported when broken.
+/// Parts kept within maxDist of each other; soft, reported when broken. Measured between the
+/// centres of the parts' pads, or (beta.25) to a pin: where a part has pins given, from the
+/// nearest of them to the other's pad on the same net. With pins, only pairs with a pin count
+/// (C1, C2 and U1.5: each capacitor to the pin, not to each other).
 struct NEAR_RULE
 {
     std::vector<int> parts;     ///< indices into the parts
+    std::vector<std::vector<int>> pins;   ///< per part its pads given ({} = the part); empty: no pins at all
     int              maxDist = 0;
+    std::vector<std::string> names;   ///< per part as given: "Y1", "U1.17"
     std::string      label;     ///< "Y1 U1"
 };
 
@@ -147,6 +155,9 @@ struct OPTIONS
     bool startOverlaps = false;    ///< the movable parts' courtyards overlap where they are now
 
     std::vector<NEAR_RULE> nearRules;
+
+    /// Per net: ground by its name (empty or none: the largest net is taken for it)
+    std::vector<char> ground;
 };
 
 enum { OBST_FRONT = 1, OBST_BACK = 2, OBST_INNER = 4,
@@ -167,7 +178,19 @@ struct RESULT
     int                      satellites = 0;    ///< small passives tied to an IC pin (decaps, pull-ups), placed
     double                   satBefore = 0;     ///< their mean distance to the pin, mm, before (on the board)
     double                   satAfter = 0;      ///< mm
-    std::vector<std::string> violations;        ///< rules not met: "Y1 U1: 7.2 mm apart (max 5)"
+    std::vector<std::string> violations;        ///< rules not met: "Y1 U1: 7.2 mm apart (max 5)", and why
+
+    /// Each decoupling capacitor and the IC pad it was placed for
+    struct DECAP
+    {
+        int    cap = -1, ic = -1, pad = -1;
+        double dist = 0;       ///< mm, pad to pad
+        bool   typed = false;  ///< the IC's pad is a power pin by its symbol (else: by its net only)
+    };
+
+    std::vector<DECAP>       decaps;            ///< worst first
+    double                   scoreBefore = 0;   ///< what the starts are compared by: wire length and
+    double                   score = 0;         ///< the decoupling distances (mm)
     int                      refinePasses = 0;  ///< improving passes run (the last one may be cut short)
     bool                     timedOut = false;  ///< stopped improving at OPTIONS::timeLimit
     bool                     cancelled = false; ///< PROGRESS::cancel: the positions are not usable

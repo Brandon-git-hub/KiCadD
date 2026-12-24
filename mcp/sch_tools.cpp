@@ -1640,6 +1640,10 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "outlines; silk_tidy after); "
             "a \"no room\" says the area per side. Reports wire length before/after, how mixed "
             "the blocks are and how far the small passives (decaps, pull-ups) are from their IC pin. "
+            "Decoupling caps (C* from a supply to ground) are dealt out one per power pin of the ICs on "
+            "that supply (by the symbols' pin types; bulk ones last), placed right after their IC, and "
+            "listed with their pin and distance; a near rule with a pin puts one elsewhere. A near rule "
+            "not met says how near the part could be, and what is there. "
             "A fine-pitch IC (QFN / QFP / BGA) keeps a ring past its pads free for its escape (escape_room). "
             "Existing tracks and vias are obstacles: on a routed board fewer parts find room, so "
             "place before routing (right after sync_pcb), or delete_tracks first. Runs beside "
@@ -2032,6 +2036,31 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     }
                 }
 
+                // which pin each decoupling cap is for (its own: near rules with a pin change it)
+                if( r.decap_pins_size() && r.moved() > 0 )
+                {
+                    const bool all = a.value( "detail", false );
+                    const int  shown = all ? r.decap_pins_size() : std::min( 6, r.decap_pins_size() );
+                    int        untyped = 0;
+
+                    t += "\n  decoupling, pad to pin" + std::string( shown > 1 ? ", farthest first" : "" ) + ":";
+
+                    for( int k = 0; k < r.decap_pins_size(); ++k )
+                    {
+                        const kicadd::board::DecapPin& d = r.decap_pins( k );
+                        untyped += d.by_net_only();
+
+                        if( k < shown )
+                            t += std::string( k ? ", " : " " ) + d.cap() + " " + d.pin() + " " + num( d.mm() ) + " mm";
+                    }
+
+                    if( shown < r.decap_pins_size() )
+                        t += ", " + std::to_string( r.decap_pins_size() - shown ) + " more nearer (detail=true)";
+
+                    if( untyped )
+                        t += "; " + std::to_string( untyped ) + " by net alone (no pin types on the board: sync_pcb brings them)";
+                }
+
                 if( r.rule_violations_size() )
                 {
                     t += "\n  rules not met:";
@@ -2065,7 +2094,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Boolean( "measure_only", "move nothing, report the numbers for the parts as they are" ),
                               params::Strings( "refs" ),
                               params::Boolean( "rotate", "try 90/180/270 (default true)" ).Advanced(),
-                              params::Map( "rules", params::Any( "", {} ), "placement rules; refs may be patterns (\"J*\"). edge: {\"J1\": \"left\"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own \"PCB Edge\" line on the edge (else its front flush with it); {\"J1\": {\"side\": \"left\", \"overhang\": 1}} puts its front 1 mm past the edge, \"inside\": true keeps it inside like any part, \"along\": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {\"U1\": [x0, y0, x1, y1]} (mm, the courtyard inside; \"block:AFE\" for every part of a block); rotation: {\"J1\": 90}; near: [{\"refs\": [\"Y1\", \"U1\"], \"max\": 5}] (mm between the centres of their pads). edge/region/rotation are hard, near is reported when it can't be met" ),
+                              params::Map( "rules", params::Any( "", {} ), "placement rules; refs may be patterns (\"J*\"). edge: {\"J1\": \"left\"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own \"PCB Edge\" line on the edge (else its front flush with it); {\"J1\": {\"side\": \"left\", \"overhang\": 1}} puts its front 1 mm past the edge, \"inside\": true keeps it inside like any part, \"along\": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {\"U1\": [x0, y0, x1, y1]} (mm, the courtyard inside; \"block:AFE\" for every part of a block); rotation: {\"J1\": 90}; near: [{\"refs\": [\"Y1\", \"U1\"], \"max\": 5}] (mm between the centres of their pads), or to a pin: [{\"refs\": [\"C5\", \"U1.17\"], \"max\": 2}] (from the pin to C5's pad on its net, as audit's max_decap_mm; the nearest pad when several have that number). edge/region/rotation are hard, near is reported when it can't be met" ),
                               params::Boolean( "silk_room", "room for silkscreen (default true)" ),
                               params::Number( "spacing", "courtyard gap, mm (default 0.25)" ).Unit( "mm" ).Range( 0 ),
                               params::Number( "time_limit", "seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way" ).Unit( "s" ).Range( -1 ),

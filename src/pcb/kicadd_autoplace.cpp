@@ -14,6 +14,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -78,6 +79,7 @@ struct WORK
     int                   affPad = -1;   ///< small passive: its pad pulled to ...
     int                   affPart = -1;  ///< ... this part's ...
     int                   affOther = -1; ///< ... pad
+    bool                  decap = false; ///< a decoupling cap with its own IC pin (assignDecaps)
 };
 
 
@@ -199,6 +201,8 @@ public:
             m_work[i].affOther = bestPad;
         }
 
+        pinRules();                 // the agent's pins first: the rest is dealt round them
+        assignDecaps( largest );
         m_satellites.resize( m_parts.size() );
 
         for( size_t i = 0; i < m_parts.size(); ++i )
@@ -239,8 +243,9 @@ public:
                 p.rot = p.fixedRot & 3;
 
             // a decoupling cap: two pads, one on ground (the largest net), tied to an IC pin
-            bool decap = m_work[i].affPart >= 0 && p.pads.size() == 2
-                         && ( p.pads[0].net == largest || p.pads[1].net == largest );
+            bool decap = m_work[i].decap
+                         || ( m_work[i].affPart >= 0 && p.pads.size() == 2
+                              && ( p.pads[0].net == largest || p.pads[1].net == largest ) );
 
             if( p.flipIfSatellite && ( !m_opt.backSatellites || !decap ) )
                 p.canFlip = false;
@@ -250,6 +255,518 @@ public:
         }
 
         bucketRebuild();
+    }
+
+    /// Each decoupling capacitor gets an IC pin of its own (beta.25). Before, all the caps of a
+    /// supply went to one pad: the first of the part with the most pins on it, so four caps for
+    /// four VDD pins crowded one pin, and a second IC on the rail got none.
+    ///
+    ///   caps      C<n> with two pads, one on a ground net, the other on net N
+    ///   pins      N's power pins (by their symbol); a board without pin types: N's pads on the
+    ///             parts with 4 pads or more. Connectors and an exposed pad (unless it is the
+    ///             only one) are left out.
+    ///   shares    a cap goes to the IC of its own block when it has one on N, else to the IC
+    ///             with the fewest caps per pin; small caps first, so the bulk ones come second
+    ///   pin       the least used, then the one farthest from those that have a cap, near the
+    ///             outside (a BGA's outer balls before the inner)
+    /// Caps that are not to be moved count as having taken the pin they are at.
+    void assignDecaps( int aLargest )
+    {
+        const bool named = std::any_of( m_opt.ground.begin(), m_opt.ground.end(), []( char g ) { return g != 0; } );
+
+        auto ground = [&]( int aNet )
+        { return named ? aNet < (int) m_opt.ground.size() && m_opt.ground[aNet] : aNet == aLargest; };
+
+        struct PIN
+        {
+            int part, pad, used = 0;
+        };
+
+        std::map<int, std::vector<std::pair<int, int>>> capsOf;   // net -> (cap, its pad)
+
+        for( size_t i = 0; i < m_parts.size(); ++i )
+        {
+            const PART& p = m_parts[i];
+
+            if( !p.cap || p.pads.size() != 2 || p.pads[0].net < 0 || p.pads[1].net < 0 )
+                continue;
+
+            for( int k = 0; k < 2; ++k )
+            {
+                if( ground( p.pads[1 - k].net ) && !ground( p.pads[k].net ) )
+                    capsOf[p.pads[k].net].emplace_back( (int) i, k );
+            }
+        }
+
+        for( auto& [net, caps] : capsOf )
+        {
+            std::map<int, std::vector<PIN>> ics;   // part -> its pins on the net
+
+            for( const bool typed : { true, false } )
+            {
+                for( auto [q, b] : m_netPads[net] )
+                {
+                    const PART& ic = m_parts[q];
+
+                    if( !ic.connector && !ic.cap && ( typed ? ic.pads[b].power && ic.pads.size() >= 3 : ic.pads.size() >= 4 ) )
+                        ics[q].push_back( { q, b } );
+                }
+
+                if( !ics.empty() )
+                    break;
+            }
+
+            if( ics.empty() )
+                continue;     // (the affinity it has stays)
+
+            for( auto& [q, pins] : ics )
+            {
+                auto area = [&, part = q]( const PIN& a )
+                { return (double) m_parts[part].pads[a.pad].box.GetWidth() * m_parts[part].pads[a.pad].box.GetHeight(); };
+
+                double least = std::numeric_limits<double>::max();
+
+                for( const PIN& a : pins )
+                    least = std::min( least, area( a ) );
+
+                std::erase_if( pins, [&]( const PIN& a ) { return area( a ) >= 4 * least; } );
+            }
+
+            std::map<int, int> count;     // caps per IC
+
+            // the parts a near rule keeps the cap at: only their pins are for it, and none when
+            // they are not on this net (the rule places it then, not a pin elsewhere)
+            auto mayTake = [&]( int aCap, int aIc )
+            {
+                bool ruled = false;
+
+                for( const NEAR_RULE& rule : m_opt.nearRules )
+                {
+                    if( !rule.pins.empty() || std::find( rule.parts.begin(), rule.parts.end(), aCap ) == rule.parts.end() )
+                        continue;
+
+                    for( int other : rule.parts )
+                    {
+                        if( other == aIc )
+                            return true;
+
+                        ruled = ruled || ( other != aCap && m_parts[other].pads.size() >= 3 );
+                    }
+                }
+
+                return !ruled;
+            };
+
+            // those on the board already keep the pin they are nearest to: fixed ones, then the
+            // ones that may move (another run improves the layout, it does not deal them anew)
+            std::vector<std::pair<int, int>> todo;
+
+            auto settle = [&]( std::pair<int, int> aCap )
+            {
+                PIN*   best = nullptr;
+                double bestD = 0;
+
+                for( auto& [q, pins] : ics )
+                {
+                    if( !mayTake( aCap.first, q ) )
+                        continue;
+
+                    for( PIN& a : pins )
+                    {
+                        // a pin that has one already: 3 mm the farther
+                        const double d = ( VECTOR2D( padPos( aCap.first, aCap.second ) ) - VECTOR2D( padPos( q, a.pad ) ) ).EuclideanNorm()
+                                         + 3e6 * a.used;
+
+                        if( !best || d < bestD )
+                        {
+                            best = &a;
+                            bestD = d;
+                        }
+                    }
+                }
+
+                return std::pair( best, bestD );
+            };
+
+            auto give = [&]( std::pair<int, int> aCap, PIN& aPin )
+            {
+                aPin.used++;
+                count[aPin.part]++;
+                WORK& w = m_work[aCap.first];
+
+                if( !m_parts[aCap.first].movable )
+                    return;
+
+                w.affPart = aPin.part;
+                w.affPad = aCap.second;
+                w.affOther = aPin.pad;
+                w.decap = true;
+            };
+
+            // a near rule named its pin: that one is taken
+            for( const auto& c : caps )
+            {
+                const WORK& w = m_work[c.first];
+
+                if( !w.decap )
+                    continue;
+
+                if( auto ic = ics.find( w.affPart ); ic != ics.end() )
+                {
+                    for( PIN& a : ic->second )
+                        a.used += a.pad == w.affOther;
+
+                    count[w.affPart]++;
+                }
+            }
+
+            for( const bool fixed : { true, false } )
+            {
+                for( const auto& c : caps )
+                {
+                    const PART& p = m_parts[c.first];
+
+                    if( p.movable == fixed || m_work[c.first].decap )
+                        continue;
+
+                    const bool on = insideFor( c.first, p.pos, p.rot );
+                    auto [pin, d] = settle( c );
+
+                    // near an IC that is on the board too: within its size, or it is no layout yet
+                    if( on && pin && d < 5e6 && insideFor( pin->part, m_parts[pin->part].pos, m_parts[pin->part].rot ) )
+                        give( c, *pin );
+                    else if( !fixed )
+                        todo.push_back( c );
+                }
+            }
+
+            std::stable_sort( todo.begin(), todo.end(),
+                              [&]( const auto& a, const auto& b )
+                              {
+                                  return m_work[a.first].box[0].GetArea() < m_work[b.first].box[0].GetArea();
+                              } );
+
+            for( const auto& c : todo )
+            {
+                const int group = m_parts[c.first].group;
+                const bool own = group >= 0 && std::any_of( ics.begin(), ics.end(), [&]( const auto& e )
+                                                            { return m_parts[e.first].group == group && mayTake( c.first, e.first ); } );
+                int        ic = -1;
+                double     share = 0;
+
+                for( const auto& [q, pins] : ics )
+                {
+                    if( ( own && m_parts[q].group != group ) || !mayTake( c.first, q ) )
+                        continue;
+
+                    const double s = (double) count[q] / pins.size();
+
+                    if( ic < 0 || s < share || ( s == share && pins.size() > ics[ic].size() ) )
+                    {
+                        ic = q;
+                        share = s;
+                    }
+                }
+
+                if( ic < 0 )
+                {
+                    m_work[c.first].affPart = -1;     // the near rule alone says where
+                    continue;
+                }
+
+                std::vector<PIN>& pins = ics[ic];
+                const BOX2I&      cu = m_work[ic].cu[0];
+                int               least = std::numeric_limits<int>::max();
+                PIN*              best = nullptr;
+                double            bestScore = 0;
+
+                for( const PIN& a : pins )
+                    least = std::min( least, a.used );
+
+                for( PIN& a : pins )
+                {
+                    if( a.used != least )
+                        continue;
+
+                    const VECTOR2I at = m_work[ic].pad[0][a.pad];
+                    double score = -(double) std::min( { at.x - cu.GetLeft(), cu.GetRight() - at.x, at.y - cu.GetTop(),
+                                                         cu.GetBottom() - at.y } );
+                    double apart = std::numeric_limits<double>::max();
+
+                    for( const PIN& other : pins )
+                    {
+                        if( &other != &a && other.used > least )
+                            apart = std::min( apart, ( VECTOR2D( at ) - VECTOR2D( m_work[ic].pad[0][other.pad] ) ).EuclideanNorm() );
+                    }
+
+                    if( apart < std::numeric_limits<double>::max() )
+                        score += apart;
+
+                    if( !best || score > bestScore )
+                    {
+                        best = &a;
+                        bestScore = score;
+                    }
+                }
+
+                give( c, *best );
+            }
+        }
+    }
+
+    /// A near rule with a pin ties the small parts in it to that pin, whatever was worked out.
+    void pinRules()
+    {
+        for( const NEAR_RULE& rule : m_opt.nearRules )
+        {
+            if( rule.pins.size() != rule.parts.size() )
+                continue;
+
+            for( size_t a = 0; a < rule.parts.size(); ++a )
+            {
+                const int i = rule.parts[a];
+
+                if( !rule.pins[a].empty() || !m_parts[i].movable || m_parts[i].pads.size() > 3 )
+                    continue;
+
+                for( size_t b = 0; b < rule.parts.size(); ++b )
+                {
+                    if( rule.pins[b].empty() )
+                        continue;
+
+                    const int j = rule.parts[b], pad = rule.pins[b].front();
+
+                    for( size_t k = 0; k < m_parts[i].pads.size(); ++k )
+                    {
+                        if( m_parts[i].pads[k].net >= 0 && m_parts[i].pads[k].net == m_parts[j].pads[pad].net )
+                        {
+                            m_work[i].affPart = j;
+                            m_work[i].affPad = (int) k;
+                            m_work[i].affOther = pad;
+                            m_work[i].decap = m_work[i].decap || m_parts[i].cap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The points a near rule measures from on its part number a, against part number b: the pads
+    /// given, else (the other has pins) its pads on their net, else none: its centre
+    std::vector<int> nearPads( const NEAR_RULE& aRule, size_t a, size_t b ) const
+    {
+        if( aRule.pins.size() != aRule.parts.size() )
+            return {};
+
+        if( !aRule.pins[a].empty() )
+            return aRule.pins[a];
+
+        std::vector<int> out;
+
+        if( !aRule.pins[b].empty() )
+        {
+            const int   net = m_parts[aRule.parts[b]].pads[aRule.pins[b].front()].net;
+            const PART& p = m_parts[aRule.parts[a]];
+
+            for( size_t k = 0; k < p.pads.size(); ++k )
+            {
+                if( net >= 0 && p.pads[k].net == net )
+                    out.push_back( (int) k );
+            }
+        }
+
+        return out;
+    }
+
+    /// Whether the rule says something about its parts a and b: with pins, one of them has to have one
+    static bool nearCounts( const NEAR_RULE& aRule, size_t a, size_t b )
+    {
+        return aRule.pins.size() != aRule.parts.size() || !aRule.pins[a].empty() || !aRule.pins[b].empty();
+    }
+
+    /// The distance a near rule means between its parts a and b as they are now (nm), and between
+    /// which points
+    double nearDist( const NEAR_RULE& aRule, size_t a, size_t b, VECTOR2D* aFrom = nullptr, VECTOR2D* aTo = nullptr ) const
+    {
+        const int i = aRule.parts[a], j = aRule.parts[b];
+
+        auto points = [&]( int aPart, const std::vector<int>& aPads )
+        {
+            std::vector<VECTOR2D> out;
+
+            for( int k : aPads )
+                out.push_back( VECTOR2D( padPos( aPart, k ) ) );
+
+            if( out.empty() )
+                out.push_back( nearCentre( aPart ) );
+
+            return out;
+        };
+
+        double best = std::numeric_limits<double>::max();
+
+        for( const VECTOR2D& p : points( i, nearPads( aRule, a, b ) ) )
+        {
+            for( const VECTOR2D& q : points( j, nearPads( aRule, b, a ) ) )
+            {
+                if( const double d = ( p - q ).EuclideanNorm(); d < best )
+                {
+                    best = d;
+
+                    if( aFrom )
+                        *aFrom = p;
+
+                    if( aTo )
+                        *aTo = q;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    /// The anchor of the rule's part a, turned to aRot, that puts its point on part b's
+    VECTOR2D nearAim( const NEAR_RULE& aRule, size_t a, size_t b, int aRot ) const
+    {
+        const int              i = aRule.parts[a];
+        const std::vector<int> mine = nearPads( aRule, a, b );
+        VECTOR2D               to = nearCentre( aRule.parts[b] );
+        const int              k = at( m_parts[i], aRot );
+
+        if( aRule.pins.size() == aRule.parts.size() )
+            nearDist( aRule, a, b, nullptr, &to );
+
+        return to - ( mine.empty() ? VECTOR2D( m_work[i].cu[k].Centre() ) : VECTOR2D( m_work[i].pad[k][mine.front()] ) );
+    }
+
+    /// Why part a of the rule is no nearer to b (beta.25): how near it could be with no other part
+    /// there, and which parts are; the room kept round a fine-pitch IC, the bottom side.
+    std::string whyFar( const NEAR_RULE& aRule, size_t a, size_t b )
+    {
+        if( !m_parts[aRule.parts[a]].movable )
+            std::swap( a, b );
+
+        const int i = aRule.parts[a], j = aRule.parts[b];
+
+        if( !m_parts[i].movable )
+            return "; both stay where they are";
+
+        PART&          p = m_parts[i];
+        const VECTOR2I keepPos = p.pos;
+        const int      keepRot = p.rot;
+        double         least = std::numeric_limits<double>::max();
+        VECTOR2I       bestPos;
+        int            bestRot = keepRot;
+
+        m_onlyPart = j;
+
+        for( int rot = 0; rot < 4; ++rot )
+        {
+            VECTOR2I spot;
+
+            if( ( p.fixedRot >= 0 && rot != ( p.fixedRot & 3 ) ) || ( !m_opt.rotate && rot != keepRot ) )
+                continue;
+
+            const VECTOR2D aim = nearAim( aRule, a, b, rot );
+
+            if( !nearestLegal( i, ruleTarget( i, VECTOR2I( KiROUND( aim.x ), KiROUND( aim.y ) ), rot ), rot, spot ) )
+                continue;
+
+            p.pos = spot;
+            p.rot = rot;
+
+            if( const double d = nearDist( aRule, a, b ); d < least )
+            {
+                least = d;
+                bestPos = spot;
+                bestRot = rot;
+            }
+
+            p.pos = keepPos;
+            p.rot = keepRot;
+        }
+
+        std::string out;
+        char        buf[96];
+
+        if( least < std::numeric_limits<double>::max() )
+        {
+            std::vector<std::string> there;
+
+            for( size_t k = 0; k < m_parts.size(); ++k )
+            {
+                m_onlyPart = (int) k;
+
+                if( (int) k != i && (int) k != j && m_work[k].placed && !free( i, bestPos, bestRot ) )
+                    there.push_back( m_parts[k].ref );
+            }
+
+            if( least > aRule.maxDist + 1000 )
+                snprintf( buf, sizeof( buf ), "; %.1f mm is the least that fits here", least / 1e6 );
+            else
+                snprintf( buf, sizeof( buf ), "; %.1f mm fits there but for", least / 1e6 );
+
+            out = buf;
+
+            if( least <= aRule.maxDist + 1000 )
+            {
+                for( size_t k = 0; k < there.size() && k < 4; ++k )
+                    out += ( k ? ", " : " " ) + there[k];
+
+                if( there.empty() )
+                    out = "; pulled away by its other connections";
+                else if( there.size() > 4 )
+                    out += " +" + std::to_string( there.size() - 4 );
+            }
+        }
+
+        m_onlyPart = -1;
+
+        for( int q : { i, j } )
+        {
+            if( m_parts[q].escape > 0 && least > aRule.maxDist + 1000 )
+            {
+                snprintf( buf, sizeof( buf ), " (%.2f mm kept free round %s: escape_room)", m_parts[q].escape / 1e6, m_parts[q].ref.c_str() );
+                out += buf;
+            }
+        }
+
+        if( p.cap && !p.tht && !p.canFlip && !p.back && !m_opt.backSatellites && least > aRule.maxDist + 1000 )
+            out += "; under the pin it could be nearer: back_decaps=true";
+
+        if( aRule.pins.size() != aRule.parts.size() )
+            out += "; measured between the parts' centres (\"" + m_parts[j].ref + ".<pin>\" in refs: to that pin)";
+
+        return out;
+    }
+
+    /// What the starts are compared by, mm: wire length, the decoupling distances (twice: they are
+    /// what the caps are there for) and what the near rules are missed by
+    double score() const
+    {
+        double total = hpwl();
+
+        for( size_t i = 0; i < m_parts.size(); ++i )
+        {
+            const WORK& w = m_work[i];
+
+            if( w.decap && w.placed && m_work[w.affPart].placed )
+                total += 2.0 * ( VECTOR2D( padPos( (int) i, w.affPad ) ) - VECTOR2D( padPos( w.affPart, w.affOther ) ) ).EuclideanNorm() / 1e6;
+        }
+
+        for( const NEAR_RULE& rule : m_opt.nearRules )
+        {
+            for( size_t a = 0; a < rule.parts.size(); ++a )
+            {
+                for( size_t b = a + 1; b < rule.parts.size(); ++b )
+                {
+                    if( nearCounts( rule, a, b ) && m_work[rule.parts[a]].placed && m_work[rule.parts[b]].placed )
+                        total += 10.0 * std::max( 0.0, nearDist( rule, a, b ) - rule.maxDist ) / 1e6;
+                }
+            }
+        }
+
+        return total;
     }
 
     /// The parts as they are make a placement to compare with: every movable one on the board,
@@ -288,6 +805,7 @@ public:
     {
         RESULT res;
         res.hpwlBefore = hpwl();
+        res.scoreBefore = score();
 
         for( size_t i = 0; i < m_parts.size(); ++i )
             m_newcomer[i] = m_parts[i].movable && !insideFor( (int) i, m_parts[i].pos, m_parts[i].rot );
@@ -381,17 +899,23 @@ public:
                 {
                     int i = rule.parts[a], j = rule.parts[b];
 
-                    if( !m_work[i].placed || !m_work[j].placed )
+                    if( !m_work[i].placed || !m_work[j].placed || !nearCounts( rule, a, b ) )
                         continue;
 
-                    double d = ( nearCentre( i ) - nearCentre( j ) ).EuclideanNorm();
+                    double d = nearDist( rule, a, b );
 
                     if( d > rule.maxDist + 1000 )
                     {
-                        char buf[160];
-                        snprintf( buf, sizeof( buf ), "%s %s: %.1f mm apart (max %.1f)", m_parts[i].ref.c_str(),
-                                  m_parts[j].ref.c_str(), d / 1e6, rule.maxDist / 1e6 );
-                        res.violations.push_back( buf );
+                        // a pin given: the rule's own word for it ("U1.17")
+                        auto name = [&]( size_t k ) -> std::string
+                        {
+                            const bool pinned = k < rule.pins.size() && !rule.pins[k].empty();
+                            return pinned && k < rule.names.size() ? rule.names[k] : m_parts[rule.parts[k]].ref;
+                        };
+
+                        char buf[64];
+                        snprintf( buf, sizeof( buf ), ": %.1f mm apart (max %.1f)", d / 1e6, rule.maxDist / 1e6 );
+                        res.violations.push_back( name( a ) + " " + name( b ) + buf + whyFar( rule, a, b ) );
                     }
                 }
             }
@@ -414,6 +938,19 @@ public:
         }
 
         res.hpwlAfter = hpwl();
+        res.score = score();
+
+        for( size_t i = 0; i < m_parts.size(); ++i )
+        {
+            const WORK& w = m_work[i];
+
+            if( w.decap && w.placed && m_work[w.affPart].placed )
+                res.decaps.push_back( { (int) i, w.affPart, w.affOther,
+                                        ( VECTOR2D( padPos( (int) i, w.affPad ) ) - VECTOR2D( padPos( w.affPart, w.affOther ) ) ).EuclideanNorm() / 1e6,
+                                        m_parts[w.affPart].pads[w.affOther].power } );
+        }
+
+        std::stable_sort( res.decaps.begin(), res.decaps.end(), []( const auto& a, const auto& b ) { return a.dist > b.dist; } );
         return res;
     }
 
@@ -566,37 +1103,46 @@ private:
         const WORK& w = m_work[i];
 
         if( w.affPart >= 0 )
-            cost += 2.0 * ( padPos( i, w.affPad ) - padPos( w.affPart, w.affOther ) ).EuclideanNorm();
+            cost += pull( i ) * ( padPos( i, w.affPad ) - padPos( w.affPart, w.affOther ) ).EuclideanNorm();
 
         // what pulls other passives to this part
         for( int j : m_satellites[i] )
-            cost += 2.0 * ( padPos( j, m_work[j].affPad ) - padPos( i, m_work[j].affOther ) ).EuclideanNorm();
+            cost += pull( j ) * ( padPos( j, m_work[j].affPad ) - padPos( i, m_work[j].affOther ) ).EuclideanNorm();
 
         // near rules: every mm beyond the limit costs like 10 mm of wire
-        for( int r : m_nearOf[i] )
-        {
-            const NEAR_RULE& rule = m_opt.nearRules[r];
-            VECTOR2D         me = nearCentre( i );
-
-            for( int j : rule.parts )
-            {
-                if( j == i || !m_work[j].placed )
-                    continue;
-
-                double d = ( nearCentre( j ) - me ).EuclideanNorm();
-
-                if( d > rule.maxDist )
-                    cost += 10.0 * ( d - rule.maxDist );
-            }
-        }
+        cost += 10.0 * nearExcess( i );
 
         VECTOR2D bc;
 
-        if( blockCentre( i, bc ) )
+        // (a decoupling cap belongs at its pin, wherever its block's middle is)
+        if( !w.decap && blockCentre( i, bc ) )
             cost += m_softWeight * ( VECTOR2D( boxAt( i, m_parts[i].pos, m_parts[i].rot ).Centre() ) - bc ).EuclideanNorm();
 
         return cost;
     }
+
+    /// By how much part i misses its near rules, nm in all
+    double nearExcess( int i ) const
+    {
+        double total = 0;
+
+        for( int r : m_nearOf[i] )
+        {
+            const NEAR_RULE& rule = m_opt.nearRules[r];
+            const size_t     me = std::find( rule.parts.begin(), rule.parts.end(), i ) - rule.parts.begin();
+
+            for( size_t o = 0; o < rule.parts.size(); ++o )
+            {
+                if( o != me && m_work[rule.parts[o]].placed && nearCounts( rule, me, o ) )
+                    total += std::max( 0.0, nearDist( rule, me, o ) - rule.maxDist );
+            }
+        }
+
+        return total;
+    }
+
+    /// How much a small passive's distance to its pin weighs against wire length
+    double pull( int i ) const { return m_work[i].decap ? 4.0 : 2.0; }
 
     /// Weighted centre of what part i connects to, as an anchor position for rotation aRot.
     bool pullPoint( int i, int aRot, VECTOR2I& aOut ) const
@@ -604,11 +1150,14 @@ private:
         double      sx = 0, sy = 0, sw = 0;
         const PART& p = m_parts[i];
 
+        // a decoupling cap: its pin alone (its supply net reaches all over the board)
+        const bool pinOnly = m_work[i].decap && m_work[m_work[i].affPart].placed;
+
         for( size_t k = 0; k < p.pads.size(); ++k )
         {
             int n = p.pads[k].net;
 
-            if( n < 0 || m_weight[n] <= 0 )
+            if( n < 0 || m_weight[n] <= 0 || pinOnly )
                 continue;
 
             for( auto [q, b] : m_netPads[n] )
@@ -636,12 +1185,15 @@ private:
         // near rules: towards the other parts of the rule
         for( int r : m_nearOf[i] )
         {
-            for( int j : m_opt.nearRules[r].parts )
+            const NEAR_RULE& rule = m_opt.nearRules[r];
+            const size_t     me = std::find( rule.parts.begin(), rule.parts.end(), i ) - rule.parts.begin();
+
+            for( size_t o = 0; o < rule.parts.size(); ++o )
             {
-                if( j == i || !m_work[j].placed )
+                if( o == me || !m_work[rule.parts[o]].placed || !nearCounts( rule, me, o ) )
                     continue;
 
-                VECTOR2D want = nearCentre( j ) - VECTOR2D( m_work[i].cu[at( p, aRot )].Centre() );
+                VECTOR2D want = nearAim( rule, me, o, aRot );
                 sx += 3.0 * want.x;
                 sy += 3.0 * want.y;
                 sw += 3.0;
@@ -650,7 +1202,7 @@ private:
 
         VECTOR2D bc;
 
-        if( blockCentre( i, bc ) )
+        if( !pinOnly && blockCentre( i, bc ) )
         {
             VECTOR2D want = bc - VECTOR2D( m_work[i].box[at( p, aRot )].Centre() );
             sx += m_softWeight * want.x;
@@ -1074,7 +1626,7 @@ private:
 
         forNear( reach, [&]( int j )
         {
-            if( j == i || !m_work[j].placed )
+            if( j == i || !m_work[j].placed || ( m_onlyPart >= 0 && j != m_onlyPart ) )
                 return true;
 
             const PART& q = m_parts[j];
@@ -1171,11 +1723,14 @@ private:
 
         for( int r : m_nearOf[i] )
         {
-            for( int j : m_opt.nearRules[r].parts )
+            const NEAR_RULE& rule = m_opt.nearRules[r];
+            const size_t     me = std::find( rule.parts.begin(), rule.parts.end(), i ) - rule.parts.begin();
+
+            for( size_t o = 0; o < rule.parts.size(); ++o )
             {
-                if( j != i && m_work[j].placed )
+                if( o != me && m_work[rule.parts[o]].placed && nearCounts( rule, me, o ) )
                 {
-                    sum += nearCentre( j );
+                    sum += nearAim( rule, me, o, aRot );
                     n++;
                 }
             }
@@ -1184,7 +1739,7 @@ private:
         if( !n )
             return false;
 
-        VECTOR2D want = sum / n - VECTOR2D( m_work[i].cu[at( m_parts[i], aRot )].Centre() );
+        VECTOR2D want = sum / n;
         aOut = VECTOR2I( KiROUND( want.x ), KiROUND( want.y ) );
         return true;
     }
@@ -1560,6 +2115,53 @@ private:
         std::stable_partition( order.begin(), order.end(),
                                [&]( int i ) { return m_parts[i].edgeSide >= 0 || m_parts[i].hasRegion; } );
 
+        // decoupling caps right after their IC, before anything else takes the room at its pins;
+        // the caps of an IC that is there already after the ruled parts. Half the starts leave
+        // them for last, as the other small parts: on a full board the big ones need the room
+        // first, and a start that places more parts wins.
+        if( !( m_variant & 2 ) )
+        {
+            std::vector<int> rest, caps, done;
+
+            for( int i : order )
+                ( m_work[i].decap && m_parts[i].edgeSide < 0 && !m_parts[i].hasRegion ? caps : rest ).push_back( i );
+
+            // (small ones first: nearest to the pin)
+            std::stable_sort( caps.begin(), caps.end(),
+                              [&]( int a, int b ) { return m_work[a].box[0].GetArea() < m_work[b].box[0].GetArea(); } );
+
+            auto capsOf = [&]( auto aTake )
+            {
+                for( int c : caps )
+                {
+                    if( aTake( m_work[c].affPart ) && std::find( done.begin(), done.end(), c ) == done.end() )
+                        done.push_back( c );
+                }
+            };
+
+            bool ruledPart = true;
+
+            for( int i : rest )
+            {
+                const bool isRuled = m_parts[i].edgeSide >= 0 || m_parts[i].hasRegion;
+
+                if( ruledPart && !isRuled )
+                {
+                    // the ruled parts are all in: their caps, and those of the parts already placed
+                    capsOf( [&]( int ic ) { return m_work[ic].placed || std::find( done.begin(), done.end(), ic ) != done.end(); } );
+                    ruledPart = false;
+                }
+
+                done.push_back( i );
+
+                if( !isRuled )
+                    capsOf( [&]( int ic ) { return ic == i; } );
+            }
+
+            capsOf( []( int ) { return true; } );
+            order = std::move( done );
+        }
+
         const VECTOR2I spots[8] = { m_area.GetOrigin(),
                                     { m_area.GetRight(), m_area.GetTop() },
                                     m_area.GetEnd(),
@@ -1607,7 +2209,54 @@ private:
                 VECTOR2I spot;
                 int      rot = startRot;
 
-                if( nearestLegal( i, ruleTarget( i, tgt, startRot ), startRot, spot ) )
+                // a decoupling cap: the rotation that brings its pad nearest to the pin
+                if( m_work[i].decap && m_work[m_work[i].affPart].placed )
+                {
+                    const VECTOR2I keepPos = m_parts[i].pos;
+                    const int      keepRot = m_parts[i].rot;
+                    double         least = std::numeric_limits<double>::max();
+
+                    for( int k = 0; k < 4; ++k )
+                    {
+                        const int r = ( startRot + k ) & 3;
+                        VECTOR2I  want, here;
+
+                        if( ( k && !m_opt.rotate ) || ( m_parts[i].fixedRot >= 0 && r != ( m_parts[i].fixedRot & 3 ) ) )
+                            continue;
+
+                        // at its pin; with a near rule also where that one wants it
+                        std::vector<VECTOR2I> aims;
+
+                        if( pullPoint( i, r, want ) )
+                            aims.push_back( want );
+
+                        if( nearTarget( i, r, want ) )
+                            aims.push_back( want );
+
+                        for( const VECTOR2I& aim : aims )
+                        {
+                            if( !nearestLegal( i, ruleTarget( i, aim, r ), r, here ) )
+                                continue;
+
+                            m_parts[i].pos = here;
+                            m_parts[i].rot = r;
+                            const double d = ( VECTOR2D( padPos( i, m_work[i].affPad ) )
+                                               - VECTOR2D( padPos( m_work[i].affPart, m_work[i].affOther ) ) ).EuclideanNorm()
+                                             + 10.0 * nearExcess( i );
+                            m_parts[i].pos = keepPos;
+                            m_parts[i].rot = keepRot;
+
+                            if( d < least )
+                            {
+                                least = d;
+                                spot = here;
+                                rot = r;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                else if( nearestLegal( i, ruleTarget( i, tgt, startRot ), startRot, spot ) )
                     found = true;
 
                 for( int k = 1; k < 4 && !found && m_opt.rotate && m_parts[i].fixedRot < 0; ++k )
@@ -1828,6 +2477,7 @@ private:
     mutable unsigned                              m_stampNow = 0;
     int                                           m_maxHoleGap = 0;
     int                                           m_maxEscape = 0;
+    int                                           m_onlyPart = -1;     ///< free(): only this part is there (whyFar)
     std::vector<std::vector<int>>                 m_members;    ///< per block
     std::vector<std::vector<int>>                 m_nearOf;     ///< near rules a part is in
     bool                                          m_soft = false;
@@ -1916,7 +2566,7 @@ RESULT Place( std::vector<PART>& aParts, int aNetCount, const SHAPE_POLY_SET& aO
         const RESULT &a = results[v], &b = results[best];
 
         if( a.unplaced.size() < b.unplaced.size()
-            || ( a.unplaced.size() == b.unplaced.size() && a.hpwlAfter < b.hpwlAfter ) )
+            || ( a.unplaced.size() == b.unplaced.size() && a.score < b.score ) )
             best = v;
     }
 
@@ -1931,7 +2581,7 @@ RESULT Place( std::vector<PART>& aParts, int aNetCount, const SHAPE_POLY_SET& aO
     const RESULT& r = results[best];
 
     if( aOptions.keepBetterStart && r.startUsable
-        && ( !r.unplaced.empty() || r.hpwlAfter >= r.hpwlBefore ) )
+        && ( !r.unplaced.empty() || r.score >= r.scoreBefore ) )
     {
         RESULT kept = r;
         kept.keptStart = true;

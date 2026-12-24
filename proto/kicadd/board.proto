@@ -392,8 +392,9 @@ message RegionRule
 
 message NearRule
 {
+  // "C5", "C*", or a pin "U1.17": then nm from it to the other part's pad on its net
   repeated string refs = 1;
-  int64  max_distance  = 2;   // nm, between the centres of the parts' pads
+  int64  max_distance  = 2;   // nm, between the centres of the parts' pads (no pin given)
 }
 
 message RotationRule
@@ -448,6 +449,16 @@ message AutoPlaceResponse
   int32  tight_count = 31;         // placed pads with less than one track's room
   int32  tracks_left = 32;         // tracks / vias that were on the moved parts' pads: left where they were
   repeated string escape_rooms = 33; // the fine-pitch ICs kept an escape ring: "U1 0.75 mm (0.4 mm pitch)"
+  repeated DecapPin decap_pins = 34; // each decoupling cap placed, and the IC pin it is for; farthest first
+}
+
+message DecapPin
+{
+  string cap = 1;
+  string pin = 2;             // "U1.17"
+  string net = 3;
+  double mm  = 4;             // pad to pad
+  bool   by_net_only = 5;     // the board has no pin types for it: taken by its net
 }
 
 message FetchLcsc

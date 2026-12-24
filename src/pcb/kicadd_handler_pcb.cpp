@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <climits>
 #include <set>
+#include <regex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -8208,6 +8209,7 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
     };
 
     std::vector<std::string> keptHoles;     // mounting holes left where they are
+    bool                     sidesChange = false;   // parts asked back to the top: the board as it is does not do
 
     for( FOOTPRINT* fp : b->Footprints() )
     {
@@ -8269,6 +8271,10 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
         }
 
         bool small = fp->Pads().size() <= 3 && letters.Upper() == wxS( "C" );
+        part.cap = small;
+        static const std::set<wxString> connectors = { wxS( "J" ), wxS( "P" ), wxS( "CN" ), wxS( "CON" ), wxS( "X" ), wxS( "H" ),
+                                                       wxS( "TP" ), wxS( "JP" ), wxS( "BT" ) };
+        part.connector = connectors.count( letters.Upper() ) > 0;
 
         // sides asked for (back / back_decaps): a part on the bottom that neither names comes
         // to the top, rather than staying where an earlier placement left it
@@ -8283,6 +8289,7 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
             padBox.clear();
             shapeOf( copy.get(), part.outline, part.copper, padOffset, padBox );
             part.back = false;
+            sidesChange = true;
         }
         else if( part.movable && smd && ( backAsked || ( req.back_decaps() && small ) ) )
         {
@@ -8314,6 +8321,7 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
             }
 
             p.hole = pad->HasHole();
+            p.power = pad->GetPinType().StartsWith( wxS( "power" ) );     // power_in, power_out
 
             if( pad->GetNetCode() > 0 )
             {
@@ -8429,7 +8437,10 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
     // The agent's rules: refs may be patterns ("J*"); each must match something
     auto matching = [&]( const std::string& aPattern, std::vector<int>& aOut ) -> bool
     {
-        wxString pat = wxString::FromUTF8( aPattern );
+        // (this pattern's own matches: aOut may have others' already, and a second name that is
+        // not there was taken for one that is, beta.25)
+        wxString     pat = wxString::FromUTF8( aPattern );
+        const size_t before = aOut.size();
 
         for( size_t i = 0; i < fps.size(); ++i )
         {
@@ -8437,7 +8448,7 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
                 aOut.push_back( (int) i );
         }
 
-        return !aOut.empty();
+        return aOut.size() > before;
     };
 
     auto bad = [&]( const std::string& aMsg ) { return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, aMsg ) ); };
@@ -8590,22 +8601,170 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
     for( const kicadd::board::NearRule& r : req.near_rules() )
     {
         ap::NEAR_RULE rule;
+        std::string   missing;     // pins that are not there
         rule.maxDist = (int) std::max<int64_t>( 0, r.max_distance() );
+
+        bool pinned = false;
 
         for( const std::string& ref : r.refs() )
         {
-            if( !matching( ref, rule.parts ) )
+            const size_t first = rule.parts.size();
+            rule.label += ( rule.label.empty() ? "" : " " ) + ref;
+
+            if( matching( ref, rule.parts ) )
+            {
+                rule.pins.resize( rule.parts.size() );
+
+                for( size_t k = first; k < rule.parts.size(); ++k )
+                    rule.names.push_back( parts[rule.parts[k]].ref );
+
+                continue;
+            }
+
+            // "U1.17": the part's pad(s) of that number
+            const size_t     dot = ref.rfind( '.' );
+            std::vector<int> part;
+
+            if( dot == std::string::npos || !matching( ref.substr( 0, dot ), part ) )
                 return bad( "near rule: no footprint " + ref );
 
-            rule.label += ( rule.label.empty() ? "" : " " ) + ref;
+            if( part.size() > 1 )
+                return bad( "near rule: " + ref + ": a pin of one part (" + ref.substr( 0, dot ) + " is " + std::to_string( part.size() ) + ")" );
+
+            const wxString   number = wxString::FromUTF8( ref.substr( dot + 1 ) );
+            std::vector<int> pads;
+
+            for( size_t k = 0; k < fps[part[0]]->Pads().size(); ++k )
+            {
+                if( !number.IsEmpty() && fps[part[0]]->Pads()[k]->GetNumber() == number )
+                    pads.push_back( (int) k );
+            }
+
+            rule.parts.push_back( part[0] );
+            rule.pins.push_back( {} );
+            rule.names.push_back( ref );
+
+            if( pads.empty() )
+                missing += ( missing.empty() ? "" : ", " ) + ref;
+
+            rule.pins.back() = std::move( pads );
+            pinned = true;
         }
+
+        // the pins of the rule's ICs that the part k (all of the small ones: -1) could be meant for
+        auto pinsOnNetsOf = [&]( const ap::NEAR_RULE& aRule, size_t aPart ) -> std::string
+        {
+            std::string list;
+
+            for( size_t o = 0; o < aRule.parts.size(); ++o )
+            {
+                if( o == aPart || aRule.names[o].find( '.' ) == std::string::npos )
+                    continue;
+
+                const int   j = aRule.parts[o];
+                std::set<wxString> seen;
+
+                for( size_t p = 0; p < parts[j].pads.size() && seen.size() < 12; ++p )
+                {
+                    const int net = parts[j].pads[p].net;
+                    bool      common = false;
+
+                    for( size_t k = 0; k < aRule.parts.size(); ++k )
+                    {
+                        if( aRule.parts[k] == j || ( aPart != (size_t) -1 && k != aPart ) )
+                            continue;
+
+                        for( const ap::PAD& q : parts[aRule.parts[k]].pads )
+                            common = common || ( net >= 0 && q.net == net );
+                    }
+
+                    const PAD* pad = fps[j]->Pads()[p];
+
+                    if( common && !pad->GetNumber().IsEmpty() && seen.insert( pad->GetNumber() ).second )
+                        list += ( list.empty() ? "" : ", " ) + parts[j].ref + "." + pad->GetNumber().ToStdString( wxConvUTF8 ) + " ("
+                                + pad->GetNetname().ToStdString( wxConvUTF8 ) + ")";
+                }
+            }
+
+            return list.empty() ? "" : "; pins on its nets: " + list;
+        };
+
+        if( !missing.empty() )
+            return bad( "near rule: no pad " + missing + pinsOnNetsOf( rule, (size_t) -1 ) );
 
         if( rule.parts.size() < 2 )
             return bad( "near rule " + rule.label + ": two parts or more" );
 
+        // a pin with a part that has no pad on its net: most likely the wrong pin
+        if( pinned )
+        {
+            auto netName = [&]( int aNet )
+            {
+                for( const auto& [code, n] : netIndex )
+                {
+                    if( n == aNet )
+                        return b->FindNet( code )->GetNetname().ToStdString( wxConvUTF8 );
+                }
+
+                return std::string( "no net" );
+            };
+
+            for( size_t k = 0; k < rule.parts.size(); ++k )
+            {
+                if( !rule.pins[k].empty() )
+                    continue;
+
+                std::string pins;
+                bool        shares = false;
+
+                for( size_t o = 0; o < rule.parts.size(); ++o )
+                {
+                    if( rule.pins[o].empty() )
+                        continue;
+
+                    const int net = parts[rule.parts[o]].pads[rule.pins[o].front()].net;
+                    pins += ( pins.empty() ? "" : ", " ) + rule.names[o] + " is on " + netName( net );
+
+                    for( const ap::PAD& p : parts[rule.parts[k]].pads )
+                        shares = shares || ( net >= 0 && p.net == net );
+                }
+
+                if( !shares )
+                {
+                    std::set<std::string> own;
+
+                    for( const ap::PAD& p : parts[rule.parts[k]].pads )
+                        own.insert( netName( p.net ) );
+
+                    std::string list;
+
+                    for( const std::string& n : own )
+                        list += ( list.empty() ? "" : ", " ) + n;
+
+                    return bad( "near rule " + rule.label + ": " + pins + ", but " + parts[rule.parts[k]].ref + " has no pad there (its nets: "
+                                + list + ")" + pinsOnNetsOf( rule, k ) );
+                }
+            }
+        }
+        else
+        {
+            rule.pins.clear();
+        }
+
         opt.nearRules.push_back( std::move( rule ) );
     }
     opt.measureOnly = req.measure_only();
+
+    // the ground nets, for the decoupling capacitors
+    opt.ground.assign( netIndex.size(), 0 );
+
+    for( const auto& [code, n] : netIndex )
+    {
+        static const std::regex gnd( R"(^([ADPS]?GND.*|.*[_-]GND|GND.*|VSS.*|EARTH|0V)$)", std::regex::icase );
+        const std::string       name = b->FindNet( code )->GetNetname().ToStdString( wxConvUTF8 );
+        const size_t            slash = name.rfind( '/' );
+        opt.ground[n] = std::regex_match( slash == std::string::npos ? name : name.substr( slash + 1 ), gnd );
+    }
 
     if( const char* seed = getenv( "KICADD_AP_SEED" ) )     // benchmarks only
         opt.seed = atoi( seed );
@@ -8816,7 +8975,7 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
     // Improving is cut off after time_limit (the placement is legal from the start): fewer
     // cores make it much slower.
     opt.timeLimit = req.time_limit() > 0 ? req.time_limit() : req.time_limit() < 0 ? 0 : 10.0;
-    opt.keepBetterStart = !req.force() && !req.measure_only();
+    opt.keepBetterStart = !req.force() && !req.measure_only() && !sidesChange;
 
     // Where the parts are now counts as a placement only without overlapping courtyards (the
     // real shapes: the placer's boxes are coarser than a hand placement)
@@ -9175,6 +9334,17 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::finishAutoPlace( AUTOPLACE
 
     for( const std::string& v : res.violations )
         out.add_rule_violations( v );
+
+    // which pin each decoupling cap was placed for, worst first
+    for( const ap::RESULT::DECAP& d : res.decaps )
+    {
+        DecapPin* p = out.add_decap_pins();
+        p->set_cap( parts[d.cap].ref );
+        p->set_pin( parts[d.ic].ref + "." + fps[d.ic]->Pads()[d.pad]->GetNumber().ToStdString( wxConvUTF8 ) );
+        p->set_net( fps[d.ic]->Pads()[d.pad]->GetNetname().ToStdString( wxConvUTF8 ) );
+        p->set_mm( d.dist );
+        p->set_by_net_only( !d.typed );
+    }
 
     // an edge rule's part kept inside: the edge it ended at and which way it lies there
     const BOX2I board = aJob.outline.BBox();

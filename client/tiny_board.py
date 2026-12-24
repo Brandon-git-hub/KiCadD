@@ -5,7 +5,8 @@
     parts: [(ref, (x, y), side, [(number, (dx, dy), (w, h), net), ...]), ...]   side "F" or "B"
 
 Pads are SMD rectangles on the part's side (a part on "B" is written flipped, so its pad
-offsets are mirrored as KiCad mirrors them). Nets are made from the names used.
+offsets are mirrored as KiCad mirrors them). Nets are made from the names used. A pad may have
+a fifth item, its symbol pin's type ("power_in"), as sync_pcb writes it.
 """
 
 LAYERS = """\t(layers
@@ -29,7 +30,7 @@ LAYERS = """\t(layers
 def write(path, parts, outline=(80, 80, 140, 130)):
     nets = []
     for _, _, _, pads in parts:
-        for _, _, _, net in pads:
+        for _, _, _, net, *_ in pads:
             if net and net not in nets:
                 nets.append(net)
     code = {n: i + 1 for i, n in enumerate(nets)}
@@ -46,10 +47,11 @@ def write(path, parts, outline=(80, 80, 140, 130)):
                    f'\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 0.5 0.5)\n\t\t\t\t\t(thickness 0.1)\n\t\t\t\t)'
                    + ('\n\t\t\t\t(justify mirror)' if side == "B" else '') + '\n\t\t\t)\n\t\t)\n'
                    f'\t\t(attr smd)\n')
-        for num, (dx, dy), (w, h), net in pads:
+        for num, (dx, dy), (w, h), net, *pin in pads:
             if side == "B":
                 dx = -dx
             n = f'\n\t\t\t(net {code[net]} "{net}")' if net else ""
+            n += f'\n\t\t\t(pintype "{pin[0]}")' if pin else ""
             out.append(f'\t\t(pad "{num}" smd rect\n\t\t\t(at {dx} {dy})\n\t\t\t(size {w} {h})\n'
                        f'\t\t\t(layers "{cu}" "{mask}" "{paste}"){n}\n\t\t)\n')
         out.append('\t)\n')

@@ -511,6 +511,22 @@ From a blank project, before placing parts:
    (or lock them), then `auto_place` the rest. auto_place packs by wire length and area; it
    does not know which node is sensitive.
    `measure_only=true` reports the numbers without moving anything.
+   **Decoupling capacitors** (C* from a supply to ground) are dealt out one per power pin of the
+   ICs on that supply (the symbols' pin types; bulk ones after the small), placed right after
+   their IC, and listed: "decoupling, pad to pin, farthest first: C5 U1.17 1.9 mm, ...". It is a
+   guess from the netlist: check it against the datasheet (which pin wants which value) and move
+   one with a rule to a pin, `{"near": [{"refs": ["C5", "U1.17"], "max": 2}]}`: measured from that
+   pin to C5's pad on its net, as `audit`'s `max_decap_mm`. Without a pin (`["C5", "U1"]`) a near
+   rule measures between the parts' **centres**: 8 mm is hardly outside a 10 x 10 mm LQFP. By case:
+   - a pin that is not there, or on a net the capacitor is not on: refused, with the pins that would do;
+   - several pads with that number: the nearest; a pad with no number cannot be named: use the part;
+   - a QFN's exposed pad is not given a cap by itself (unless the supply's only pad); name it to have one there;
+   - a BGA's inner ball: from the top no nearer than the body's edge; `back_decaps=true` puts it under;
+   - on the other side of the board the distance is the one seen from above (the vias are not counted);
+   - no pin types on the board (never through `sync_pcb`): by the net alone, said.
+   A rule not met says why: "4.6 mm apart (max 2); 2.1 mm fits there but for R7, C3" (move those,
+   or fix the capacitor first), or "2.6 mm is the least that fits here" (then `escape_room`, `back_decaps`
+   or a larger `max`). The rest of the placement is applied all the same.
    Connectors (USB, RJ45, DC jack): an edge rule `{"J1": "left"}` turns one to open over that
    edge, with the footprint's own "PCB Edge" line on the board edge (KiCad's library has it for
    many connectors), else its courtyard front flush with the edge. The opening comes from that
