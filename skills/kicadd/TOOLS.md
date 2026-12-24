@@ -151,6 +151,21 @@ Arguments:
 - `detail` (boolean): List every part / violation (default: long lists cut short)
 - `nets` (strings): only these nets
 
+## add_tracks
+
+Write tracks / vias made elsewhere (an external router; inline or a JSON file) as one checked, undoable batch: any violation refuses it unless force.
+
+Write tracks and vias made elsewhere (an external router, a script) as one undoable edit, checked as one batch: against the board's copper, holes, edge, keepouts and size limits, and against each other. Any violation and nothing is written; all of them are listed (item, net, place, gap and gap needed, what it is against; for a via the nearest free spot), shorts first. force=true writes them anyway and lists them all the same. Malformed items (no such net or layer, bad points) always refuse the batch, all of them named. dry_run checks only. replace=true: the unlocked tracks and vias of the nets given here are removed in the same edit, once the new ones pass (refused: nothing has been touched); other nets and locked tracks stay. tracks: [{"net": "GND", "layer": "F.Cu", "width": 0.25, "points": [[10, 20], [15, 20], [18, 23]]}, or an arc: {net, layer, width, "start", "mid", "end"}]; vias (through only): [{"net": "GND", "at": [18, 23], "diameter": 0.6, "drill": 0.3}]; mm, Y down; a size left out is the net class's. At most 500 segments and vias in the arguments; file: the absolute path of a JSON file {"tracks": [...], "vias": [...]} with up to 20000: have the router write it, and pass the path. Over 200 violations: the first 200 here, all in a file whose path is given. Zone fills are not checked: refill_zones, then run_drc.
+
+Arguments:
+
+- `tracks` (array): [{net, layer, width, points: [[x, y], ...]}] mm
+- `vias` (array): [{net, at: [x, y], diameter, drill}] mm
+- `file` (string): absolute: JSON {tracks, vias}, up to 20000 items
+- `replace` (boolean): first remove these nets' unlocked tracks
+- `force` (boolean): write despite violations
+- `dry_run` (boolean)
+
 ## route
 
 Draw one connection like the interactive router (to a pad, a point, or the net's pour). Not an autorouter.

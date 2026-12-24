@@ -19,6 +19,7 @@
 #include <climits>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <api/pcb_context.h>
 #include <eda_draw_frame.h>
@@ -84,6 +85,7 @@
 #include <kiface_services.h>
 #include <kiway.h>
 #include <reporter.h>
+#include "pcb/kicadd_new_tracks.h"
 #include "pcb/kicadd_route.h"
 #include "pcb/kicadd_impedance.h"
 #include "pcb/kicadd_pdn.h"
@@ -438,6 +440,7 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
     registerHandler<CleanupTracks, MoveResponse>( &KICADD_HANDLER_PCB::handleCleanupTracks );
     registerHandler<RouteTrack, RouteResponse>( &KICADD_HANDLER_PCB::handleRoute );
     registerHandler<RouteShort, RouteResponse>( &KICADD_HANDLER_PCB::handleRouteShort );
+    registerHandler<AddTracks, AddTracksResponse>( &KICADD_HANDLER_PCB::handleAddTracks );
     registerHandler<Fanout, FanoutResponse>( &KICADD_HANDLER_PCB::handleFanout );
     registerHandler<StitchVias, StitchViasResponse>( &KICADD_HANDLER_PCB::handleStitchVias );
     registerHandler<Teardrops, TeardropsResponse>( &KICADD_HANDLER_PCB::handleTeardrops );
@@ -4751,6 +4754,272 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRouteShort( const HANDLE
     }
 
     commitRoutes( session.TakeAdded(), session.Replaced(), "route " + std::to_string( routed ) + " connection(s)", out );
+    return out;
+}
+
+
+HANDLER_RESULT<AddTracksResponse> KICADD_HANDLER_PCB::handleAddTracks( const HANDLER_CONTEXT<AddTracks>& aCtx )
+{
+    if( std::optional<ApiResponseStatus> wait = busy() )
+        return tl::unexpected( *wait );
+
+    BOARD* b = board();
+
+    if( !b )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no board loaded" ) );
+
+    const AddTracks&             req = aCtx.Request;
+    const BOARD_DESIGN_SETTINGS& bds = b->GetDesignSettings();
+    AddTracksResponse            out;
+
+    if( !bds.m_DRCEngine )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "the board's design rules are not loaded" ) );
+
+    // --- the items, every one that cannot be made named (all, not the first)
+    std::vector<NETINFO_ITEM*> nets;
+    std::vector<PCB_LAYER_ID>  layers;
+    std::vector<std::string>   netErrors( req.nets_size() );
+
+    for( int i = 0; i < req.nets_size(); ++i )
+    {
+        NETINFO_ITEM* net = kicadd::FindNetLoose( *b, req.nets( i ), &netErrors[i] );
+        nets.push_back( net && net->GetNetCode() > 0 ? net : nullptr );
+
+        if( !nets.back() && netErrors[i].empty() )
+            netErrors[i] = "no net " + req.nets( i );
+    }
+
+    for( const std::string& name : req.layers() )
+    {
+        const int id = b->GetLayerID( wxString::FromUTF8( name ) );
+        layers.push_back( id >= 0 && IsCopperLayer( id ) && b->IsLayerEnabled( ToLAYER_ID( id ) ) ? ToLAYER_ID( id )
+                                                                                                 : UNDEFINED_LAYER );
+    }
+
+    std::vector<std::unique_ptr<PCB_TRACK>> made;
+    std::vector<std::pair<bool, int>>       source;   // made[i]: a via?, its index in the request
+    constexpr int64_t                       FURTHEST = 1000000000;   // 1 m: past it a unit mistake
+
+    auto bad = [&]( bool aVia, int aIndex, const std::string& aWhy )
+    {
+        out.add_bad( std::string( aVia ? "vias[" : "tracks[" ) + std::to_string( aIndex ) + "]: " + aWhy );
+    };
+
+    auto netFor = [&]( bool aVia, int aIndex, int aNet ) -> NETINFO_ITEM*
+    {
+        if( aNet < 0 || aNet >= (int) nets.size() )
+            bad( aVia, aIndex, "no net given" );
+        else if( !nets[aNet] )
+            bad( aVia, aIndex, netErrors[aNet] );
+        else
+            return nets[aNet];
+
+        return nullptr;
+    };
+
+    for( int i = 0; i < req.tracks_size(); ++i )
+    {
+        const NewTrack& t = req.tracks( i );
+        NETINFO_ITEM*   net = netFor( false, i, t.net() );
+        const bool      layerOk = t.layer() >= 0 && t.layer() < (int) layers.size() && layers[t.layer()] != UNDEFINED_LAYER;
+
+        if( !layerOk )
+            bad( false, i, "no copper layer " + ( t.layer() >= 0 && t.layer() < req.layers_size() ? req.layers( t.layer() )
+                                                                                                  : std::string( "given" ) ) );
+
+        std::vector<VECTOR2I> points;
+        bool                  inside = true;
+
+        for( int k = 0; k + 1 < t.xy_size(); k += 2 )
+        {
+            inside = inside && std::llabs( t.xy( k ) ) <= FURTHEST && std::llabs( t.xy( k + 1 ) ) <= FURTHEST;
+            points.emplace_back( (int) std::clamp( (int64_t) t.xy( k ), -FURTHEST, FURTHEST ),
+                                 (int) std::clamp( (int64_t) t.xy( k + 1 ), -FURTHEST, FURTHEST ) );
+        }
+
+        if( !inside )
+            bad( false, i, "a point over 1 m from the origin (points are in mm)" );
+        else if( t.arc() ? points.size() != 3 : points.size() < 2 )
+            bad( false, i, t.arc() ? "an arc needs start, mid and end" : "two points or more" );
+        else if( std::adjacent_find( points.begin(), points.end() ) != points.end() )
+            bad( false, i, "two points in a row are the same (@" + ptText( *std::adjacent_find( points.begin(), points.end() ) ) + ")" );
+
+        if( !net || !layerOk || !inside || points.size() < 2 )
+            continue;
+
+        const NETCLASS* nc = net->GetNetClass();
+        const int width = t.width() > 0 ? t.width() : nc && nc->HasTrackWidth() ? nc->GetTrackWidth() : bds.GetCurrentTrackWidth();
+
+        auto keep = [&]( PCB_TRACK* aTrack )
+        {
+            aTrack->SetWidth( width );
+            aTrack->SetLayer( layers[t.layer()] );
+            aTrack->SetNet( net );
+            made.emplace_back( aTrack );
+            source.emplace_back( false, i );
+        };
+
+        if( t.arc() && points.size() == 3 )
+        {
+            SHAPE_ARC arc( points[0], points[1], points[2], 0 );
+            keep( new PCB_ARC( b, &arc ) );
+        }
+        else
+        {
+            for( size_t k = 1; k < points.size(); ++k )
+            {
+                PCB_TRACK* seg = new PCB_TRACK( b );
+                seg->SetStart( points[k - 1] );
+                seg->SetEnd( points[k] );
+                keep( seg );
+            }
+        }
+    }
+
+    out.set_segments( (int) made.size() );
+
+    for( int i = 0; i < req.vias_size(); ++i )
+    {
+        const NewVia& v = req.vias( i );
+        NETINFO_ITEM* net = netFor( true, i, v.net() );
+
+        if( std::llabs( v.x() ) > FURTHEST || std::llabs( v.y() ) > FURTHEST )
+        {
+            bad( true, i, "over 1 m from the origin (at is in mm)" );
+            continue;
+        }
+
+        if( !net )
+            continue;
+
+        const NETCLASS* nc = net->GetNetClass();
+        const int dia = v.diameter() > 0 ? v.diameter() : nc && nc->HasViaDiameter() ? nc->GetViaDiameter() : bds.GetCurrentViaSize();
+        const int drill = v.drill() > 0 ? v.drill() : nc && nc->HasViaDrill() ? nc->GetViaDrill() : bds.GetCurrentViaDrill();
+
+        if( drill >= dia )
+        {
+            bad( true, i, "drill " + mmText( drill ) + " is not smaller than the diameter " + mmText( dia ) );
+            continue;
+        }
+
+        PCB_VIA* via = new PCB_VIA( b );
+        via->SetPosition( VECTOR2I( (int) v.x(), (int) v.y() ) );
+        via->SetWidth( PADSTACK::TEMP_ALL_LAYERS, dia );
+        via->SetDrill( drill );
+        via->SetNet( net );
+        via->SetViaType( VIATYPE::THROUGH );   // before SetLayerPair
+        via->SetLayerPair( F_Cu, B_Cu );
+        made.emplace_back( via );
+        source.emplace_back( true, i );
+        out.set_vias( out.vias() + 1 );
+    }
+
+    if( !out.bad().empty() )
+        return out;
+
+    if( made.empty() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no tracks and no vias given" ) );
+
+    // --- replace: the tracks of these nets go in the same edit; until then nothing is touched
+    std::vector<PCB_TRACK*>               goes;
+    std::unordered_set<const BOARD_ITEM*> gone;
+    std::map<int, NetTracks>              perNet;
+
+    for( const std::unique_ptr<PCB_TRACK>& t : made )
+    {
+        NetTracks& n = perNet[t->GetNetCode()];
+        n.set_net( t->GetNetname().ToStdString( wxConvUTF8 ) );
+        n.set_added( n.added() + 1 );
+    }
+
+    if( req.replace() )
+    {
+        for( PCB_TRACK* t : b->Tracks() )
+        {
+            auto it = perNet.find( t->GetNetCode() );
+
+            if( it == perNet.end() )
+                continue;
+
+            if( t->IsLocked() )
+            {
+                out.set_locked_kept( out.locked_kept() + 1 );
+                continue;
+            }
+
+            goes.push_back( t );
+            gone.insert( t );
+            it->second.set_removed( it->second.removed() + 1 );
+        }
+
+        for( const auto& [code, n] : perNet )
+            *out.add_replaced() = n;
+    }
+
+    // --- the rules, the whole batch
+    std::vector<PCB_TRACK*> fresh;
+
+    for( const std::unique_ptr<PCB_TRACK>& t : made )
+        fresh.push_back( t.get() );
+
+    {
+        kicadd::NEW_TRACK_CHECK check( b, fresh, gone );
+        std::set<std::tuple<int, bool, int, std::string>> said;   // one per item given, kind and other
+        std::map<int, std::pair<bool, std::optional<VECTOR2I>>> spots;
+
+        for( kicadd::NEW_TRACK_CHECK::VIOLATION& v : check.Run() )
+        {
+            const auto [aVia, aIndex] = source[v.a];
+            const auto other = v.b >= 0 ? source[v.b] : std::pair( false, -1 );
+
+            // the segments of one polyline against the same thing: its worst (they come first)
+            if( !said.emplace( (int) v.drc.type() * 2 + aVia, other.first, aIndex,
+                               v.b >= 0 ? std::to_string( other.second ) : v.drc.b_id() + v.drc.b() )
+                         .second )
+                continue;
+
+            AddTracksViolation* a = out.add_violations();
+            *a->mutable_drc() = v.drc;
+            a->set_a_via( aVia );
+            a->set_a( aIndex );
+
+            if( v.b >= 0 )
+            {
+                a->set_b_new( true );
+                a->set_b_via( other.first );
+                a->set_b( other.second );
+            }
+
+            // where the via would do: for the first 10 vias at fault
+            if( aVia && v.drc.type() != DT_VIA_SIZE && ( spots.count( v.a ) || spots.size() < 10 ) )
+            {
+                if( !spots.count( v.a ) )
+                    spots[v.a] = { true, check.FreeSpot( v.a, 3000000 ) };
+
+                a->set_searched( true );
+
+                if( const std::optional<VECTOR2I>& p = spots[v.a].second )
+                {
+                    a->mutable_free()->set_x( p->x );
+                    a->mutable_free()->set_y( p->y );
+                }
+            }
+        }
+    }
+
+    out.mutable_edit()->set_dry_run( req.dry_run() );
+
+    if( req.dry_run() || ( !out.violations().empty() && !req.force() ) )
+    {
+        fillUnconnected( *out.mutable_edit(), unconnectedNow( b, m_deferMinPads ) );
+        return out;
+    }
+
+    commitRoutes( std::move( made ), goes,
+                  ( req.replace() ? "replace tracks of " + std::to_string( perNet.size() ) + " net(s): " : std::string() )
+                          + "add " + std::to_string( out.segments() ) + " track(s), " + std::to_string( out.vias() ) + " via(s)",
+                  *out.mutable_edit() );
+    out.set_written( true );
     return out;
 }
 

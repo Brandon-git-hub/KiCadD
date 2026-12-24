@@ -114,7 +114,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 | 開關 KiCad | `launch_kicad`：在 kicadd-mcp 的 socket 上啟動 headless 伺服器，或桌面版（帶 `.kicad_pro` 時開專案視窗與 PCB、電路圖編輯器，板子與電路圖工具都能用；只有 `.kicad_pcb` 時單開 PCB 編輯器）；`close_kicad`：關掉它啟動的那一個，有未存檔修改就拒絕，除非 `discard=true` |
 | 電路圖到 PCB | `sync_pcb`（照 UUID 對應，重新編號的零件原地改名）、`auto_place`（依連線擺放、去耦電容靠 IC，可設分群和擺件規則；USB、RJ45、DC 插座等連接器可依板邊規則朝外伸出板框） |
 | PCB 編輯 | 查詢、移動、翻面、新增 / 刪除封裝、`pcb_set_fields`、`delete_tracks`、`pcb_shapes`（板子層級的圖形與文字：Edge.Cuts、絲印、Fab 的線 / 弧 / 圓 / 矩形 / 多邊形，增刪改、整區平移；改板框時，外框等於舊板框的鋪銅會跟著改）、`board_outline`（矩形 / 圓 / 帶圓角的多邊形，例如 Type-C 板舌）、`board_setup`（疊層，或 JLCPCB 的阻抗疊層）、`set_rules`（網路類別、JLCPCB 製程預設、依電流算線寬、依阻抗算線寬 / 差分間距）、`impedance`（各銅層的控制阻抗線寬）、`zones` |
-| 佈線（逐條） | `route`（一條線，可以指定經過點和換層位置）、`route_short`、`fanout`、`stitch_vias`、`teardrops` |
+| 佈線（逐條） | `route`（一條線，可以指定經過點和換層位置）、`route_short`、`fanout`、`stitch_vias`、`teardrops`；`add_tracks` 寫入外部佈線器（或腳本）算好的走線和過孔：整批檢查，有違規就不寫入並列出全部，一次復原 |
 | 審查與出廠 | `audit`（去耦、電源、ESD、電流對線寬、電壓對間距、絲印、測試點、參考平面：跨分割、平面缺口、回流地孔；差分對 skew / 耦合間距 / 未耦合長度與等長群組（只檢查，不繞線）；電源軌 DC 壓降（鋪銅、走線、過孔的電阻網路，最差負載、損耗分佈、最忙過孔）；平行走線串擾初篩（同層間距小於 3H 的耦合長度）；沿線阻抗剖面（每段依線寬、層與上下實際的銅算 Z0 / 差分對 Zdiff，與目標阻抗比對）；不給門檻時只回總覽，門檻由 agent 依網路萬用字元指定 mm）、`run_drc`、`board_diff`、`silk_tidy`、`board_render`（`marks` 標示熱點）、`export_fab`（先跑 DRC，再輸出 Gerber、鑽孔、BOM、CPL） |
 | 讀電路圖 PDF | 沒有設計檔也能讀別人的電路圖 PDF（任何 EDA 匯出的；不必開專案）：`pdf_open`（頁面、文字層、顏色各畫什麼）、`pdf_find`（找文字和它的位置）、`pdf_render`（把一塊區域畫成圖給 Agent 看）、`pdf_nets`（從圖面重建零件、腳位、網路，並列出要人工確認的地方）。這是依圖面重建，不是原始設計：有疑問先 `pdf_find` 找座標、再 `pdf_render` 放大看。掃描檔沒有文字層，只能看圖（沒有 OCR）；字型對應表壞掉的文字（常見於中文字型）會顯示成 `�` 並標註 |
 | 協同 | Agent 的每次修改都是編輯器的一筆提交，可以按 Ctrl+Z 撤回；Agent 也有自己的 `undo` / `redo` / `sch_undo` / `sch_redo`。你正在用互動工具（走線、畫線、對話框）時，Agent 的修改會被擋下。`batch` 一次跑多個工具。 |

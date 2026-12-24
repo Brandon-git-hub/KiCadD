@@ -133,7 +133,7 @@ def main():
         mcp.close()
         server.stop()
 
-    print("PASS" if not FAILS else f"{len(FAILS)} FAILED: " + "; ".join(FAILS))
+    print("\nRESULT:", "PASS" if not FAILS else f"FAIL ({len(FAILS)})")
     return 1 if FAILS else 0
 
 

@@ -653,6 +653,19 @@ length matching, dense escapes).
    out of the pin, then a via, often in the pad ring between the pins and the exposed pad
    (`query_area via_net` lists such spots, marked `*`); a smaller via helps (JLC: 0.45 / 0.2 mm,
    `set_rules` via_diameter / via_drill).
+   **An external router's result** (or tracks a script worked out): `add_tracks`, not an edit of
+   the .kicad_pcb (that needs a reload and loses the board's undo). Have the router write a JSON
+   file `{"tracks": [{"net", "layer", "width", "points": [[x, y], ...]}], "vias": [{"net", "at",
+   "diameter", "drill"}]}` (mm, Y down; sizes left out are the net class's) and pass its absolute
+   path as `file`: up to 20000 segments and vias, against 500 in the arguments. The whole batch is
+   checked against the board and itself; with any violation nothing is written and all of them are
+   listed (`tracks[17] /USB_D+ F.Cu @12.5,40: 0.08 mm to pad U1.7 [GND] (needs 0.15)`): fix those
+   items and send it again. Over 200: "N violations in all (the first 200 shown, the full list:
+   <path>)", read that file. `replace=true` swaps the unlocked tracks of just the nets in the
+   batch in the same undo step, and only once the new ones pass, so a refused batch leaves the old
+   routing whole: use it to re-route. `force=true` writes despite violations and still lists them:
+   only for work in progress, and say so to the user. Then `refill_zones` and `run_drc` (zone
+   fills are not checked before).
 7. Rip-up: `delete_tracks` filters narrow each other (`nets: ["GND"], region: [...]` deletes
    only GND inside the box). The reply lists what went, per net: check it before going on
    (`undo` brings it back).
@@ -848,6 +861,6 @@ answer: when the next call depends on a result, make separate calls.
 
 ## Not available (say so instead of improvising)
 
-Autorouting a whole board, differential pairs, length tuning, pushing (shoving) existing tracks;
+Autorouting a whole board (an external router's result can be written: `add_tracks`), differential pairs, length tuning, pushing (shoving) existing tracks;
 PCB or assembly price quotes; STEP export (3D models are VRML only). For those, the user works in
 the editor or on the manufacturer's site.

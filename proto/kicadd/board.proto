@@ -531,6 +531,9 @@ enum DrcType
   DT_EDGE_CLEARANCE    = 5;   // copper closer to Edge.Cuts / Margin than copper_edge_clearance
   DT_COPPER_OUTSIDE_BOARD = 6;  // copper entirely outside the board outline (a == b)
   DT_HOLE_TO_HOLE      = 7;   // two drilled holes closer than hole_to_hole (route / fanout vias)
+  DT_KEEPOUT           = 8;   // in a rule area that allows none (add_tracks)
+  DT_TRACK_WIDTH       = 9;   // narrower / wider than the rules allow (add_tracks)
+  DT_VIA_SIZE          = 10;  // diameter, drill or annular ring under the limit; b says which (add_tracks)
 }
 
 message DrcViolation
@@ -1226,6 +1229,70 @@ message RouteResponse
   repeated string       large_included   = 9;   // large nets counted: "GND 24"
   repeated string       skipped_poured   = 10;  // route_short: nets left to their zone, "GND (B.Cu, F.Cu)"
   repeated string       skipped_nets     = 11;  // route_short: nets matched by skip_nets
+}
+
+// Tracks and vias made elsewhere (an external router's result), checked as one batch and written
+// as one undoable edit: all of it or nothing. Any violation refuses it unless force; what is
+// malformed (AddTracksResponse.bad) always does. Names are tables, so that 20000 items fit in
+// one message. Returns AddTracksResponse
+message AddTracks
+{
+  repeated string nets    = 1;
+  repeated string layers  = 2;
+  repeated NewTrack tracks = 3;
+  repeated NewVia  vias   = 4;
+  bool replace = 5;   // the unlocked tracks and vias of the nets given here go, in the same edit
+  bool force   = 6;
+  bool dry_run = 7;
+}
+
+message NewTrack
+{
+  int32 net   = 1;            // index into nets
+  int32 layer = 2;            // index into layers
+  int32 width = 3;            // nm; 0: the net class's
+  bool  arc   = 4;            // xy is start, mid, end; else a polyline
+  repeated sint64 xy = 5;     // nm: x, y, x, y ...
+}
+
+message NewVia                // through vias only
+{
+  int32  net      = 1;
+  int32  diameter = 2;        // nm; 0: the net class's
+  int32  drill    = 3;
+  sint64 x        = 4;
+  sint64 y        = 5;
+}
+
+message AddTracksViolation
+{
+  DrcViolation drc = 1;
+  bool  a_via = 2;            // of vias (else of tracks) ...
+  int32 a     = 3;            // ... this one
+  bool  b_new = 4;            // the other item is one of the batch too:
+  bool  b_via = 5;
+  int32 b     = 6;
+  Point free  = 7;            // a via: the nearest place it would break nothing (the first ones only)
+  bool  searched = 8;         // looked for one (free unset: none within 3 mm)
+}
+
+message AddTracksResponse
+{
+  repeated string bad = 1;                       // "vias[3]: no net FOO": nothing was checked further
+  repeated AddTracksViolation violations = 2;    // all of them, shorts first
+  bool   written   = 3;
+  int32  segments  = 4;                          // (and arcs) of the batch
+  int32  vias      = 5;
+  repeated NetTracks replaced = 6;               // replace: what went, per net of the batch
+  int32  locked_kept = 7;                        // replace: locked ones of these nets, kept
+  RouteResponse edit = 8;                        // the unconnected count, the undo label
+}
+
+message NetTracks
+{
+  string net      = 1;
+  int32  removed  = 2;        // tracks, arcs and vias
+  int32  added    = 3;
 }
 
 // Route the unrouted connections of refs / nets up to max_length, shortest first, each as

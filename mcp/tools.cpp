@@ -1058,6 +1058,344 @@ TOOL_RESULT routeTrack( IPC_CLIENT& aIpc, const json& aArgs )
 }
 
 
+/// add_tracks: an external router's result (inline, or a JSON file of the same shape) to one
+/// AddTracks request. What is malformed is listed in full, as violations are.
+TOOL_RESULT addTracks( IPC_CLIENT& aIpc, const json& aArgs )
+{
+    namespace fs = std::filesystem;
+    constexpr int INLINE = 500, IN_FILE = 20000;    // INLINE as batch's calls
+    constexpr int SHOWN = 200;
+
+    json              doc = aArgs;
+    const std::string file = aArgs.value( "file", std::string() );
+
+    if( !file.empty() )
+    {
+        if( aArgs.contains( "tracks" ) || aArgs.contains( "vias" ) )
+            return error( "give file, or tracks / vias, not both" );
+
+        std::error_code ec;
+
+        if( !fs::path( file ).is_absolute() )
+            return error( "file: an absolute path (" + file + ")" );
+
+        if( !fs::is_regular_file( file, ec ) )
+            return error( "no such file: " + file );
+
+        if( fs::file_size( file, ec ) > 64 * 1024 * 1024 )
+            return error( "file: over 64 MB, not a list of at most " + std::to_string( IN_FILE ) + " tracks and vias" );
+
+        std::ifstream in( file, std::ios::binary );
+        doc = json::parse( in, nullptr, false );
+
+        if( !doc.is_object() || !( doc.contains( "tracks" ) || doc.contains( "vias" ) ) )
+            return error( file + ": a JSON object {\"tracks\": [{net, layer, width, points: [[x, y], ...]}], \"vias\": [{net, at: "
+                                 "[x, y], diameter, drill}]} (mm)" );
+    }
+
+    kb::AddTracks              req;
+    std::map<std::string, int> nets, layers;
+    std::vector<std::string>   bad;
+    int                        count = 0;
+
+    auto nm = []( const json& v ) { return (int64_t) std::llround( std::clamp( v.get<double>(), -9e3, 9e3 ) * 1e6 ); };
+    auto isPoint = []( const json& p ) { return p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number(); };
+
+    auto named = [&]( const json& aItem, const char* aKey, const std::string& aAt, std::map<std::string, int>& aTable ) -> int
+    {
+        if( !aItem.contains( aKey ) || !aItem[aKey].is_string() || aItem[aKey].get_ref<const std::string&>().empty() )
+        {
+            bad.push_back( aAt + ": " + aKey + " (a name) is required" );
+            return -1;
+        }
+
+        return aTable.try_emplace( aItem[aKey].get<std::string>(), (int) aTable.size() ).first->second;
+    };
+
+    auto size = [&]( const json& aItem, const char* aKey, const std::string& aAt ) -> int
+    {
+        if( !aItem.contains( aKey ) || aItem[aKey].is_null() )
+            return 0;
+
+        if( !aItem[aKey].is_number() || aItem[aKey].get<double>() <= 0 || aItem[aKey].get<double>() > 100 )
+        {
+            bad.push_back( aAt + ": " + aKey + ": mm above 0; got " + aItem[aKey].dump().substr( 0, 40 ) );
+            return 0;
+        }
+
+        return (int) nm( aItem[aKey] );
+    };
+
+    auto onlyKeys = [&]( const json& aItem, std::initializer_list<const char*> aKeys, const std::string& aAt )
+    {
+        for( const auto& [key, v] : aItem.items() )
+        {
+            if( std::none_of( aKeys.begin(), aKeys.end(), [&]( const char* k ) { return key == k; } ) )
+                bad.push_back( aAt + ": unknown key \"" + key + "\"" );
+        }
+    };
+
+    for( const char* list : { "tracks", "vias" } )
+    {
+        if( doc.contains( list ) && !doc[list].is_array() )
+            return error( std::string( list ) + ": an array" );
+    }
+
+    for( const json& t : doc.value( "tracks", json::array() ) )
+    {
+        const std::string at = "tracks[" + std::to_string( req.tracks_size() ) + "]";
+        kb::NewTrack&     n = *req.add_tracks();
+
+        if( !t.is_object() )
+        {
+            bad.push_back( at + ": an object {net, layer, width, points}" );
+            continue;
+        }
+
+        onlyKeys( t, { "net", "layer", "width", "points", "start", "mid", "end" }, at );
+        n.set_net( named( t, "net", at, nets ) );
+        n.set_layer( named( t, "layer", at, layers ) );
+        n.set_width( size( t, "width", at ) );
+
+        json points = t.value( "points", json() );
+
+        if( t.contains( "mid" ) )
+        {
+            n.set_arc( true );
+            points = json::array( { t.value( "start", json() ), t["mid"], t.value( "end", json() ) } );
+        }
+        else if( points.is_null() && t.contains( "start" ) && t.contains( "end" ) )
+            points = json::array( { t["start"], t["end"] } );
+
+        if( !points.is_array() || points.size() < 2 || !std::all_of( points.begin(), points.end(), isPoint ) )
+        {
+            bad.push_back( at + ": points [[x, y], [x, y], ...] in mm (an arc: start, mid, end)" );
+            continue;
+        }
+
+        for( const json& p : points )
+        {
+            n.add_xy( nm( p[0] ) );
+            n.add_xy( nm( p[1] ) );
+        }
+
+        count += n.arc() ? 1 : (int) points.size() - 1;
+    }
+
+    for( const json& v : doc.value( "vias", json::array() ) )
+    {
+        const std::string at = "vias[" + std::to_string( req.vias_size() ) + "]";
+        kb::NewVia&       n = *req.add_vias();
+
+        if( !v.is_object() )
+        {
+            bad.push_back( at + ": an object {net, at, diameter, drill}" );
+            continue;
+        }
+
+        if( v.contains( "layers" ) || v.contains( "type" ) )
+            bad.push_back( at + ": through vias only (blind, buried and micro vias are not supported)" );
+        else
+            onlyKeys( v, { "net", "at", "diameter", "drill" }, at );
+
+        n.set_net( named( v, "net", at, nets ) );
+        n.set_diameter( size( v, "diameter", at ) );
+        n.set_drill( size( v, "drill", at ) );
+
+        if( !v.contains( "at" ) || !isPoint( v["at"] ) )
+        {
+            bad.push_back( at + ": at [x, y] in mm" );
+            continue;
+        }
+
+        n.set_x( nm( v["at"][0] ) );
+        n.set_y( nm( v["at"][1] ) );
+        count++;
+    }
+
+    if( req.tracks_size() + req.vias_size() == 0 )
+        return error( "nothing to add: tracks [{net, layer, width, points: [[x, y], ...]}], vias [{net, at: [x, y], diameter, drill}], or "
+                      "file with both" );
+
+    if( const int most = file.empty() ? INLINE : IN_FILE; count > most )
+        return error( "nothing written: " + std::to_string( count ) + " track segments and vias, at most " + std::to_string( most )
+                      + ( file.empty() ? " in the arguments (file: up to " + std::to_string( IN_FILE ) + ")"
+                                       : " in a file: split it by net" ) );
+
+    // every malformed item, the first SHOWN of them in the answer
+    auto malformed = [&]( const std::vector<std::string>& aBad )
+    {
+        std::string s = "nothing written: " + std::to_string( aBad.size() ) + " item(s) malformed (force does not apply): " + aBad.front() + "\n";
+
+        for( size_t i = 1; i < aBad.size() && i < (size_t) SHOWN; ++i )
+            s += "  " + aBad[i] + "\n";
+
+        if( aBad.size() > (size_t) SHOWN )
+            s += "  ... " + std::to_string( aBad.size() - SHOWN ) + " more\n";
+
+        return error( s );
+    };
+
+    if( !bad.empty() )
+        return malformed( bad );
+
+    for( auto [table, field] : { std::pair( &nets, req.mutable_nets() ), std::pair( &layers, req.mutable_layers() ) } )
+    {
+        std::vector<std::string> names( table->size() );
+
+        for( const auto& [name, i] : *table )
+            names[i] = name;
+
+        for( std::string& name : names )
+            *field->Add() = std::move( name );
+    }
+
+    const bool force = aArgs.value( "force", false ), dry = aArgs.value( "dry_run", false ), replace = aArgs.value( "replace", false );
+    req.set_replace( replace );
+    req.set_force( force );
+    req.set_dry_run( dry );
+
+    kb::AddTracksResponse r;
+    std::string           err;
+
+    if( !aIpc.Call( req, r, err ) )
+        return error( err );
+
+    if( !r.bad().empty() )
+        return malformed( { r.bad().begin(), r.bad().end() } );
+
+    // --- the answer: its first line says it all (batch keeps only that)
+    const int                  total = r.violations_size();
+    std::map<std::string, int> kinds;
+
+    auto kindOf = []( kb::DrcType t ) -> std::string
+    {
+        switch( t )
+        {
+        case kb::DT_SHORT:                return "short";
+        case kb::DT_CLEARANCE:            return "clearance";
+        case kb::DT_HOLE_CLEARANCE:       return "hole_clearance";
+        case kb::DT_HOLE_TO_HOLE:         return "hole_to_hole";
+        case kb::DT_EDGE_CLEARANCE:       return "edge";
+        case kb::DT_COPPER_OUTSIDE_BOARD: return "outside_board";
+        case kb::DT_KEEPOUT:              return "keepout";
+        case kb::DT_TRACK_WIDTH:          return "track_width";
+        case kb::DT_VIA_SIZE:             return "via_size";
+        default:                          return "other";
+        }
+    };
+
+    auto itemOf = []( bool aVia, int aIndex ) { return std::string( aVia ? "vias[" : "tracks[" ) + std::to_string( aIndex ) + "]"; };
+
+    auto rowOf = [&]( const kb::AddTracksViolation& v )
+    {
+        const kb::DrcViolation& d = v.drc();
+        const std::string       other = v.b_new() ? itemOf( v.b_via(), v.b() ) + " " + d.net_b() : d.b();
+        const std::string       need = " (needs " + mm( d.required() ) + ")";
+        std::string s = itemOf( v.a_via(), v.a() ) + " " + d.net_a() + " " + ( d.layer().empty() ? "" : d.layer() + " " ) + "@" + pt( d.pos() ) + ": ";
+
+        switch( d.type() )
+        {
+        case kb::DT_SHORT:                s += "SHORT with " + other; break;
+        case kb::DT_HOLE_CLEARANCE:       s += mm( d.actual() ) + " mm between copper and hole, " + other + need; break;
+        case kb::DT_HOLE_TO_HOLE:         s += "hole " + mm( d.actual() ) + " mm from the hole of " + other + need; break;
+        case kb::DT_COPPER_OUTSIDE_BOARD: s += d.b(); break;
+        case kb::DT_KEEPOUT:              s += "in " + d.b(); break;
+        case kb::DT_TRACK_WIDTH:
+        case kb::DT_VIA_SIZE:             s += d.b() + " " + mm( d.actual() ) + need; break;
+        default:                          s += mm( d.actual() ) + " mm to " + other + need; break;
+        }
+
+        if( v.has_free() )
+            s += "; nearest free: " + pt( v.free() );
+        else if( v.searched() )
+            s += "; no free spot within 3 mm";
+
+        return s;
+    };
+
+    for( const kb::AddTracksViolation& v : r.violations() )
+        kinds[kindOf( v.drc().type() )]++;
+
+    std::string sum;
+
+    for( const auto& [k, n] : kinds )
+        sum += ( sum.empty() ? "" : ", " ) + k + " " + std::to_string( n );
+
+    const std::string what = std::to_string( r.segments() ) + " track segment(s), " + std::to_string( r.vias() ) + " via(s)";
+    const std::string found = std::to_string( total ) + " violation(s) (" + sum + ")";
+    std::string       s;
+
+    if( r.written() )
+        s = total ? "warning: wrote " + what + " WITH " + found + ", as force=true asked" : "wrote " + what + ", no violations";
+    else if( dry )
+        s = "dry run, nothing written: " + what + ", " + ( total ? found : std::string( "no violations" ) );
+    else
+        s = "nothing written: " + found + " in " + what + "; the board is as it was (force=true writes them anyway)";
+
+    if( r.written() )
+        s += "; " + unconnectedOf( r.edit() ) + "; undo: \"" + r.edit().history_label() + "\"";
+
+    s += "\n";
+
+    // the whole list to a file when it is longer than an answer should be
+    if( total > SHOWN )
+    {
+        json all = json::array();
+
+        for( const kb::AddTracksViolation& v : r.violations() )
+        {
+            const kb::DrcViolation& d = v.drc();
+            json row = { { "kind", kindOf( d.type() ) }, { "item", itemOf( v.a_via(), v.a() ) }, { "net", d.net_a() }, { "layer", d.layer() },
+                         { "at", { d.pos().x() / 1e6, d.pos().y() / 1e6 } }, { "actual", d.actual() / 1e6 }, { "required", d.required() / 1e6 },
+                         { "other", v.b_new() ? itemOf( v.b_via(), v.b() ) : d.b() }, { "other_net", d.net_b() } };
+
+            if( v.has_free() )
+                row["nearest_free"] = { v.free().x() / 1e6, v.free().y() / 1e6 };
+
+            all.push_back( std::move( row ) );
+        }
+
+        std::error_code ec;
+        const auto      stamp = std::chrono::system_clock::now().time_since_epoch() / std::chrono::milliseconds( 1 );
+        const fs::path  path = fs::temp_directory_path( ec ) / ( "kicadd-add-tracks-" + std::to_string( stamp ) + ".json" );
+        std::ofstream   o( path, std::ios::binary );
+        o << json{ { "total", total }, { "violations", std::move( all ) } }.dump( 1, ' ', false, json::error_handler_t::replace );
+        o.close();
+
+        s += std::to_string( total ) + " violations in all (the first " + std::to_string( SHOWN ) + " shown, "
+             + ( o ? "the full list: " + path.string() : std::string( "the full list could not be written to the temp folder" ) ) + ")\n";
+    }
+
+    for( int i = 0; i < total && i < SHOWN; ++i )
+        s += "  " + rowOf( r.violations( i ) ) + "\n";
+
+    if( replace )
+    {
+        // every net by name: replace takes the old tracks of each of them
+        std::string list;
+        int         removed = 0;
+
+        for( const kb::NetTracks& n : r.replaced() )
+        {
+            list += ( list.empty() ? "" : ", " ) + n.net() + " " + std::to_string( n.removed() ) + "->" + std::to_string( n.added() );
+            removed += n.removed();
+        }
+
+        s += std::string( r.written() ? "replaced" : "would replace" ) + " the unlocked tracks and vias of " + std::to_string( r.replaced_size() )
+             + " net(s) (" + std::to_string( removed ) + " removed; old->new): " + list + "\n";
+
+        if( r.locked_kept() )
+            s += std::to_string( r.locked_kept() ) + " locked track(s) / via(s) of these nets kept\n";
+    }
+
+    if( r.written() )
+        s += "zone fills were not checked (they are old until then): refill_zones, then run_drc\n";
+
+    return TOOL_RESULT{ s, !r.written() && !dry };
+}
+
+
 TOOL_RESULT refillZones( IPC_CLIENT& aIpc );
 
 
@@ -4855,6 +5193,29 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Boolean( "overlaps", "default true: one net's collinear tracks partly overlapping" ).Advanced(),
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::Strings( "nets", "only these nets" ) }} );
+
+    tools.push_back( { "add_tracks",
+                       "Write tracks and vias made elsewhere (an external router, a script) as one undoable edit, checked "
+                       "as one batch: against the board's copper, holes, edge, keepouts and size limits, and against each "
+                       "other. Any violation and nothing is written; all of them are listed (item, net, place, gap and gap "
+                       "needed, what it is against; for a via the nearest free spot), shorts first. force=true writes them "
+                       "anyway and lists them all the same. Malformed items (no such net or layer, bad points) always refuse "
+                       "the batch, all of them named. dry_run checks only. replace=true: the unlocked tracks and vias of the "
+                       "nets given here are removed in the same edit, once the new ones pass (refused: nothing has been "
+                       "touched); other nets and locked tracks stay. tracks: [{\"net\": \"GND\", \"layer\": \"F.Cu\", "
+                       "\"width\": 0.25, \"points\": [[10, 20], [15, 20], [18, 23]]}, or an arc: {net, layer, width, "
+                       "\"start\", \"mid\", \"end\"}]; vias (through only): [{\"net\": \"GND\", \"at\": [18, 23], \"diameter\": "
+                       "0.6, \"drill\": 0.3}]; mm, Y down; a size left out is the net class's. At most 500 segments and vias in "
+                       "the arguments; file: the absolute path of a JSON file {\"tracks\": [...], \"vias\": [...]} with up to 20000: "
+                       "have the router write it, and pass the path. Over 200 violations: the first 200 here, all in a "
+                       "file whose path is given. Zone fills are not checked: refill_zones, then run_drc.", json::object(),
+                       [&aIpc]( const json& a ) { return addTracks( aIpc, a ); }, "", std::vector<params::PARAM>{
+                             params::Array( "tracks", params::Any( "", {} ), "[{net, layer, width, points: [[x, y], ...]}] mm" ),
+                             params::Array( "vias", params::Any( "", {} ), "[{net, at: [x, y], diameter, drill}] mm" ),
+                             params::String( "file", "absolute: JSON {tracks, vias}, up to 20000 items" ),
+                             params::Boolean( "replace", "first remove these nets' unlocked tracks" ),
+                             params::Boolean( "force", "write despite violations" ),
+                             params::Boolean( "dry_run" ) }} );
 
     tools.push_back( { "route",
                        "Draw one connection the way the interactive router does (45-degree tracks around "

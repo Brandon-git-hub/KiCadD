@@ -27,8 +27,9 @@ check it and prepare fabrication files with you, in the same editors you use.
 | Fabrication | Gerbers, drill, BOM, CPL for JLCPCB; assembly drawing PDF; hand-solder list; 3D render |
 | Schematic PDFs | Read another tool's schematic PDF with no design files: `pdf_find` (text with its place), `pdf_render` (a region as a picture), `pdf_nets` (parts, pins and nets rebuilt from the drawing, with what to check). No project needed |
 
-**By design it does not autoroute.** The agent routes one connection at a time. Diff pair and
-length tuning are checked, not drawn: you tune them in the desktop editor with KiCad's own tools.
+**By design it does not autoroute.** The agent routes one connection at a time, or writes an
+external router's result as one checked, undoable batch (`add_tracks`). Diff pair and length
+tuning are checked, not drawn: you tune them in the desktop editor with KiCad's own tools.
 
 The agent gets numbers, not verdicts. A check returns measurements and an overview. It judges
 pass or fail only against limits the agent passes (e.g. `skew {"*USB*": 0.15}`). Replies are kept

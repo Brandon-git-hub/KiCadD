@@ -68,6 +68,7 @@ set( KICADD_PCB_SRCS
     ${KICADD_DIR}/src/pcb/kicadd_rules.cpp
     ${KICADD_DIR}/src/pcb/kicadd_setup.cpp
     ${KICADD_DIR}/src/pcb/kicadd_route.cpp
+    ${KICADD_DIR}/src/pcb/kicadd_new_tracks.cpp
     ${KICADD_DIR}/src/pcb/kicadd_impedance.cpp
     ${KICADD_DIR}/src/pcb/kicadd_mouth.cpp
     ${KICADD_DIR}/src/pcb/kicadd_pdn.cpp
