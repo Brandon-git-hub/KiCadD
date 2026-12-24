@@ -293,6 +293,10 @@ void fillUnconnected( MSG& aOut, const UNCONNECTED& aU )
 std::optional<std::string> viaSpots( BOARD* aBoard, const VECTOR2I& aCenter, int64_t aRadius,
                                      const std::string& aNet, int aLimit, QueryResponse& aOut );
 
+/// A route that failed at a via: what is in its way, the free spots near it (defined there too).
+void explainVia( BOARD* aBoard, kicadd::route::SESSION& aSession, BOARD_CONNECTED_ITEM* aNetItem,
+                 kicadd::route::RESULT& aRes, const std::function<bool( const VECTOR2I& )>& aWanted = nullptr );
+
 
 CompactItem describeFootprint( const FOOTPRINT* aFp )
 {
@@ -3232,6 +3236,25 @@ void fillResult( RouteResult& aOut, const kicadd::route::RESULT& aRes )
         aOut.mutable_blocked_at()->set_x( aRes.blockedAt->x );
         aOut.mutable_blocked_at()->set_y( aRes.blockedAt->y );
     }
+
+    if( aRes.viaAt && !aRes.viaBlockers.empty() )
+    {
+        aOut.mutable_via_at()->set_x( aRes.viaAt->x );
+        aOut.mutable_via_at()->set_y( aRes.viaAt->y );
+        aOut.set_via_diameter( aRes.viaDiameter );
+        aOut.set_via_drill( aRes.viaDrill );
+        aOut.set_via_radius( aRes.viaRadius );
+
+        for( const DrcViolation& v : aRes.viaBlockers )
+            *aOut.add_via_blockers() = v;
+
+        for( const VECTOR2I& p : aRes.viaFree )
+        {
+            Point* f = aOut.add_via_free();
+            f->set_x( p.x );
+            f->set_y( p.y );
+        }
+    }
 }
 
 /// The pads and vias joined to aEnd (other than aEnd and aStart), nearest to aFrom first: other
@@ -3730,7 +3753,11 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRoute( const HANDLER_CON
         res.layer = LSET::Name( zoneStart ).ToStdString() + " -> " + LSET::Name( endInVia ).ToStdString();
 
         if( !res.ok )
-            res.error = "no room for a via at " + ptText( from->pos ) + ": " + res.error;
+        {
+            // the rules it would break are said with it (explainVia below)
+            res.error = "no room for a via at " + ptText( from->pos );
+            res.drc.clear();
+        }
 
         to = ROUTE_END{ nullptr, from->pos, "via into the pour " + LSET::Name( endInVia ).ToStdString() + " @" + ptText( from->pos ) };
     }
@@ -3807,6 +3834,22 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRoute( const HANDLER_CON
         if( res.widthFrom == "asked" )
             res.widthFrom = neckClass.empty() ? "netclass" : neckClass;
     }
+
+    // a via that did not fit: what is in its way, and where one would (in the pour it goes into)
+    auto inPour = [&]( const VECTOR2I& aPos )
+    {
+        for( ZONE* z : b->Zones() )
+        {
+            if( !z->GetIsRuleArea() && z->GetNetCode() == from->item->GetNetCode() && z->IsOnLayer( endInVia )
+                && z->HasFilledPolysForLayer( endInVia ) && z->GetFilledPolysList( endInVia )->Contains( aPos ) )
+                return true;
+        }
+
+        return false;
+    };
+
+    explainVia( b, session, from->item, res,
+                endInVia != UNDEFINED_LAYER ? std::function<bool( const VECTOR2I& )>( inPour ) : nullptr );
 
     rr->set_from( from->name );
     rr->set_to( to->name );
@@ -3929,10 +3972,105 @@ std::vector<BOX2I> icBodies( BOARD* aBoard )
     return out;
 }
 
-/// Free spots for a through via of aNet within aRadius of aCenter, nearest first, at least one
-/// via diameter apart. A spot is free when the router finds no clash with other-net copper on any
-/// layer or the board edge (SESSION::ViaFits), it is inside the outline, off every pad (no
-/// via-in-pad), and not under an exposed-pad IC (as route_short). Returns an error text or nothing.
+/// Free spots for a through via of aNetItem's net within aRadius of aCenter, nearest first, at
+/// least one via diameter apart. A spot is free when a via placed there breaks no rule (the
+/// router's quick look, then SESSION::ViaBlockers: hole to hole too), it is inside the outline,
+/// off every pad (no via-in-pad) and aWanted (when given) takes it.
+struct VIA_SPOTS
+{
+    struct SPOT
+    {
+        VECTOR2I pos;
+        double   dist = 0;      ///< nm from the centre
+        bool     ring = false;  ///< between an exposed-pad IC's pads
+    };
+
+    std::vector<SPOT> spots;
+    int               tested = 0;
+};
+
+VIA_SPOTS findViaSpots( BOARD* aBoard, kicadd::route::SESSION& aSession, const VECTOR2I& aCenter, int64_t aRadius,
+                        BOARD_CONNECTED_ITEM* aNetItem, int aDiameter, int aDrill, int aLimit, int aBudget,
+                        const std::function<bool( const VECTOR2I& )>& aWanted = nullptr )
+{
+    VIA_SPOTS found;
+    const int net = aNetItem->GetNetCode();
+
+    SHAPE_POLY_SET outline;
+    const bool     haveOutline = aBoard->GetBoardPolygonOutlines( outline, false ) && outline.OutlineCount() > 0;
+    const std::vector<BOX2I> bodies = icBodies( aBoard );
+
+    BOX2I area( aCenter, VECTOR2I( 0, 0 ) );
+    area.Inflate( (int) aRadius );
+
+    // pads near the circle (any net): no spot on a pad or touching one of its own net
+    std::vector<const PAD*> pads;
+
+    for( FOOTPRINT* fp : aBoard->Footprints() )
+    {
+        if( !fp->GetBoundingBox( false ).Intersects( BOX2I( area ).Inflate( aDiameter ) ) )
+            continue;
+
+        for( const PAD* pad : fp->Pads() )
+            pads.push_back( pad );
+    }
+
+    // a fine grid (a quarter via, 0.05..0.1 mm), tested nearest first until aLimit spots a via
+    // apart are found or the budget is spent (the router check is the costly part)
+    const double pitch = std::clamp( aDiameter / 4.0, 0.05e6, 0.1e6 );
+    std::vector<std::pair<double, VECTOR2I>> grid;
+
+    for( double y = area.GetTop(); y <= area.GetBottom(); y += pitch )
+    {
+        for( double x = area.GetLeft(); x <= area.GetRight(); x += pitch )
+        {
+            const VECTOR2I p( KiROUND( x ), KiROUND( y ) );
+            const double   d = ( VECTOR2D( p ) - VECTOR2D( aCenter ) ).EuclideanNorm();
+
+            if( d <= aRadius )
+                grid.emplace_back( d, p );
+        }
+    }
+
+    std::stable_sort( grid.begin(), grid.end(), []( const auto& a, const auto& b ) { return a.first < b.first; } );
+
+    for( const auto& [d, p] : grid )
+    {
+        if( (int) found.spots.size() >= aLimit || found.tested >= aBudget )
+            break;
+
+        // near a chosen spot: no new spot can be taken there, skip the router check
+        if( std::any_of( found.spots.begin(), found.spots.end(), [&]( const VIA_SPOTS::SPOT& q )
+                         { return ( VECTOR2D( p ) - VECTOR2D( q.pos ) ).EuclideanNorm() < aDiameter; } ) )
+            continue;
+
+        if( ( haveOutline && !outline.Contains( p ) ) || ( aWanted && !aWanted( p ) ) )
+            continue;
+
+        // between an exposed-pad IC's pads (its pad ring, off the pads): allowed, the usual way in
+        // for a fine-pitch QFN's power pins; said, as it sits under the part's body
+        const bool ring = std::any_of( bodies.begin(), bodies.end(), [&]( const BOX2I& bb ) { return bb.Contains( p ); } );
+
+        if( std::any_of( pads.begin(), pads.end(),
+                         [&]( const PAD* pad )
+                         {
+                             return pad->GetNetCode() == net ? pad->HitTest( p, aDiameter / 2 )
+                                                                           : pad->HitTest( p, 0 );
+                         } ) )
+            continue;
+
+        found.tested++;
+
+        if( aSession.ViaFits( p, aNetItem ) && aSession.ViaBlockers( p, net, aDiameter, aDrill ).empty() )
+            found.spots.push_back( { p, d, ring } );
+    }
+
+    return found;
+}
+
+
+/// query_area via_net: findViaSpots for a net by name, with the via the router would use for it.
+/// Returns an error text or nothing.
 std::optional<std::string> viaSpots( BOARD* aBoard, const VECTOR2I& aCenter, int64_t aRadius,
                                      const std::string& aNet, int aLimit, QueryResponse& aOut )
 {
@@ -3982,89 +4120,41 @@ std::optional<std::string> viaSpots( BOARD* aBoard, const VECTOR2I& aCenter, int
     aOut.set_via_diameter( via );
     aOut.set_via_drill( drill );
 
-    SHAPE_POLY_SET outline;
-    const bool     haveOutline = aBoard->GetBoardPolygonOutlines( outline, false ) && outline.OutlineCount() > 0;
-    const std::vector<BOX2I> bodies = icBodies( aBoard );
-
-    BOX2I area( aCenter, VECTOR2I( 0, 0 ) );
-    area.Inflate( (int) aRadius );
-
-    // pads near the circle (any net): no spot on a pad or touching one of its own net
-    std::vector<const PAD*> pads;
-
-    for( FOOTPRINT* fp : aBoard->Footprints() )
-    {
-        if( !fp->GetBoundingBox( false ).Intersects( BOX2I( area ).Inflate( via ) ) )
-            continue;
-
-        for( const PAD* pad : fp->Pads() )
-            pads.push_back( pad );
-    }
-
-    // a fine grid (a quarter via, 0.05..0.1 mm), tested nearest first until aLimit spots a via
-    // apart are found or the budget is spent (the router check is the costly part)
-    const double pitch = std::clamp( via / 4.0, 0.05e6, 0.1e6 );
-    std::vector<std::pair<double, VECTOR2I>> grid;
-
-    for( double y = area.GetTop(); y <= area.GetBottom(); y += pitch )
-    {
-        for( double x = area.GetLeft(); x <= area.GetRight(); x += pitch )
-        {
-            const VECTOR2I p( KiROUND( x ), KiROUND( y ) );
-            const double   d = ( VECTOR2D( p ) - VECTOR2D( aCenter ) ).EuclideanNorm();
-
-            if( d <= aRadius )
-                grid.emplace_back( d, p );
-        }
-    }
-
-    std::stable_sort( grid.begin(), grid.end(), []( const auto& a, const auto& b ) { return a.first < b.first; } );
-
-    constexpr int          BUDGET = 40000;
     kicadd::route::SESSION session( aBoard );
-    std::vector<VECTOR2I>  chosen;
-    int                    tested = 0, free = 0;
+    const VIA_SPOTS        found = findViaSpots( aBoard, session, aCenter, aRadius, netItem, via, drill, aLimit, 40000 );
 
-    for( const auto& [d, p] : grid )
+    for( const VIA_SPOTS::SPOT& s : found.spots )
     {
-        if( (int) chosen.size() >= aLimit || tested >= BUDGET )
-            break;
-
-        // near a chosen spot: no new spot can be taken there, skip the router check
-        if( std::any_of( chosen.begin(), chosen.end(),
-                         [&]( const VECTOR2I& q ) { return ( VECTOR2D( p ) - VECTOR2D( q ) ).EuclideanNorm() < via; } ) )
-            continue;
-
-        if( haveOutline && !outline.Contains( p ) )
-            continue;
-
-        // between an exposed-pad IC's pads (its pad ring, off the pads): allowed, the usual way in
-        // for a fine-pitch QFN's power pins; said, as it sits under the part's body
-        const bool ring = std::any_of( bodies.begin(), bodies.end(), [&]( const BOX2I& bb ) { return bb.Contains( p ); } );
-
-        if( std::any_of( pads.begin(), pads.end(),
-                         [&]( const PAD* pad )
-                         {
-                             return pad->GetNetCode() == net->GetNetCode() ? pad->HitTest( p, via / 2 )
-                                                                           : pad->HitTest( p, 0 );
-                         } ) )
-            continue;
-
-        tested++;
-
-        if( !session.ViaFits( p, netItem ) )
-            continue;
-
-        free++;
-        chosen.push_back( p );
-        setPoint( aOut.add_via_spots(), p );
-        aOut.add_via_dist( (int64_t) d );
-        aOut.add_via_in_ring( ring );
+        setPoint( aOut.add_via_spots(), s.pos );
+        aOut.add_via_dist( (int64_t) s.dist );
+        aOut.add_via_in_ring( s.ring );
     }
 
-    aOut.set_via_free( free );
-    aOut.set_via_tested( tested );
+    aOut.set_via_free( (int) found.spots.size() );
+    aOut.set_via_tested( found.tested );
     return std::nullopt;
+}
+
+
+/// A route that failed at a via, before it is reported: what is in the via's way and the free
+/// spots nearest to it. For the one result that is said, not for each spot a tool tries.
+void explainVia( BOARD* aBoard, kicadd::route::SESSION& aSession, BOARD_CONNECTED_ITEM* aNetItem,
+                 kicadd::route::RESULT& aRes, const std::function<bool( const VECTOR2I& )>& aWanted )
+{
+    if( aRes.ok || !aRes.viaAt || !aNetItem )
+        return;
+
+    aRes.viaBlockers = aSession.ViaBlockers( *aRes.viaAt, aNetItem->GetNetCode(), aRes.viaDiameter, aRes.viaDrill );
+
+    // the via alone fits there: it is the track to it that does not (blockedBy says by what)
+    if( aRes.viaBlockers.empty() )
+        return;
+
+    aRes.viaRadius = 3000000;
+
+    for( const VIA_SPOTS::SPOT& s : findViaSpots( aBoard, aSession, *aRes.viaAt, aRes.viaRadius, aNetItem, aRes.viaDiameter,
+                                                  aRes.viaDrill, 3, 6000, aWanted ).spots )
+        aRes.viaFree.push_back( s.pos );
 }
 
 /// After auto_place on a board with tracks: the placed pads with the least room to an other-net
@@ -4643,6 +4733,8 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRouteShort( const HANDLE
             }
         }
 
+        explainVia( b, session, c.a, res );
+
         RouteResult* rr = out.add_results();
         rr->set_from( endName( c.a, c.pa ) );
         rr->set_to( endName( zItem, zPos ) );
@@ -4725,6 +4817,7 @@ HANDLER_RESULT<FanoutResponse> KICADD_HANDLER_PCB::handleFanout( const HANDLER_C
     kicadd::route::SESSION             session( b );
     std::map<std::string, std::vector<std::string>> noZone;   ///< "VCC" -> the pads left alone
     int                                routed = 0;
+    int                                explained = 0;   ///< failed vias looked into (explainVia)
 
     static const VECTOR2D dirs[8] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
                                       { M_SQRT1_2, M_SQRT1_2 }, { -M_SQRT1_2, M_SQRT1_2 },
@@ -4892,15 +4985,18 @@ HANDLER_RESULT<FanoutResponse> KICADD_HANDLER_PCB::handleFanout( const HANDLER_C
             }
             else
             {
+                // the free spots for the first 20 pads: a search each
+                if( explained++ < 20 )
+                    explainVia( b, session, pad, first, [&]( const VECTOR2I& aPos ) { return zoneAt( aPos ).has_value(); } );
+
                 fillResult( *rr, first );
                 rr->set_net( pad->GetNetname().ToStdString() );
                 rr->set_ok( false );
                 rr->set_error( first.error.empty() ? "no spot near the pad inside the copper of a " + pad->GetNetname().ToStdString()
                                                              + " zone on another layer"
-                                                   : first.error.rfind( "no room for a via", 0 ) == 0
-                                                             ? "no room for a via near the pad (the first spot tried: "
-                                                                       + first.error.substr( 21 ) + "; a smaller via: set_rules)"
-                                                             : "no room for a via near the pad (" + first.error + ")" );
+                               : first.viaAt ? "no room for a via near the pad (the first spot tried: " + ptText( *first.viaAt )
+                                                       + "; a smaller via: set_rules)"
+                                             : "no room for a via near the pad (" + first.error + ")" );
             }
         }
     }

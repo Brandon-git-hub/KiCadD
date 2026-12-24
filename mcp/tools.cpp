@@ -870,6 +870,55 @@ std::string ratio( int64_t aLength, int64_t aDirect )
 }
 
 
+/// Why a via did not fit (beta.25), on the failure's own line: "a 0.45/0.2 mm via there: 0.08 mm to
+/// track GND (B.Cu) (needs 0.15), touches U1.7 [VCC] on F.Cu; nearest free: 12.9,40.4 (0.67 mm away)"
+std::string renderNoVia( const kb::RouteResult& r )
+{
+    constexpr int SHOWN = 4;
+    std::string   s = "; a " + mm( r.via_diameter() ) + "/" + mm( r.via_drill() ) + " mm via there: ";
+    int           n = 0;
+
+    for( const kb::DrcViolation& v : r.via_blockers() )
+    {
+        if( n == SHOWN )
+        {
+            s += " +" + std::to_string( r.via_blockers_size() - SHOWN ) + " more";
+            break;
+        }
+
+        s += n++ ? ", " : "";
+        const std::string on = v.layer().empty() || v.b().find( "(" + v.layer() + ")" ) != std::string::npos
+                                       ? "" : " on " + v.layer();
+
+        if( v.type() == kb::DT_HOLE_TO_HOLE )
+            s += "its hole " + mm( v.actual() ) + " mm from the hole of " + v.b() + " (needs " + mm( v.required() ) + ")";
+        else if( v.required() == 0 )
+            s += "in the way: " + v.b();
+        else if( v.actual() <= 0 )
+            s += "touches " + v.b() + on;
+        else
+            s += mm( v.actual() ) + " mm to " + v.b() + on + " (needs " + mm( v.required() ) + ")";
+    }
+
+    if( r.via_free().empty() )
+    {
+        s += r.via_radius() ? "; no free spot within " + mm( r.via_radius() ) + " mm" : "";
+        return s;
+    }
+
+    s += "; nearest free: ";
+    n = 0;
+
+    for( const kb::Point& p : r.via_free() )
+    {
+        const double d = std::hypot( (double) ( p.x() - r.via_at().x() ), (double) ( p.y() - r.via_at().y() ) );
+        s += ( n++ ? ", " : "" ) + pt( p ) + " (" + mm( std::llround( d ) ) + " mm away)";
+    }
+
+    return s;
+}
+
+
 std::string renderRoute( const kb::RouteResult& r, bool aDryRun )
 {
     std::string s = r.from() + " -> " + r.to() + " [" + r.net() + "]: ";
@@ -881,7 +930,9 @@ std::string renderRoute( const kb::RouteResult& r, bool aDryRun )
         if( r.has_reached() )
             s += "; got to " + pt( r.reached() );
 
-        if( !r.blocked_by().empty() )
+        if( r.via_blockers_size() )
+            s += renderNoVia( r );
+        else if( !r.blocked_by().empty() )
             s += "; in the way: " + r.blocked_by() + ( r.has_blocker_at() ? " (at " + pt( r.blocker_at() ) + ")" : "" )
                  + ( r.has_blocked_at() ? ", met at " + pt( r.blocked_at() ) : "" );
 
@@ -4976,7 +5027,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                  params::String( "net", "e.g. GND" ),
                                  params::Array( "outline", params::Any( "", {} ), "[[x, y], ...] mm; default the board outline" ),
                                  params::Integer( "priority", "default 0, or above the bigger zones it lies in" ).Range( 0 ),
-                                 params::Array( "rect", params::Number( "" ), "[x0, y0, x1, y1] mm" ) }, "a new zone (not together with nets / layers / ids / all)" ),
+                                 params::Array( "rect", params::Number( "" ), "[x0, y0, x1, y1] mm" ) },
+                                 "{net, layers?, rect? | outline?, name?, priority?, clearance?, min_width?, connection?}" )
+                                 .Doc( "a new zone (not together with nets / layers / ids / all)" ).Flat(),
                              params::Strings( "ids", "from the list" ),
                              params::Strings( "layers", "e.g. [\"F.Cu\", \"In1.Cu\"]" ),
                              params::Number( "min_width" ).Unit( "mm" ).Positive(),
@@ -5508,7 +5561,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
     tools.push_back( { "batch",
                        "Run several tools in one call, in order: steps [{\"tool\": \"move_footprints\", "
                        "\"args\": {...}}, ...], repeated repeat times (default 1). Each step answers with its "
-                       "first line and its warnings (show=\"full\": everything; \"last\": everything of the last step only). "
+                       "first line and its warnings, a failed one with up to 12 lines (show=\"full\": everything; \"last\": everything of the last step only). "
                        "Stops at the first error unless stop_on_error=false. At most 500 calls. For repeated "
                        "or routine work (the same edit on many parts, edit-check loops); a step's answer "
                        "cannot feed the next one's arguments.", json::object(),
@@ -5563,7 +5616,27 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                    while( !text.empty() && text.back() == '\n' )
                                        text.pop_back();
 
-                                   if( show != "full" )
+                                   if( show != "full" && res.isError )
+                                   {
+                                       // a failed step says why in full (beta.25), a long one cut
+                                       constexpr int LINES = 12;
+                                       size_t        at = 0;
+                                       int           n = 0;
+
+                                       while( n < LINES && ( at = text.find( '\n', at ) ) != std::string::npos )
+                                       {
+                                           ++at;
+                                           ++n;
+                                       }
+
+                                       if( n == LINES && at != std::string::npos )
+                                       {
+                                           const auto left = std::count( text.begin() + (std::ptrdiff_t) at, text.end(), '\n' ) + 1;
+                                           text = text.substr( 0, at ) + "... " + std::to_string( left )
+                                                  + " more line(s) (show=\"full\")";
+                                       }
+                                   }
+                                   else if( show != "full" )
                                    {
                                        // the first line, and any warning further down (a value that
                                        // is not the part's, a part put down on other nets)

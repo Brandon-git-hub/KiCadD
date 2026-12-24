@@ -77,6 +77,15 @@ struct RESULT
     long long               stray = 0;   ///< nm outside the box between two consecutive points of the path
     std::optional<VECTOR2I> strayAt;     ///< where
     std::string             neck;        ///< the caller's: a narrower stretch out of / into a pad, said
+
+    /// Failed at a via (beta.25): where and its size. What is in its way and the free spots near
+    /// it are looked up for the result that is reported only (SESSION::ViaBlockers).
+    std::optional<VECTOR2I> viaAt;
+    int                     viaDiameter = 0;
+    int                     viaDrill = 0;
+    std::vector<board::DrcViolation> viaBlockers;
+    std::vector<VECTOR2I>   viaFree;         ///< nearest first
+    long long               viaRadius = 0;   ///< nm searched for them (0: not searched)
 };
 
 
@@ -98,6 +107,11 @@ public:
     /// Whether a through via of aNetItem's net (its rules' sizes) fits at aPos: the router's
     /// copper clearances and the board edge, nothing more (a quick pre-test for via spots).
     bool ViaFits( const VECTOR2I& aPos, BOARD_CONNECTED_ITEM* aNetItem );
+
+    /// Everything in the way of a through via of aNetCode at aPos, nearest violation of each item:
+    /// the rules PlaceVia checks, measured, then what only the router knows (keepouts; required
+    /// 0). Empty: the via fits there. Nothing is kept.
+    std::vector<board::DrcViolation> ViaBlockers( const VECTOR2I& aPos, int aNetCode, int aDiameter, int aDrill );
 
     /// The new tracks / arcs / vias (not on the board; the caller owns them after this).
     std::vector<std::unique_ptr<PCB_TRACK>> TakeAdded();

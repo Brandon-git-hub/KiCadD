@@ -620,7 +620,9 @@ length matching, dense escapes).
    such a route instead.
 4. Read the numbers: length vs the straight line (above ~1.5x it detours), segments, vias, the
    narrowest gap. A failure says how far it got and what is in the way: `delete_tracks` that,
-   move a part, or give waypoints round it. Between close pads (a solder jumper, fine pitch)
+   move a part, or give waypoints round it. A via that does not fit names all that is in its
+   way, each with its gap and the gap needed, and the nearest free spots ("nearest free:
+   12.9,40.4 (0.67 mm away)"): use one of those instead of trying coordinates. Between close pads (a solder jumper, fine pitch)
    "the way out ... is tight": a narrower `width`, or start at a point inside the pad on the side
    the track leaves (`from: [x, y]`), not at its centre.
    A route that changes layer reports them in order ("F.Cu -> B.Cu"). The width says where it
@@ -840,7 +842,8 @@ the PDF, never as the design's netlist.
 
 `batch` runs a list of tool calls in one go: `{"steps": [{"tool": "move_footprints", "args":
 {...}}, {"tool": "undo"}], "repeat": 20}`. It stops at the first error (`stop_on_error=false`
-to go on); `show="last"` gives the last step in full. A step cannot use an earlier step's
+to go on). Each good step answers with its first line and its warnings, a failed one with up to
+12 lines; `show="last"` gives the last step in full. A step cannot use an earlier step's
 answer: when the next call depends on a result, make separate calls.
 
 ## Not available (say so instead of improvising)

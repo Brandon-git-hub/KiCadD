@@ -62,6 +62,26 @@ std::string mm( long long aNm )
 }
 
 
+/// "100.85,96": a position to 1 um (mm() keeps 4 digits, for lengths)
+std::string pos( const VECTOR2I& aPos )
+{
+    auto one = []( int aNm )
+    {
+        char buf[32];
+        std::snprintf( buf, sizeof( buf ), "%.3f", aNm / 1e6 );
+        std::string t = buf;
+        t.erase( t.find_last_not_of( '0' ) + 1 );
+
+        if( t.back() == '.' )
+            t.pop_back();
+
+        return t == "-0" ? std::string( "0" ) : t;
+    };
+
+    return one( aPos.x ) + "," + one( aPos.y );
+}
+
+
 /// The router's view of the board, handing new copper to us instead of to a commit.
 class IFACE : public PNS_KICAD_IFACE_BASE
 {
@@ -337,7 +357,8 @@ struct SESSION::IMPL
         }
     }
 
-    void measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut );
+    /// aHit: the items a violation was found with
+    void measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut, std::set<const BOARD_ITEM*>* aHit = nullptr );
 };
 
 
@@ -363,18 +384,30 @@ std::vector<PCB_TRACK*> SESSION::Replaced() const
 }
 
 
-RESULT SESSION::PlaceVia( const VECTOR2I& aPos, int aNetCode, int aDiameter, int aDrill )
+namespace
 {
-    IMPL&  m = *m_impl;
-    RESULT out;
 
-    auto v = std::make_unique<PCB_VIA>( m.board );
+std::unique_ptr<PCB_VIA> throughVia( BOARD* aBoard, const VECTOR2I& aPos, int aNetCode, int aDiameter, int aDrill )
+{
+    auto v = std::make_unique<PCB_VIA>( aBoard );
     v->SetPosition( aPos );
     v->SetWidth( PADSTACK::TEMP_ALL_LAYERS, aDiameter );
     v->SetDrill( aDrill );
     v->SetNetCode( aNetCode );
     v->SetViaType( VIATYPE::THROUGH );   // before SetLayerPair
     v->SetLayerPair( F_Cu, B_Cu );
+    return v;
+}
+
+} // namespace
+
+
+RESULT SESSION::PlaceVia( const VECTOR2I& aPos, int aNetCode, int aDiameter, int aDrill )
+{
+    IMPL&  m = *m_impl;
+    RESULT out;
+
+    std::unique_ptr<PCB_VIA> v = throughVia( m.board, aPos, aNetCode, aDiameter, aDrill );
 
     PCB_VIA* raw = v.get();
     out.net = str( raw->GetNetname() );
@@ -385,12 +418,67 @@ RESULT SESSION::PlaceVia( const VECTOR2I& aPos, int aNetCode, int aDiameter, int
     {
         std::erase_if( m.iface.added, [&]( const std::unique_ptr<PCB_TRACK>& a ) { return a.get() == raw; } );
         out.error = "the via would break " + std::to_string( out.drc.size() ) + " rule(s)";
+        out.viaAt = aPos;
+        out.viaDiameter = aDiameter;
+        out.viaDrill = aDrill;
         return out;
     }
 
     out.ok = true;
     out.vias = 1;
     return out;
+}
+
+
+std::vector<board::DrcViolation> SESSION::ViaBlockers( const VECTOR2I& aPos, int aNetCode, int aDiameter, int aDrill )
+{
+    IMPL&  m = *m_impl;
+    RESULT res;
+
+    std::unique_ptr<PCB_VIA>  v = throughVia( m.board, aPos, aNetCode, aDiameter, aDrill );
+    std::set<const BOARD_ITEM*> measured;
+    m.measure( { v.get() }, res, &measured );
+
+    // worst first: touching, then the most clearance missing
+    std::stable_sort( res.drc.begin(), res.drc.end(),
+                      []( const board::DrcViolation& a, const board::DrcViolation& b )
+                      {
+                          if( ( a.actual() == 0 ) != ( b.actual() == 0 ) )
+                              return a.actual() == 0;
+
+                          return a.required() - a.actual() > b.required() - b.actual();
+                      } );
+
+    // what the router alone sees: a keepout, a rule between other kinds of items
+    PNS::VIA via( aPos,
+                  PNS_LAYER_RANGE( m.iface.GetPNSLayerFromBoardLayer( F_Cu ), m.iface.GetPNSLayerFromBoardLayer( B_Cu ) ),
+                  aDiameter, aDrill, v->GetNet(), VIATYPE::THROUGH );
+    PNS::NODE::OBSTACLES hits;
+    m.router->GetWorld()->QueryColliding( &via, hits );
+
+    for( const PNS::OBSTACLE& hit : hits )
+    {
+        const BOARD_ITEM* p = hit.m_item ? hit.m_item->Parent() : nullptr;
+
+        if( p && !measured.insert( p ).second )
+            continue;
+
+        if( !p && !res.drc.empty() )     // the edge or a hole: measured above
+            continue;
+
+        board::DrcViolation d;
+        d.set_type( board::DT_UNSPECIFIED );
+        d.set_b( !p ? std::string( "board edge or keepout" )
+                    : p->IsConnected() ? Describe( static_cast<const BOARD_CONNECTED_ITEM*>( p ) ) : handle( p ) );
+        d.mutable_pos()->set_x( aPos.x );
+        d.mutable_pos()->set_y( aPos.y );
+        res.drc.push_back( d );
+
+        if( !p )
+            break;
+    }
+
+    return res.drc;
 }
 
 
@@ -475,7 +563,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
         {
             if( ( st.pos - before ).EuclideanNorm() < 10000 || ( st.pos - aReq.to ).EuclideanNorm() < 10000 )
             {
-                out.error = "a waypoint / via at " + mm( st.pos.x ) + "," + mm( st.pos.y )
+                out.error = "a waypoint / via at " + pos( st.pos )
                             + " is on the route's start, end or the waypoint before: leave it out or move it"
                             + std::string( st.viaTo != UNDEFINED_LAYER || st.otherSide ? " (a via on its own, with no track to it: stitch_vias {at: [x, y], net})" : "" );
                 return out;
@@ -498,7 +586,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
         {
             if( s.viaTo == last )
             {
-                out.error = "a via at " + mm( s.pos.x ) + "," + mm( s.pos.y ) + " to " + str( LSET::Name( last ) )
+                out.error = "a via at " + pos( s.pos ) + " to " + str( LSET::Name( last ) )
                             + ", the layer the route is already on";
                 return out;
             }
@@ -555,6 +643,15 @@ RESULT SESSION::Route( const REQUEST& aReq )
     out.width = sizes.TrackWidth();
     out.widthFrom = aReq.width > 0 ? std::string( "asked" ) : sizes.GetWidthSource().ToStdString( wxConvUTF8 );
 
+    // the via that did not fit; the caller asks what is in its way (ViaBlockers)
+    auto noVia = [&]( const VECTOR2I& aPos )
+    {
+        out.viaAt = aPos;
+        out.viaDiameter = sizes.ViaDiameter();
+        out.viaDrill = sizes.ViaDrill();
+        return "no room for a via at " + pos( aPos );
+    };
+
     auto fail = [&]( const VECTOR2I& aReached, const VECTOR2I& aTarget, int aLayer, const std::string& aWhy )
     {
         if( aReached == aTarget )
@@ -572,7 +669,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
         // narrow for the width, from the pad's centre
         for( const auto& [item, pos] : { std::pair( aReq.fromItem, aReq.from ), std::pair( aReq.toItem, aReq.to ) } )
         {
-            if( item && item->Type() == PCB_PAD_T && ( aReached - pos ).EuclideanNorm() < 1000000 )
+            if( !out.viaAt && item && item->Type() == PCB_PAD_T && ( aReached - pos ).EuclideanNorm() < 1000000 )
             {
                 out.error += "; the way out of " + handle( item ) + " is tight at width " + mm( out.width )
                              + ": try a narrower width, or start / end at a point inside the pad ([x, y]) "
@@ -584,17 +681,22 @@ RESULT SESSION::Route( const REQUEST& aReq )
         return out;
     };
 
+    auto viaBlocked = [&]( const VECTOR2I& aPos )
+    {
+        PNS::VIA via( aPos,
+                      PNS_LAYER_RANGE( m.iface.GetPNSLayerFromBoardLayer( F_Cu ), m.iface.GetPNSLayerFromBoardLayer( B_Cu ) ),
+                      sizes.ViaDiameter(), sizes.ViaDrill(), net, VIATYPE::THROUGH );
+
+        return world->CheckColliding( &via ).has_value();
+    };
+
     // A stub ending in a via (fanout tries many spots): the via and the straight stub must fit
     // before the router is asked, which is far slower to say no.
     if( aReq.endViaTo != UNDEFINED_LAYER && stops.empty() )
     {
-        PNS::VIA via( aReq.to,
-                      PNS_LAYER_RANGE( m.iface.GetPNSLayerFromBoardLayer( F_Cu ), m.iface.GetPNSLayerFromBoardLayer( B_Cu ) ),
-                      sizes.ViaDiameter(), sizes.ViaDrill(), net, VIATYPE::THROUGH );
-
-        if( world->CheckColliding( &via ) )
+        if( viaBlocked( aReq.to ) )
         {
-            out.error = "no room for a via at " + mm( aReq.to.x ) + "," + mm( aReq.to.y );
+            out.error = noVia( aReq.to );
             return out;
         }
 
@@ -604,7 +706,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
 
         if( world->CheckColliding( &stub ) )
         {
-            out.error = "no straight way to " + mm( aReq.to.x ) + "," + mm( aReq.to.y );
+            out.error = "no straight way to " + pos( aReq.to );
             return out;
         }
     }
@@ -623,8 +725,11 @@ RESULT SESSION::Route( const REQUEST& aReq )
         router.Move( s.pos, nullptr );
         auto [end, via] = m.head( aReq.from );
 
+        // (a track that cannot end there because the via asked for does not fit: said as that)
         if( end != s.pos )
-            return fail( end, s.pos, curLayer, "blocked on the way to " + mm( s.pos.x ) + "," + mm( s.pos.y ) );
+            return fail( end, s.pos, curLayer,
+                         s.viaTo != UNDEFINED_LAYER && viaBlocked( s.pos ) ? noVia( s.pos )
+                                                                          : "blocked on the way to " + pos( s.pos ) );
 
         if( s.viaTo != UNDEFINED_LAYER )
         {
@@ -641,13 +746,16 @@ RESULT SESSION::Route( const REQUEST& aReq )
             auto [vEnd, vOk] = m.head( aReq.from );
 
             if( vEnd != s.pos || !vOk )
-                return fail( vEnd, s.pos, curLayer, "no room for a via at " + mm( s.pos.x ) + "," + mm( s.pos.y ) );
+                return fail( vEnd, s.pos, curLayer, noVia( s.pos ) );
 
             // FixRoute answers true only at the end: fixed means the route now starts here
             router.FixRoute( s.pos, nullptr, false, false );
 
             if( router.Placer()->CurrentStart() != s.pos )
-                return fail( s.pos, s.pos, curLayer, "the via at " + mm( s.pos.x ) + "," + mm( s.pos.y ) + " collides" );
+            {
+                noVia( s.pos );
+                return fail( s.pos, s.pos, curLayer, "the via at " + pos( s.pos ) + " collides" );
+            }
 
             if( !router.SwitchLayer( target ) )
                 return fail( s.pos, s.pos, curLayer, "cannot continue on " + str( LSET::Name( s.viaTo ) ) );
@@ -659,7 +767,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
             router.FixRoute( s.pos, nullptr, false, false );
 
             if( router.Placer()->CurrentStart() != s.pos )
-                return fail( s.pos, s.pos, curLayer, "the route to " + mm( s.pos.x ) + "," + mm( s.pos.y ) + " collides" );
+                return fail( s.pos, s.pos, curLayer, "the route to " + pos( s.pos ) + " collides" );
         }
 
         // a neck ends (or starts) here: the width from here on
@@ -686,9 +794,12 @@ RESULT SESSION::Route( const REQUEST& aReq )
         to = end;
     }
 
+    if( end != to && aReq.endViaTo != UNDEFINED_LAYER && viaBlocked( aReq.to ) )
+        return fail( end, aReq.to, curLayer, noVia( aReq.to ) );
+
     if( end != to )
         return fail( end, aReq.to, curLayer,
-                     "blocked on the way to " + ( aReq.toItem ? Describe( aReq.toItem ) : mm( aReq.to.x ) + "," + mm( aReq.to.y ) ) );
+                     "blocked on the way to " + ( aReq.toItem ? Describe( aReq.toItem ) : pos( aReq.to ) ) );
 
     if( aReq.endViaTo != UNDEFINED_LAYER )
     {
@@ -703,7 +814,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
         auto [vEnd, vOk] = m.head( aReq.from );
 
         if( vEnd != aReq.to || !vOk )
-            return fail( vEnd, aReq.to, curLayer, "no room for a via at " + mm( aReq.to.x ) + "," + mm( aReq.to.y ) );
+            return fail( vEnd, aReq.to, curLayer, noVia( aReq.to ) );
     }
 
     m.iface.current.clear();
@@ -1083,7 +1194,7 @@ RESULT SESSION::Route( const REQUEST& aReq )
 }
 
 
-void SESSION::IMPL::measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut )
+void SESSION::IMPL::measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut, std::set<const BOARD_ITEM*>* aHit )
 {
     std::shared_ptr<DRC_ENGINE> engine = board->GetDesignSettings().m_DRCEngine;
     std::set<const BOARD_ITEM*> gone( iface.replaced.begin(), iface.replaced.end() );
@@ -1147,6 +1258,11 @@ void SESSION::IMPL::measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut )
 
                 if( !b || !a->Collide( b.get(), GAP_RANGE, &actual, &pos ) )
                     continue;
+
+                // a via wholly on a rectangular pad: KiCad's distance there is the one to the
+                // pad's edge from inside, so a dead short read as a gap (beta.25)
+                if( actual > 0 && a->Collide( b.get(), 0 ) )
+                    actual = 0;
             }
 
             if( aOut.minGap < 0 || actual < aOut.minGap )
@@ -1172,6 +1288,9 @@ void SESSION::IMPL::measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut )
 
             if( !reported.insert( { aTrack, aOther } ).second )
                 continue;
+
+            if( aHit )
+                aHit->insert( aOther );
 
             board::DrcViolation v;
             v.set_type( aEdge ? board::DT_EDGE_CLEARANCE : actual == 0 ? board::DT_SHORT : board::DT_CLEARANCE );
@@ -1248,6 +1367,9 @@ void SESSION::IMPL::measure( const std::vector<PCB_TRACK*>& aNew, RESULT& aOut )
 
                 if( d >= required - epsilon || !reported.insert( { t, aOther } ).second )
                     return;
+
+                if( aHit )
+                    aHit->insert( aOther );
 
                 board::DrcViolation v;
                 v.set_type( board::DT_HOLE_TO_HOLE );

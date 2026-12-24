@@ -263,15 +263,14 @@ Copper zones (pours): list, create, or change them. No arguments: the list (id, 
 
 Parameter notes:
 
-- create: a new zone (not together with nets / layers / ids / all)
-- create.layers: default ["F.Cu", "B.Cu"]; ["all"]: every copper layer
+- create: {net, layers?, rect? | outline?, name?, priority?, clearance?, min_width?, connection?}
 
 Arguments:
 
 - `all` (boolean)
 - `clearance` (number, mm, >= 0)
 - `connection` (one of solid, thermal, none, thermal_tht)
-- `create` (object): a new zone (not together with nets / layers / ids / all)
+- `create` (object): {net, layers?, rect? | outline?, name?, priority?, clearance?, min_width?, connection?}; a new zone (not together with nets / layers / ids / all)
   - `create.clearance` (number, mm, >= 0)
   - `create.connection` (one of solid, thermal, none, thermal_tht)
   - `create.layers` (strings): default ["F.Cu", "B.Cu"]; ["all"]: every copper layer
@@ -524,11 +523,12 @@ Open or make the project on the server (kicad-cli api-server), replacing the ope
 Parameter notes:
 
 - discard: drop unsaved changes
+- new: {path (absolute folder), name?, outline? [w, h] mm, copper_layers?, stackup?, ...}
 
 Arguments:
 
 - `open` (string): a .kicad_pcb / .kicad_pro, absolute
-- `new` (object)
+- `new` (object): {path (absolute folder), name?, outline? [w, h] mm, copper_layers?, stackup?, ...}
   - `new.copper_layers` (integer, 1 - 32)
   - `new.corner_radius` (number, mm, >= 0)
   - `new.name` (string)
@@ -1163,7 +1163,7 @@ Arguments:
 
 Run several tools in one call (repeated or routine work).
 
-Run several tools in one call, in order: steps [{"tool": "move_footprints", "args": {...}}, ...], repeated repeat times (default 1). Each step answers with its first line and its warnings (show="full": everything; "last": everything of the last step only). Stops at the first error unless stop_on_error=false. At most 500 calls. For repeated or routine work (the same edit on many parts, edit-check loops); a step's answer cannot feed the next one's arguments.
+Run several tools in one call, in order: steps [{"tool": "move_footprints", "args": {...}}, ...], repeated repeat times (default 1). Each step answers with its first line and its warnings, a failed one with up to 12 lines (show="full": everything; "last": everything of the last step only). Stops at the first error unless stop_on_error=false. At most 500 calls. For repeated or routine work (the same edit on many parts, edit-check loops); a step's answer cannot feed the next one's arguments.
 
 Arguments:
 

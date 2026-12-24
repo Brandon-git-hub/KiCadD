@@ -1202,6 +1202,15 @@ message RouteResult
   string width_from = 22;   // where the width came from: "netclass 'Power'", "board minimum track width", "asked"
   string neck       = 23;   // a narrower stretch out of / into a fine-pitch pad: "0.3 mm out of U1.10"
   int64  along      = 24;   // nm the route ran over the net's existing track (left out: copper there already)
+
+  // failed because a via did not fit (beta.25): where, its size, all that is in its way and the
+  // free spots nearest to it (each checked as a placed via is)
+  Point  via_at       = 25;
+  int64  via_diameter = 26;
+  int64  via_drill    = 27;
+  repeated DrcViolation via_blockers = 28;   // required 0: in the way by the router's word (a keepout), not measured
+  repeated Point        via_free     = 29;
+  int64  via_radius   = 30;   // nm searched for them; 0: not searched
 }
 
 message RouteResponse

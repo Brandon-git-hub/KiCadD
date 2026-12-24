@@ -165,6 +165,7 @@ def tests(a):
         ("setup", "headless", [], lambda w: py + [c("setup_e2e.py")] + b + k + ["--work", w]),
         ("rules", "headless", [], lambda w: py + [c("rules_e2e.py")] + b + k + ["--work", w]),
         ("impedance", "headless", [], lambda w: py + [c("impedance_e2e.py")] + b + k + ["--work", w]),
+        ("via", "headless", [], lambda w: py + [c("via_e2e.py")] + b + ["--work", w]),
         ("escape", "headless", [], lambda w: py + [c("escape_e2e.py")] + b + k + ["--work", w]),
         ("merge", "headless", [], lambda w: py + [c("merge_e2e.py")] + b + k + ["--work", w]),
         ("overhang", "headless", [], lambda w: py + [c("overhang_e2e.py")] + b + k + ["--work", w]),

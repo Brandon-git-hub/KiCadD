@@ -448,6 +448,10 @@ private:
                     && padShape->Collide( otherShape.get(), subEpsilon( clearance ), &actual, &pos )
                     && !m_engine->IsNetTieExclusion( padNet, layer, pos, other ) )
                 {
+                    // from inside a rectangle KiCad's distance is the one to its edge: overlapping is 0
+                    if( actual > 0 && padShape->Collide( otherShape.get(), 0 ) )
+                        actual = 0;
+
                     DrcType type = ( actual == 0 && padNet && otherNet ) ? DT_SHORT : DT_CLEARANCE;
                     report( type, aPad, aOther, layer, clearance, actual, pos );
                     testHoles = false;   // no need for multiple violations
@@ -592,6 +596,10 @@ private:
                     && itemShape->Collide( otherShape.get(), subEpsilon( clearance ), &actual, &pos )
                     && !netTieExcluded( item, other, layer, pos ) )
                 {
+                    // from inside a rectangle KiCad's distance is the one to its edge: overlapping is 0
+                    if( actual > 0 && itemShape->Collide( otherShape.get(), 0 ) )
+                        actual = 0;
+
                     DrcType type = ( actual == 0 && netOf( other ) ) ? DT_SHORT : DT_CLEARANCE;
                     report( type, aPad, aTrack, layer, clearance, actual, pos );
                 }

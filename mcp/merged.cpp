@@ -291,7 +291,7 @@ void MergeTools( std::vector<TOOL>& aTools )
                 return ( isOpen ? open : make )( args );
             },
             "",
-            { params::String( "open", "a .kicad_pcb / .kicad_pro, absolute" ), params::Object( "new", newProps ),
+            { params::String( "open", "a .kicad_pcb / .kicad_pro, absolute" ), params::Object( "new", newProps, "{path (absolute folder), name?, outline? [w, h] mm, copper_layers?, stackup?, ...}" ).Flat(),
               params::Boolean( "discard", "drop unsaved changes" ),
               params::Boolean( "reload", "The open files from disk again" ),
               params::String( "rename", "new name (files renamed)" ) } };
