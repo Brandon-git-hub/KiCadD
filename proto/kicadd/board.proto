@@ -1306,6 +1306,36 @@ message NetTracks
   int32  added    = 3;
 }
 
+// Pads KiCad's DRC reports as starved_thermal, by the fills as they are (refill before and
+// after). fix: short tracks across the relief gap, else a track to a via beside the pad, into the
+// net's pour on another layer; nothing that breaks a rule, the pour's connection never changed. Returns FixThermalsResponse
+message FixThermals
+{
+  bool   fix   = 1;           // else only listed
+  string merge = 2;           // the undo label of the round before: one undo step with it
+}
+
+message StarvedPad
+{
+  string pad    = 1;          // "R7.1"
+  string net    = 2;
+  string layer  = 3;          // the pour's
+  int32  spokes = 4;          // as found
+  int32  wanted = 5;
+  int32  tracks = 6;          // added now
+  bool   via    = 7;          // added now
+  string via_to = 8;          // the pour on another layer the pad's via is in (added now or before)
+  Point  via_at = 9;
+  string why    = 10;         // nothing added: why not
+}
+
+message FixThermalsResponse
+{
+  repeated StarvedPad pads = 1;
+  RouteResponse edit       = 2;   // the unconnected count, the undo label
+  bool   ignored           = 3;   // the board's settings ignore starved_thermal
+}
+
 // Route the unrouted connections of refs / nets up to max_length, shortest first, each as
 // `route` would (THT-to-THT ones on F.Cu, then B.Cu if blocked, unless layer is given).
 // All of it one undoable edit. Returns RouteResponse (one result per connection tried).

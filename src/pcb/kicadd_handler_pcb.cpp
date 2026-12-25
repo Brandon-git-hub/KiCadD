@@ -87,6 +87,7 @@
 #include <kiway.h>
 #include <reporter.h>
 #include "pcb/kicadd_new_tracks.h"
+#include "pcb/kicadd_thermals.h"
 #include "pcb/kicadd_route.h"
 #include "pcb/kicadd_impedance.h"
 #include "pcb/kicadd_pdn.h"
@@ -442,6 +443,7 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
     registerHandler<RouteTrack, RouteResponse>( &KICADD_HANDLER_PCB::handleRoute );
     registerHandler<RouteShort, RouteResponse>( &KICADD_HANDLER_PCB::handleRouteShort );
     registerHandler<AddTracks, AddTracksResponse>( &KICADD_HANDLER_PCB::handleAddTracks );
+    registerHandler<FixThermals, FixThermalsResponse>( &KICADD_HANDLER_PCB::handleFixThermals );
     registerHandler<Fanout, FanoutResponse>( &KICADD_HANDLER_PCB::handleFanout );
     registerHandler<StitchVias, StitchViasResponse>( &KICADD_HANDLER_PCB::handleStitchVias );
     registerHandler<Teardrops, TeardropsResponse>( &KICADD_HANDLER_PCB::handleTeardrops );
@@ -5293,6 +5295,207 @@ HANDLER_RESULT<FanoutResponse> KICADD_HANDLER_PCB::handleFanout( const HANDLER_C
     }
 
     commitRoutes( session.TakeAdded(), session.Replaced(), "fan out " + std::to_string( routed ) + " pad(s)", routes );
+    return out;
+}
+
+
+HANDLER_RESULT<FixThermalsResponse> KICADD_HANDLER_PCB::handleFixThermals( const HANDLER_CONTEXT<FixThermals>& aCtx )
+{
+    if( std::optional<ApiResponseStatus> wait = busy() )
+        return tl::unexpected( *wait );
+
+    BOARD* b = board();
+
+    if( !b )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no board loaded" ) );
+
+    using kicadd::thermals::STARVED;
+
+    const FixThermals&          req = aCtx.Request;
+    FixThermalsResponse         out;
+    const std::vector<STARVED>  pads = kicadd::thermals::Find( b );
+    std::string                 label = req.merge();
+    bool                        joins = !label.empty();
+
+    out.set_ignored( b->GetDesignSettings().GetSeverity( DRCE_STARVED_THERMAL ) == RPT_SEVERITY_IGNORE );
+
+    // the net's filled copper on the other layers
+    auto pourAt = [&]( const STARVED& aPad, const VECTOR2I& aPos ) -> PCB_LAYER_ID
+    {
+        for( ZONE* z : b->Zones() )
+        {
+            if( z->GetIsRuleArea() || z->IsTeardropArea() || z->GetNetCode() != aPad.pad->GetNetCode() )
+                continue;
+
+            for( PCB_LAYER_ID l : LSET( z->GetLayerSet() & LSET::AllCuMask() ).Seq() )
+            {
+                if( l != aPad.layer && z->HasFilledPolysForLayer( l ) && z->GetFilledPolysList( l )->Contains( aPos ) )
+                    return l;
+            }
+        }
+
+        return UNDEFINED_LAYER;
+    };
+
+    // a via the pad's tracks lead to, already in such a pour
+    auto viaOf = [&]( const STARVED& aPad ) -> PCB_VIA*
+    {
+        std::shared_ptr<CONNECTIVITY_DATA> conn = b->GetConnectivity();
+        std::vector<BOARD_CONNECTED_ITEM*> queue = { aPad.pad };
+        std::set<BOARD_CONNECTED_ITEM*>    seen = { aPad.pad };
+
+        for( size_t i = 0; i < queue.size() && i < 50; ++i )
+        {
+            for( PCB_TRACK* t : conn->GetConnectedTracks( queue[i] ) )
+            {
+                if( !seen.insert( t ).second )
+                    continue;
+
+                if( t->Type() != PCB_VIA_T )
+                    queue.push_back( t );
+                else if( pourAt( aPad, t->GetPosition() ) != UNDEFINED_LAYER )
+                    return static_cast<PCB_VIA*>( t );
+            }
+        }
+
+        return nullptr;
+    };
+
+    for( const STARVED& s : pads )
+    {
+        StarvedPad* p = out.add_pads();
+        p->set_pad( endName( s.pad, s.pad->GetPosition() ) );
+        p->set_net( s.pad->GetNetname().ToStdString( wxConvUTF8 ) );
+        p->set_layer( LSET::Name( s.layer ).ToStdString() );
+        p->set_spokes( s.spokes );
+        p->set_wanted( s.wanted );
+
+        if( PCB_VIA* via = throughAll( s.pad ) ? nullptr : viaOf( s ) )
+        {
+            p->set_via_to( LSET::Name( pourAt( s, via->GetPosition() ) ).ToStdString() );
+            setPoint( p->mutable_via_at(), via->GetPosition() );
+        }
+    }
+
+    // one undo step, however many commits it takes (the rounds before too)
+    auto commit = [&]( std::vector<std::unique_ptr<PCB_TRACK>>&& aItems )
+    {
+        const bool join = joins && !m_undo.empty() && m_undo.back().label == label;
+        RouteResponse edit;
+        commitRoutes( std::move( aItems ), {}, "fix starved thermals", edit );
+
+        if( join && m_undo.size() >= 2 )
+        {
+            HISTORY_ENTRY last = std::move( m_undo.back() );
+            m_undo.pop_back();
+            std::vector<TRACK_SNAPSHOT>& all = m_undo.back().tracksAdded;
+            all.insert( all.end(), std::make_move_iterator( last.tracksAdded.begin() ), std::make_move_iterator( last.tracksAdded.end() ) );
+        }
+
+        joins = true;
+        label = edit.history_label();
+        edit.set_tracks_added( edit.tracks_added() + out.edit().tracks_added() );
+        edit.set_vias_added( edit.vias_added() + out.edit().vias_added() );
+        *out.mutable_edit() = std::move( edit );
+    };
+
+    if( req.fix() && !pads.empty() )
+    {
+        // --- short tracks to the same pour
+        kicadd::thermals::PLAN                  plan = kicadd::thermals::PlanTracks( b, pads );
+        std::vector<std::unique_ptr<PCB_TRACK>> tracks;
+        bool                                    left = false;
+
+        for( size_t i = 0; i < pads.size(); ++i )
+        {
+            StarvedPad* p = out.mutable_pads( (int) i );
+            p->set_tracks( (int) plan.tracks[i].size() );
+
+            if( plan.tracks[i].empty() )
+                p->set_why( plan.why[i] );
+
+            for( std::unique_ptr<PCB_TRACK>& t : plan.tracks[i] )
+                tracks.push_back( std::move( t ) );
+
+            // a through-hole pad is in every layer's pour itself; a via the pad has is enough
+            left = left || ( !p->tracks() && !throughAll( pads[i].pad ) && p->via_to().empty() );
+        }
+
+        if( !tracks.empty() )
+            commit( std::move( tracks ) );
+
+        // --- a via beside the rest (the router's world with those tracks in it). In the pad's own
+        // pour too it counts as a spoke; elsewhere it is copper DRC does not count
+        if( left )
+        {
+            kicadd::route::SESSION session( b );
+            constexpr int64_t      RADIUS = 3000000;
+            int                    vias = 0;
+
+            for( size_t i = 0; i < pads.size(); ++i )
+            {
+                const STARVED& s = pads[i];
+                StarvedPad*    p = out.mutable_pads( (int) i );
+
+                // the same pad in two pours: one via does
+                for( size_t k = 0; k < i && p->via_to().empty(); ++k )
+                {
+                    if( pads[k].pad == s.pad && out.pads( (int) k ).via() )
+                    {
+                        p->set_via_to( out.pads( (int) k ).via_to() );
+                        *p->mutable_via_at() = out.pads( (int) k ).via_at();
+                    }
+                }
+
+                if( p->tracks() || throughAll( s.pad ) || !p->via_to().empty() )
+                    continue;
+
+                const NETCLASS* nc = s.pad->GetEffectiveNetClass();
+                const int       dia = nc && nc->HasViaDiameter() ? nc->GetViaDiameter() : b->GetDesignSettings().GetCurrentViaSize();
+                const int       drill = nc && nc->HasViaDrill() ? nc->GetViaDrill() : b->GetDesignSettings().GetCurrentViaDrill();
+                const VECTOR2I  at = s.pad->ShapePos( s.layer );
+
+                auto wanted = [&]( const VECTOR2I& aPos ) { return pourAt( s, aPos ) != UNDEFINED_LAYER; };
+                bool any = false;
+
+                for( const VIA_SPOTS::SPOT& spot : findViaSpots( b, session, at, RADIUS, s.pad, dia, drill, 8, 6000, wanted ).spots )
+                {
+                    any = true;
+
+                    kicadd::route::REQUEST r;
+                    r.fromItem = s.pad;
+                    r.from = at;
+                    r.to = spot.pos;
+                    r.layer = s.layer;
+                    r.endViaTo = pourAt( s, spot.pos );
+                    r.strict = true;
+                    applyNecks( b, r, false );
+                    const kicadd::route::RESULT res = session.Route( r );
+
+                    if( res.ok && res.drc.empty() )
+                    {
+                        p->set_via( true );
+                        p->set_via_to( LSET::Name( r.endViaTo ).ToStdString() );
+                        setPoint( p->mutable_via_at(), spot.pos );
+                        p->clear_why();
+                        ++vias;
+                        break;
+                    }
+                }
+
+                if( !p->via() )
+                    p->set_why( p->why() + ( any ? "; no way for a track to a via within 3 mm"
+                                                 : "; no free spot for a via into the net's pour on another layer within 3 mm" ) );
+            }
+
+            if( vias )
+                commit( session.TakeAdded() );
+        }
+    }
+
+    if( out.edit().history_label().empty() )
+        fillUnconnected( *out.mutable_edit(), unconnectedNow( b, m_deferMinPads ) );
+
     return out;
 }
 

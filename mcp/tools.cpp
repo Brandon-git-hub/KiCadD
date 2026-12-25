@@ -3562,11 +3562,12 @@ TOOL_RESULT runDrc( IPC_CLIENT& aIpc, const json& aArgs )
         const std::string ref = who.substr( 0, who.find( '.' ) );
 
         s += "starved_thermal (" + std::to_string( n ) + "): a pad's thermal relief has fewer spokes than its pour "
-             "asks (something blocks one). Either change the pour: zones {\"nets\": [\"" + net
+             "asks (something blocks one). refill_zones {\"fix_thermals\": true} adds what short tracks / vias fit. Or change the pour: zones {\"nets\": [\"" + net
              + "\"], \"connection\": \"solid\"} (or a smaller thermal_gap / wider thermal_spoke), then refill; or a "
              "spoke by hand: route {\"from\": \"" + who + "\", \"to\": [x, y]} to a point in the pour past the relief "
              "gap (a track counts as a spoke), or a via into another layer's pour: route {\"from\": \"" + who
-             + "\", \"to\": \"zone\", \"waypoints\": [[x, y, \"In1.Cu\"]]}\n";
+             + "\", \"to\": \"zone\", \"waypoints\": [[x, y, \"In1.Cu\"]]} (DRC counts it when the via is in "
+             "this pour too)\n";
         break;
     }
 
@@ -3698,6 +3699,168 @@ TOOL_RESULT refillZones( IPC_CLIENT& aIpc )
 
     // the first line stays "all zones refilled ..." (callers keep only it): the losses go after
     return { std::string( buf ) + fillLosses( before, zoneFillSummary( aIpc, true ) ) };
+}
+
+
+/// refill_zones {fix_thermals}: refill, short tracks / vias for the starved pads, refill again (the
+/// pours take a new shape round them, another pad may be short of a spoke then), up to 3 rounds;
+/// what is left by the last look.
+TOOL_RESULT refillFixingThermals( IPC_CLIENT& aIpc )
+{
+    constexpr int ROUNDS = 3;
+    TOOL_RESULT   fill = refillZones( aIpc );
+
+    if( fill.isError )
+        return fill;
+
+    struct DONE
+    {
+        kb::StarvedPad pad;
+        int            tracks = 0;
+        bool           via = false;
+    };
+
+    std::map<std::string, DONE> pads;     // by pad and layer, in the order met
+    std::vector<std::string>    order;
+    std::string                 label, err;
+    kb::FixThermalsResponse     r;
+    int                         tracks = 0, vias = 0;
+    size_t                      first = 0;
+
+    for( int round = 0; round <= ROUNDS; ++round )
+    {
+        kb::FixThermals req;
+        req.set_fix( round < ROUNDS );
+        req.set_merge( label );
+
+        if( !aIpc.Call( req, r, err ) )
+            return error( ( label.empty() ? "zones refilled; fixing the thermals failed: "
+                                          : "zones refilled and some thermals fixed (undo takes that back); then: " ) + err );
+
+        if( r.ignored() )
+            return { fill.text + "fix_thermals: this board's settings ignore starved_thermal: nothing looked for\n" };
+
+        if( round == 0 )
+            first = r.pads_size();
+
+        for( const kb::StarvedPad& p : r.pads() )
+        {
+            const std::string key = p.pad() + "|" + p.layer();
+
+            if( !pads.count( key ) )
+            {
+                order.push_back( key );
+                pads[key].pad = p;
+            }
+
+            DONE& d = pads[key];
+            d.pad.set_spokes( p.spokes() );
+            d.tracks += p.tracks();
+            tracks += p.tracks();
+            d.via = d.via || p.via();
+
+            if( !p.why().empty() )
+                d.pad.set_why( p.why() );
+
+            if( !p.via_to().empty() )
+            {
+                d.pad.set_via_to( p.via_to() );
+                *d.pad.mutable_via_at() = p.via_at();
+            }
+        }
+
+        if( !r.edit().tracks_added() && !r.edit().vias_added() )
+            break;
+
+        vias += r.edit().vias_added();
+        label = r.edit().history_label();
+        fill = refillZones( aIpc );
+
+        if( fill.isError )
+            return error( "short tracks / vias added (undo takes them back), then the refill failed: " + fill.text );
+    }
+
+    std::string head = fill.text.substr( 0, fill.text.find( '\n' ) );
+    std::string rest = fill.text.size() > head.size() ? fill.text.substr( head.size() + 1 ) : std::string();
+
+    if( order.empty() )
+        return { head + "; no starved thermals\n" + rest };
+
+    std::set<std::string> left;
+
+    for( const kb::StarvedPad& p : r.pads() )
+        left.insert( p.pad() + "|" + p.layer() );
+
+    head += "; starved thermals " + std::to_string( first ) + " -> " + std::to_string( r.pads_size() ) + " (" + std::to_string( tracks )
+            + " short track(s), " + std::to_string( vias ) + " via(s) with a track added" + ( label.empty() ? "" : "; one undo" ) + ")\n";
+
+    std::string  fixed, still;
+    int          nFixed = 0, nStill = 0;
+    bool         viaLeft = false;
+    const int    LIMIT = 40;
+
+    for( const std::string& key : order )
+    {
+        const DONE& d = pads[key];
+        const bool  isLeft = left.count( key ) > 0;
+        std::string line = "  " + d.pad.pad() + " [" + d.pad.net() + "] " + d.pad.layer() + ": ";
+        const std::string at = d.pad.via_to().empty() ? std::string()
+                                                      : d.pad.via_to() + " @" + mmText( d.pad.via_at().x() / 1e6 ) + ","
+                                                                + mmText( d.pad.via_at().y() / 1e6 );
+
+        if( !isLeft )
+        {
+            line += d.tracks ? std::to_string( d.tracks ) + " track(s) into the pour" : std::string();
+            line += d.via ? ( d.tracks ? ", " : "" ) + std::string( "via to " ) + at : std::string();
+
+            // KiCad counts a pad's tracks on any layer for each of its pours
+            if( !d.tracks && !d.via )
+            {
+                auto other = std::find_if( order.begin(), order.end(), [&]( const std::string& o )
+                                           { return pads[o].pad.pad() == d.pad.pad() && ( pads[o].tracks || pads[o].via ); } );
+                line += other == order.end() ? std::string( "by the refill" )
+                                             : "DRC counts its new " + pads[*other].pad.layer() + " track here too"
+                                                       + ( d.pad.why().empty() ? "" : " (" + d.pad.why() + ")" );
+            }
+
+            if( nFixed++ < LIMIT )
+                fixed += line + "\n";
+
+            continue;
+        }
+
+        line += std::to_string( d.pad.spokes() ) + " of " + std::to_string( d.pad.wanted() ) + " spokes";
+
+        if( !at.empty() )
+        {
+            line += std::string( "; joined by " ) + ( d.via ? "a new" : "its" ) + " via to " + at;
+            viaLeft = true;
+        }
+        else if( !d.pad.why().empty() )
+        {
+            line += "; " + d.pad.why();
+        }
+
+        if( nStill++ < LIMIT )
+            still += line + "\n";
+    }
+
+    if( nFixed )
+        head += "fixed:\n" + fixed + ( nFixed > LIMIT ? "  ... " + std::to_string( nFixed - LIMIT ) + " more\n" : "" );
+
+    if( nStill )
+    {
+        head += "warning: still starved (" + std::to_string( nStill ) + "):\n" + still
+                + ( nStill > LIMIT ? "  ... " + std::to_string( nStill - LIMIT ) + " more\n" : "" );
+
+        if( viaLeft )
+            head += "  (such a via carries the current, but it is outside the pad's own pour: DRC still lists the pad)\n";
+
+        head += "  left to you: move what is in the way, or zones {nets, connection: \"solid\"} (every pad of that pour; harder "
+                "to solder by hand)\n";
+    }
+
+    return { head + rest };
 }
 
 
@@ -5578,7 +5741,14 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "copper connectivity, running full DRC or saving for fabrication. Pours that come "
                        "out empty, lose over half their copper, or join nothing of their net are listed "
                        "(as after every tool that refills).", json::object(),
-                       [&aIpc]( const json& ) { return refillZones( aIpc ); }, "", std::vector<params::PARAM>{}} );
+                       [&aIpc]( const json& a ) { return a.value( "fix_thermals", false ) ? refillFixingThermals( aIpc ) : refillZones( aIpc ); },
+                       "", std::vector<params::PARAM>{
+                             params::Boolean( "fix_thermals", "also add short tracks / vias to starved_thermal pads" )
+                                     .Doc( "Pads run_drc lists as starved_thermal get a straight track across the relief "
+                                              "gap (as wide as the pour's spokes, up to 2 mm past the pad), else a via within 3 mm to "
+                                              "the net's pour on another layer (outside the pad's own pour DRC still lists the "
+                                              "pad: it counts one layer's spokes). Nothing that breaks a rule; the pour is never made solid; what could not be fixed is "
+                                              "listed with the reason. One undo." ) }} );
 
     tools.push_back( { "lcsc_search",
                        "Find JLCPCB / LCSC parts by specification, e.g. value \"100nF\", package \"0402\", "

@@ -171,6 +171,9 @@ private:
     HANDLER_RESULT<kicadd::board::AddTracksResponse>
     handleAddTracks( const HANDLER_CONTEXT<kicadd::board::AddTracks>& aCtx );
 
+    HANDLER_RESULT<kicadd::board::FixThermalsResponse>
+    handleFixThermals( const HANDLER_CONTEXT<kicadd::board::FixThermals>& aCtx );
+
     HANDLER_RESULT<kicadd::board::FanoutResponse>
     handleFanout( const HANDLER_CONTEXT<kicadd::board::Fanout>& aCtx );
 

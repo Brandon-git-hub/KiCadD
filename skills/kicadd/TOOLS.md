@@ -442,6 +442,10 @@ Refill all pours (before judging connectivity, DRC or fabrication).
 
 Refill all copper zones. Fills go stale when parts move; refill before judging copper connectivity, running full DRC or saving for fabrication. Pours that come out empty, lose over half their copper, or join nothing of their net are listed (as after every tool that refills).
 
+Arguments:
+
+- `fix_thermals` (boolean): also add short tracks / vias to starved_thermal pads; Pads run_drc lists as starved_thermal get a straight track across the relief gap (as wide as the pour's spokes, up to 2 mm past the pad), else a via within 3 mm to the net's pour on another layer (outside the pad's own pour DRC still lists the pad: it counts one layer's spokes). Nothing that breaks a rule; the pour is never made solid; what could not be fixed is listed with the reason. One undo.
+
 ## lcsc_search
 
 Find JLCPCB / LCSC parts by value, package, specs or electrical parameters.

@@ -654,13 +654,17 @@ length matching, dense escapes).
    when the pour is there, else with a via down to the nearest layer that has it (not in the
    pad). It tries the nearest spots in the fill until one works. Use it for VBUS / power pads
    to their pours; `fanout` does many GND / supply pads at once. A pad already in its pour
-   with a starved thermal (DRC `starved_thermal`, too few spokes reach copper): give
-   `waypoints: [[x, y, "B.Cu"]]` and it goes through a via to the pour on that layer, or route a
-   short track from the pad into the pour on its own layer.
+   with a starved thermal (DRC `starved_thermal`, too few spokes reach copper):
+   `refill_zones {"fix_thermals": true}` puts a short track across the relief gap where the pour
+   has no spoke, else a track to a via within 3 mm in the net's pour on another layer, for every
+   such pad, in one undo; nothing that breaks a rule. What it could not fix is listed with what is
+   in the way: move that, or ask the user before making the pour solid (`zones` connection solid
+   is every pad of that pour, harder to solder by hand). By hand: `waypoints: [[x, y, "B.Cu"]]`
+   through a via to the pour on that layer, or a short track from the pad into its own pour.
    With a via waypoint over the pour (`[x, y, "In2.Cu"]`, or `via: [x, y]`: any layer the
    pour is on) the route ends in that one via ("via into the pour In2.Cu"); `from: [x, y]` on a
-   stub's end with `via` at the same point places just the via. `run_drc` gives both ways out of
-   a `starved_thermal` with the pad and net filled in. `stitch_vias` on a net poured on one layer
+   stub's end with `via` at the same point places just the via. `run_drc` gives the ways out
+   of a `starved_thermal` with the pad and net filled in. `stitch_vias` on a net poured on one layer
    only (an inner +3V3 plane) needs `area` (where its tracks or pads will reach the vias).
 8. Fine-pitch escape (QFN 0.4 mm): a class width wider than fits out of a pin (0.2 mm pad, 0.4
    pitch, 0.15 clearance: 0.3 mm at most) is necked by `route` / `route_short` / `fanout` to the
