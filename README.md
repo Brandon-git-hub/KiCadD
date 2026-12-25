@@ -8,7 +8,7 @@ check it and prepare fabrication files with you, in the same editors you use.
   undo step (Ctrl+Z). A Co-pilot panel lists what the agent did and has a pause switch.
 - **Headless.** Run it on a server with no display for reviews, fabrication outputs, batch edits
   and CI. A browser view shows the board and schematic live.
-- **62 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
+- **68 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
   at a time, checks and simulation, and fabrication.
 
 > **Status: beta.** Files are saved in the KiCad nightly (10.99) format, which KiCad 9 / 10

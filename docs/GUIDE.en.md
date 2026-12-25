@@ -42,7 +42,7 @@ Register `kicadd-mcp --stdio` with your client. Claude Code:
 
 ## 3. The skill
 
-`skills/kicadd` teaches the agent how the 62 tools fit together: read before editing, set up a
+`skills/kicadd` teaches the agent how the 68 tools fit together: read before editing, set up a
 new board, review, place, route, find parts, prepare fabrication, undo. Copy the folder to
 `~/.claude/skills/` (Claude Code), or upload `kicadd-skill.zip` (Claude Desktop). For other
 agents, paste `SKILL.md` into their rules. The tool list keeps descriptions short. The agent

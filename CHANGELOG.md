@@ -2,6 +2,25 @@
 
 每一版 release 說明裡「這一版」的內容，最新的在上面。安裝與使用說明請看 [docs/GUIDE.md](docs/GUIDE.md)。
 
+## beta.25
+- **過孔放不下時說清楚原因：** `route`、`route_short`、`fanout`、`query_area` 找不到過孔位置時，會列出所有擋住的物件（名稱、網路、層、實際間距和要求間距），並附上 3 mm 內最近的可用位置，照著填就能放。`batch` 裡失敗的步驟會附上這些細節（最多 12 行），不再只剩第一行。
+- **新工具 `add_tracks`：** 把外部佈線器或腳本算好的走線、弧線、過孔整批寫進板子，一次 undo。
+  - 內容可以直接寫在參數裡（最多 500 個物件），或給一個 JSON 檔的路徑（最多 20,000 個）。
+  - 寫入前整批檢查：和板子的間距、短路、孔對孔、板邊、keepout、線寬和孔徑下限，以及這批彼此之間。有任何違規就整批不寫入，並列出全部；超過 200 條時完整清單寫成檔案。`force: true` 照樣寫入，仍列出違規。
+  - `replace: true` 在同一步裡換掉這批網路的舊走線；檢查沒過時舊走線原封不動，鎖定的走線和沒列到的網路不動。
+  - 這不是自動佈線器：KiCadD 只檢查和寫入。
+- **`auto_place` 的去耦電容：** 每顆電容分配到自己的電源腳，IC 擺好後立刻擺它的電容；之前同一條電源的電容都被拉向同一支腳。回覆列出每顆電容到腳的距離。`near` 規則可以指定腳位，例如 `{"refs": ["C5", "U1.17"], "max": 2}`；做不到時說明原因。
+  - 示範板上，IC 每條電源到最近電容的平均距離：CM5 底板 14.7 → 2.9 mm、Feather 10.5 → 7.2 mm、ColdFire 開發板 17.9 → 約 6 mm。
+  - 代價：ColdFire 開發板和 pic_programmer 的估計總線長增加 7–10%，其他示範板持平或略減。
+- **`refill_zones` 加 `fix_thermals: true`：** 散熱連接不足（DRC 的 `starved_thermal`）的焊盤自動補一小段跨過間隙的走線；放不下時改在旁邊加過孔，接到其他層的同網路鋪銅。新增的走線都符合規則，全部是一步 undo。修不了的會列出原因。不會把鋪銅改成實心連接，要不要改由你決定。
+- **`project {reload}` 保留電路圖的 undo（headless）：** 電路圖檔案和 `.kicad_pro` 在磁碟上沒變時，只重新載入板子，電路圖的 undo 紀錄和未存修改都還在。板子的 undo 紀錄仍然會清掉，回覆會寫出丟掉幾步。桌面版照舊兩邊都重新載入。
+- **小修正：**
+  - 過孔整個落在矩形焊盤裡時，局部檢查會漏報短路。
+  - 佈線訊息的座標改為精確到 0.001 mm，之前大座標會被四捨五入。
+  - `auto_place` 的 `near` 規則裡，第二個名稱打錯時會拒絕，之前會直接忽略。
+  - 要求零件回到正面時，`auto_place` 不再因為舊擺法線長較短就保留原樣。
+- **測試：** 新增 `via_e2e`、`tracks_e2e`、`decap_e2e`、`thermal_e2e`，`edit_e2e` 加上只重新載入板子。這五個現在也在 Windows、macOS、Linux 的 CI 上跑。
+
 ## beta.24
 - **新平台：Linux x86_64（AppImage）：** `kicadd-linux-x86_64.AppImage`，需要 glibc 2.39 以上（Ubuntu 24.04、Debian 13、Fedora 40 起）。內附 ngspice、PDFium、範例專案與 skill。直接執行就是 KiCad；要接 Agent 請先 `--appimage-extract` 解開一次，再用 `AppRun mcp --stdio`（`launch_kicad` 開的 KiCad 會比 MCP 活得久，直接執行的 AppImage 結束後裡面的檔案就讀不到了）。CI 跑 smoke test 與 headless 測試，另在乾淨的 Debian 13 上跑 smoke test；Linux 桌面版只有人工試用。
 - **⚠️ 不相容變更：移除 `pcb_text`。** beta.23 起它已改名為 `pcb_shapes`（參數相同），這一版拿掉舊名稱，呼叫 `pcb_text` 會得到「unknown tool」。

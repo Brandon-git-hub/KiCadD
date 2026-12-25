@@ -42,6 +42,13 @@ on:
       - 'client/tools_e2e.py'
       - 'client/setup_e2e.py'
       - 'client/history_e2e.py'
+      - 'client/edit_e2e.py'
+      - 'client/via_e2e.py'
+      - 'client/tracks_e2e.py'
+      - 'client/decap_e2e.py'
+      - 'client/thermal_e2e.py'
+      - 'client/route_e2e.py'
+      - 'client/tiny_board.py'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
     inputs:
@@ -249,12 +256,12 @@ jobs:
           python3 -I kicadd/client/launch_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/launch" || fail=1
           python3 -I kicadd/client/pdf_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/pdf" || fail=1
           exit $fail
-      - name: End-to-end (tools, setup, undo history through run_all)
+      - name: End-to-end (tools, setup, undo history, edits, tracks, vias, decoupling, thermals through run_all)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet websockets
           python3 -I kicadd/client/run_all.py --build dist/KiCad.app/Contents/MacOS --kicad kicad --work "$RUNNER_TEMP/all" \
-            --venv "$RUNNER_TEMP/venv/bin/python" --no-desktop --only tools,setup,history || {
+            --venv "$RUNNER_TEMP/venv/bin/python" --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal || {
             code=$?
             for f in "$RUNNER_TEMP"/all/*.log; do echo "==== $f"; tail -40 "$f"; done
             exit $code
