@@ -4852,6 +4852,33 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
     if( !haveBoard )
         before.Clear();
 
+    kicadd::schematic::SchSummary sum;
+    std::string                   schErr;
+    const bool haveSch = aIpc.Call( kicadd::schematic::GetSchSummary(), sum, schErr ) && !sum.file().empty();
+
+    // reload (headless): the board alone when nothing of the schematic is to be read again, so the
+    // schematic stays open with its undo steps (beta.25). Else all of it, and why.
+    std::string whole;
+
+    if( reload && haveBoard && haveSch )
+    {
+        for( const std::string& name : sum.changed_on_disk() )
+            whole += ( whole.empty() ? "" : ", " ) + name;
+
+        // the project is written by the board's and the schematic's save: one of them knows it as it is
+        if( history.project_changed() && sum.project_changed() )
+            whole += ( whole.empty() ? "" : ", " ) + fs::path( pcb ).replace_extension( ".kicad_pro" ).filename().string();
+
+        if( !whole.empty() )
+            whole += " changed on disk";
+        else if( discard && sum.modified() )
+            whole = "discard=true drops its unsaved changes too";
+        else if( history.modified() && history.settings_edited() )
+            whole = "rules or layers set here are dropped with the project";
+    }
+
+    const bool boardOnly = reload && haveBoard && haveSch && whole.empty();
+
     // ... nor the schematic's: both said when both have them (beta.24: the board's alone was)
     if( !discard )
     {
@@ -4861,10 +4888,8 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
             unsaved += "the open board (" + fs::path( before.file() ).filename().string()
                        + ") has unsaved changes: save_board first" + UnsavedBoardChanges( aIpc );
 
-        kicadd::schematic::SchSummary sum;
-        std::string                   schErr;
-
-        if( aIpc.Call( kicadd::schematic::GetSchSummary(), sum, schErr ) && sum.modified() )
+        // a reload of the board alone leaves them; with the board's own to drop, discard would not
+        if( haveSch && sum.modified() && !( boardOnly && unsaved.empty() ) )
             unsaved += std::string( unsaved.empty() ? "" : "\n" ) + "the open schematic has unsaved changes: sch_save first";
 
         if( !unsaved.empty() )
@@ -4914,10 +4939,51 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
             return revertInEditor( aIpc, before.file(), lostSteps );
     }
 
-    // The server holds one project: close it (board, schematic, project), then open the other.
-    // The desktop editor has no such command: the user opens files there.
+    auto open = [&]( const fs::path& aPath, kt::DocumentType aType, std::string& aErr )
+    {
+        kc::OpenDocument             req;
+        kc::OpenDocumentResponse     r;
+        req.set_type( aType );
+        req.set_path( aPath.string() );
+        return aIpc.Call( req, r, aErr );
+    };
+
     google::protobuf::Empty empty;
 
+    if( boardOnly )
+    {
+        kc::CloseDocument close;
+        close.mutable_document()->set_type( kt::DOCTYPE_PCB );
+        close.mutable_document()->set_board_filename( pcb.filename().string() );
+
+        if( !aIpc.Call( close, empty, err ) )
+            return error( "closing the board to reload it failed: " + err );
+
+        if( !open( pcb, kt::DOCTYPE_PCB, err ) )
+            return error( "could not open " + pcb.string() + ": " + err + "; no board is open now (the schematic still is): "
+                          "correct the file, then project {\"open\": \"" + pcb.string() + "\"}" );
+
+        TOOL_RESULT r = boardSummary( aIpc );
+        const int   schLeft = sum.undo_size() + sum.redo_size();
+
+        std::string said = "reloaded " + pcb.filename().string() + " from disk ";
+        said += boardSteps ? "(the agent's board undo history starts over: " + std::to_string( boardSteps )
+                                     + " undo / redo step(s) dropped; a reload cannot be undone. For a small change pcb_shapes, "
+                                       "add_tracks and the edit tools keep undo)"
+                           : std::string( "(no undo steps of the agent's lost)" );
+        said += "\nthe schematic was not reloaded: its files are unchanged"
+                + ( schLeft ? ", its " + std::to_string( schLeft ) + " undo / redo step(s) stay" : std::string() )
+                + ( sum.modified() ? "; it still has unsaved changes (sch_save)" : "" ) + "\n";
+
+        if( !r.isError && history.modified() )
+            said += "note: the unsaved changes of " + pcb.filename().string() + " were dropped\n";
+
+        r.text = said + r.text;
+        return r;
+    }
+
+    // The server holds one project: close it (board, schematic, project), then open the other.
+    // The desktop editor has no such command: the user opens files there.
     if( !aIpc.Call( kc::CloseAllDocuments(), empty, err ) )
     {
         const bool desktop = err.find( "not available" ) != std::string::npos || err.starts_with( "AS_UNIMPLEMENTED" );
@@ -4932,15 +4998,6 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
 
         return error( err );
     }
-
-    auto open = [&]( const fs::path& aPath, kt::DocumentType aType, std::string& aErr )
-    {
-        kc::OpenDocument             req;
-        kc::OpenDocumentResponse     r;
-        req.set_type( aType );
-        req.set_path( aPath.string() );
-        return aIpc.Call( req, r, aErr );
-    };
 
     // the board, then its schematic when there is one (the sch_ tools work on it)
     auto openProject = [&]( const fs::path& aPcb, std::string& aErr, std::string& aNote )
@@ -4978,7 +5035,8 @@ TOOL_RESULT openBoard( IPC_CLIENT& aIpc, const json& aArgs )
         note += "note: the unsaved changes of " + fs::path( before.file() ).filename().string() + " were dropped\n";
 
     if( reload )
-        note = "reloaded " + pcb.filename().string() + " from disk " + lostSteps() + "\n" + note;
+        note = "reloaded " + pcb.filename().string() + " from disk " + lostSteps() + "\n"
+               + ( whole.empty() ? "" : "the schematic was reloaded too: " + whole + "\n" ) + note;
 
     r.text = note + r.text;
     return r;

@@ -12,7 +12,8 @@ On a copy of KiCad's pic_programmer demo:
   units       sch_add_part on an existing multi-unit ref adds a unit not placed (refuses one that is,
               or another symbol); sch_set_fields Reference renumbers all units
   reload      project reload: the file edited on disk comes in; refused with unsaved changes unless
-              discard; the history starts over
+              discard; the history starts over; the schematic is read again only when a file of it
+              or the .kicad_pro changed, else it stays open with its undo (beta.25)
 """
 
 import argparse
@@ -228,6 +229,86 @@ def main():
         check("nothing to undo" in t.lower() or "no " in t.lower()[:40], "the history starts over: " + t.strip()[:80])
         err, t = m.tool("project", {"reload": True})
         check(not err and "(no undo steps of the agent's lost)" in t, "reload with nothing unsaved: no discard needed, nothing lost said")
+
+        print("[reload, the board alone] (beta.25)")
+        folder = os.path.dirname(board)
+
+        def on_disk(name, old, new):
+            path = os.path.join(folder, name)
+            text = open(path, encoding="utf-8").read()
+            check(old in text, f"{name} edited outside")
+            open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
+
+        def symbols():
+            err, t = m.tool("sch_summary")
+            return re.search(r"(\d+) (?:symbols|parts)", t).group(1) if re.search(r"(\d+) (?:symbols|parts)", t) else t[:200]
+
+        n0 = symbols()
+        err, t = m.tool("sch_add_part", {"lib_id": "pic_programmer:R", "ref": "R901", "x": 25.4, "y": 25.4})
+        check(not err, "a part on the schematic: " + t.strip()[:80])
+        n1 = symbols()
+        m.tool("move_footprints", {"refs": ["R1"], "dx": 0.5, "dy": 0})
+        err, t = m.tool("save_board")
+        check(not err, "the board saved, the schematic not")
+        on_disk(os.path.basename(board), '"EDITED ON DISK"', '"EDITED AGAIN"')
+        err, t = m.tool("project", {"reload": True})
+        print("       " + "\n       ".join(t.splitlines()[:3]))
+        check(not err and re.search(r"board undo history starts over: \d+ undo / redo step\(s\) dropped", t)
+              and "the schematic was not reloaded: its files are unchanged, its 1 undo / redo step(s) stay; it still has unsaved changes" in t,
+              "no discard asked for the schematic's edits: it was not reloaded, said with its steps")
+        err, t = m.tool("pcb_shapes", {})
+        check('"EDITED AGAIN"' in t, "the file's edit is on the board")
+        check(symbols() == n1 != n0, "the schematic's unsaved part is still there")
+        err, t = m.tool("sync_pcb", {"dry_run": True})
+        check(not err and "R901" in t, "sync_pcb reads the schematic that stayed open")
+        err, t = m.tool("undo", {"target": "schematic"})
+        check(not err and symbols() == n0, "its undo works: " + t.strip().splitlines()[0][:80])
+        m.tool("undo", {"target": "schematic", "redo": True})
+
+        # both saved here (each writes the .kicad_pro): still only the board
+        err, t = m.tool("set_rules", {"classes": {"Default": {"clearance": 0.21}}})
+        check(not err, "a rule changed")
+        m.tool("save_board")
+        err, t = m.tool("sch_save")
+        check(not err, "all saved")
+        open(os.path.join(folder, "pic_programmer.kicad_dru"), "w", encoding="utf-8").write(
+            "(version 1)\n(rule wide (constraint track_width (min 9mm)))\n")
+        err, t = m.tool("project", {"reload": True})
+        check(not err and "the schematic was not reloaded" in t and "2 undo" not in t and "1 undo / redo step(s) stay" in t,
+              "after our own saves: the board alone")
+        err, t = m.tool("run_drc", {"types": ["track_width"], "limit": 1})
+        check(re.search(r"track_width \d+", t), "the .kicad_dru written meanwhile is in force")
+        os.remove(os.path.join(folder, "pic_programmer.kicad_dru"))
+        err, t = m.tool("set_rules", {})
+        check("0.21" in t, "the saved rule is still there")
+
+        # a rule not saved, dropped: it lives in the project, so all is read again
+        m.tool("set_rules", {"classes": {"Default": {"clearance": 0.33}}})
+        err, t = m.tool("project", {"reload": True, "discard": True})
+        check(not err and "the schematic was reloaded too: rules or layers set here" in t, "an unsaved rule dropped: everything reloaded, said why")
+        err, t = m.tool("set_rules", {})
+        check("0.21" in t and "0.33" not in t, "the rule as saved")
+
+        for name, old, new in (("pic_programmer.kicad_pro", '"meta"', '"meta" '), ("pic_sockets.kicad_sch", '"', '"')):
+            m.tool("sch_add_part", {"lib_id": "power:GND", "x": 25.4, "y": 30.48})
+            m.tool("sch_save")
+            if old == new:
+                path = os.path.join(folder, name)
+                open(path, "a", encoding="utf-8").write("\n")
+            else:
+                on_disk(name, old, new)
+            err, t = m.tool("project", {"reload": True})
+            check(not err and f"the schematic was reloaded too: {name} changed on disk" in t
+                  and re.search(r"\d+ board and 1 schematic undo / redo step\(s\) dropped", t), f"{name} edited outside: both reloaded, both counted")
+
+        # a board that does not open: said, the schematic stays, and it can be opened again
+        good = open(board, encoding="utf-8").read()
+        open(board, "w", encoding="utf-8").write(good[:2000])
+        err, t = m.tool("project", {"reload": True})
+        check(err and "no board is open now (the schematic still is)" in t and '"open"' in t, "a broken file: " + t.strip()[:120])
+        open(board, "w", encoding="utf-8").write(good)
+        err, t = m.tool("project", {"open": board})
+        check(not err, "corrected, opened again: " + t.strip().splitlines()[0][:80])
 
         print("[units]")
         ecc = os.path.join(work, "ecc83")

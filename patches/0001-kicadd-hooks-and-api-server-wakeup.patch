@@ -1644,6 +1644,30 @@ index 618b7cc5..caf50cc7 100644
          EDA_UNITS units = EDA_UNITS::MM;
          PCB_EDIT_FRAME* frame = m_handler->frame();
  
+diff --git a/pcbnew/api/headless_pcb_context.cpp b/pcbnew/api/headless_pcb_context.cpp
+index 87bc4de0..ccb86e28 100644
+--- a/pcbnew/api/headless_pcb_context.cpp
++++ b/pcbnew/api/headless_pcb_context.cpp
+@@ -39,6 +39,9 @@
+ #include <tool/tool_manager.h>
+ #include <tools/drc_tool.h>
+ #include <wx/debug.h>
++#ifdef KICADD
++#include <common/kicadd_diskstamp.h>
++#endif
+ 
+ 
+ HEADLESS_PCB_CONTEXT::HEADLESS_PCB_CONTEXT( std::unique_ptr<BOARD> aBoard, PROJECT* aProject,
+@@ -127,6 +130,9 @@ bool HEADLESS_PCB_CONTEXT::SaveBoard()
+         pro.MakeAbsolute();
+ 
+         Pgm().GetSettingsManager().SaveProjectAs( pro.GetFullPath(), m_board->GetProject() );
++#ifdef KICADD
++        kicadd::diskstamp::Note( pro.GetFullPath() );
++#endif
+     }
+ 
+     return success;
 diff --git a/pcbnew/board.cpp b/pcbnew/board.cpp
 index c745afed..51c0b2cb 100644
 --- a/pcbnew/board.cpp

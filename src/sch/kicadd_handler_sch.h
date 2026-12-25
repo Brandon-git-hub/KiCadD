@@ -228,6 +228,7 @@ private:
 
     /// sch_save: refused when a sheet file changed on disk since KiCad read or wrote it
     std::optional<ApiResponseStatus> changedOnDisk( bool aOverwrite );
+    std::vector<std::string> filesChangedOnDisk();
 
     /// Name the agent's edit in the status bar and repaint (desktop).
     void announce( const wxString& aWhat ) const;

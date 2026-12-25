@@ -106,6 +106,8 @@ message SchSummary
   bool   agent_paused     = 8;   // the user paused the agent's edits (desktop Co-pilot panel)
   int32  undo_size        = 9;   // the agent's schematic undo steps (beta.23: what a reload drops)
   int32  redo_size        = 10;
+  repeated string changed_on_disk = 11;   // sheet files edited outside since KiCad last read or wrote them
+  bool   project_changed  = 12;   // the .kicad_pro was
 }
 
 // Place a symbol: from a library (lib_id "Device:R") or an LCSC part (lcsc "C25804": fetched,

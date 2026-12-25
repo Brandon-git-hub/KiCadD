@@ -131,7 +131,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 | KiCad 官方元件庫 | 沒有附。請用立創編號、自建，或專案自己的庫。範例專案可以試（封裝已內嵌在板子裡）：Windows 在 `share\kicad\demos\`，macOS 在 dmg 的 `demos/`，Linux 在 `~/KiCadD/usr/share/kicad/demos/`（先拷到可寫的資料夾再開）。 |
 | macOS Intel 版、Apple 簽章與公證 | 沒有（只有 Apple silicon，未簽章） |
 | PCB 的尺寸標註、表格、參考圖片、對位標記；電路圖的表格、圖片、bus | 工具不能新增或修改（`board_transform` 搬整塊板子時會一起移動）；請在 KiCad 編輯器裡處理 |
-| 可復原的 `project {reload}` | 還沒有。reload 會清掉 Agent 的 undo 紀錄，回覆會寫出丟掉幾步；小修改請用 `pcb_shapes`、`sch_text` 等編輯工具，保留 undo |
+| 可復原的 `project {reload}` | 還沒有。reload 會清掉 Agent 在 PCB 的 undo 紀錄，回覆會寫出丟掉幾步；電路圖檔案和 `.kicad_pro` 在磁碟上沒變時，電路圖不會重新載入，它的 undo 紀錄還在（桌面版兩邊都重新載入）。小修改請用 `pcb_shapes`、`sch_text` 等編輯工具，保留 undo |
 
 ## 6. 問題回報
 

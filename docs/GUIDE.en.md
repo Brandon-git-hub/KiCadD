@@ -64,7 +64,7 @@ calls `tool_help {"name": "..."}` for the full description of one tool.
 | KiCad standard libraries | Not shipped: use LCSC parts, your own libraries, or the bundled demos |
 | Python plugins, Plugin and Content Manager, simulator window | Removed (`simulate` runs ngspice for the agent) |
 | Board dimensions, tables, reference images, targets; schematic tables, images, buses | The tools do not add or change them (`board_transform` moves them with the board); edit them in KiCad. Board graphics and texts: `pcb_shapes`; schematic notes and boxes: `sch_text` |
-| Undoable `project {reload}` | Not yet. A reload clears the agent's undo history and says how many steps it dropped; make small changes with the edit tools, which keep undo |
+| Undoable `project {reload}` | Not yet. A reload clears the agent's board undo history and says how many steps it dropped; the schematic stays open with its undo steps when none of its files nor the `.kicad_pro` changed on disk (the desktop editor reloads both). Make small changes with the edit tools, which keep undo |
 | Schematic PDFs as designs | `pdf_nets` rebuilds a netlist from a PDF's drawing, and you check it against the picture (`pdf_find`, then `pdf_render`); it is not the design. No OCR: a scan can only be rendered. Text a font cannot decode (often CJK) shows as `�` |
 
 ## 6. Reporting problems

@@ -46,8 +46,11 @@ jobs.
    texts, `pcb_set_fields` a part's field layout, `sync_pcb update_footprints="changed"` brings
    in edited library footprints. If a file edit is still needed: `save_board` / `sch_save`, edit
    the file, then `project {reload: true}` (it works in the desktop editor too; no need to close
-   KiCad), and check the result with the tools. A reload starts the undo history over (the
-   reply says how many board / schematic undo steps it dropped); a reload cannot be undone.
+   KiCad), and check the result with the tools. A reload starts the board's undo
+   history over (the reply says how many steps it dropped); a reload cannot be undone. The
+   schematic keeps its undo steps, unsaved edits too, when none of its files nor the .kicad_pro
+   changed on disk (headless; the reply says which it was, the desktop editor reloads both).
+   `discard=true` drops the unsaved edits of both: `sch_save` first to keep the schematic's.
 3. **Every edit is undoable, and the user's edits are safe.** `undo` (the board; `redo:
    true` redoes), `undo {target: "schematic"}` the schematic. They take back only the agent's own edits and leave alone what the
    user changed since. The user can also Ctrl+Z any agent edit in the editor.

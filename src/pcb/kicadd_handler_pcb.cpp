@@ -422,6 +422,10 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
         API_HANDLER(),
         m_context( std::move( aContext ) )
 {
+    // the project was just read with the board: what an edit from outside is told by
+    if( const BOARD* b = m_context ? m_context->GetBoard() : nullptr; b && b->GetProject() )
+        kicadd::diskstamp::Note( b->GetProject()->GetProjectFullName() );
+
     registerHandler<GetBoardSummary, BoardSummaryResponse>( &KICADD_HANDLER_PCB::handleGetBoardSummary );
     registerHandler<QueryRadius, QueryResponse>( &KICADD_HANDLER_PCB::handleQueryRadius );
     registerHandler<QueryNet, QueryResponse>( &KICADD_HANDLER_PCB::handleQueryNet );
@@ -1316,6 +1320,8 @@ FOOTPRINT* KICADD_HANDLER_PCB::instantiate( const FP_SNAPSHOT& aSnap, BOARD_COMM
 
 void KICADD_HANDLER_PCB::record( HISTORY_ENTRY&& aEntry )
 {
+    // kept in the project, not in the board file
+    m_settingsEdited = m_settingsEdited || aEntry.rulesAfter || aEntry.setupAfter;
     m_undo.push_back( std::move( aEntry ) );
     m_redo.clear();
 
@@ -7133,7 +7139,11 @@ void KICADD_HANDLER_PCB::fillHistory( HistoryResponse& aOut ) const
     aOut.set_modified( m_context && m_context->IsContentModified() );
 
     if( const BOARD* b = m_context ? m_context->GetBoard() : nullptr )
+    {
         aOut.set_disk_changed( kicadd::diskstamp::ChangedOnDisk( b->GetFileName() ) );
+        aOut.set_project_changed( b->GetProject() && kicadd::diskstamp::ChangedOnDisk( b->GetProject()->GetProjectFullName() ) );
+        aOut.set_settings_edited( m_settingsEdited );
+    }
 }
 
 

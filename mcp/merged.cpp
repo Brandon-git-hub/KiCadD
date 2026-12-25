@@ -239,9 +239,10 @@ void MergeTools( std::vector<TOOL>& aTools )
             "project",
             "Open or make the project on the server (kicad-cli api-server), replacing the open one: the board, its "
             "schematic when there is one, the project's rules; the agent history starts over. open: a .kicad_pcb or "
-            ".kicad_pro (absolute). reload=true: the open board (and schematic) from disk again, after the files "
-            "were changed outside (save first; also in the desktop editor, which shows them anew: no need to close "
-            "KiCad). new: {path (the folder, absolute; made "
+            ".kicad_pro (absolute). reload=true: the open board from disk again, after its file "
+            "was changed outside (save first; also in the desktop editor, which shows it anew: no need to close "
+            "KiCad); the board's undo steps go. The schematic is read again too when one of its files or the .kicad_pro "
+            "changed, else it stays open with its undo steps (the desktop editor reloads both). new: {path (the folder, absolute; made "
             "when missing, or its .kicad_pro), name (default the folder's name), copper_layers (2), thickness (mm, "
             "1.6) or stackup (a JLCPCB one, as board_setup), outline [width, height] mm (a rectangle centred on the "
             "sheet clear of the title block; a larger sheet when A4 is too small; corner_radius)}: writes <name>.kicad_pro, an empty .kicad_pcb and .kicad_sch (refused when any is there: "

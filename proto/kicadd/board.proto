@@ -663,6 +663,8 @@ message HistoryResponse
   repeated string redo     = 5;     // labels, next redo last
   bool            modified = 6;     // board differs from the file on disk
   bool            disk_changed = 7; // the file changed on disk since KiCad last read or wrote it (edited outside)
+  bool            project_changed = 8; // ... the .kicad_pro did (beta.25: a reload of the board alone keeps the one in memory)
+  bool            settings_edited = 9; // set_rules / board_setup used on this board since it was opened
 }
 
 // An export refills the zones so the copper is plotted as it is. If the board matched its file

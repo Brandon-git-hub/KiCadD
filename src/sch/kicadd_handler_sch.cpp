@@ -641,6 +641,10 @@ KICADD_HANDLER_SCH::KICADD_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext ) 
         API_HANDLER(),
         m_context( std::move( aContext ) )
 {
+    // the project was just read with the schematic: what an edit from outside is told by
+    if( m_context )
+        kicadd::diskstamp::Note( m_context->Prj().GetProjectFullName() );
+
     registerHandler<GetSchSummary, SchSummary>( &KICADD_HANDLER_SCH::handleGetSummary );
     registerHandler<SchAddPart, SchPartResponse>( &KICADD_HANDLER_SCH::handleAddPart );
     registerHandler<SchGetPart, SchPartResponse>( &KICADD_HANDLER_SCH::handleGetPart );
@@ -1243,6 +1247,11 @@ HANDLER_RESULT<SchSummary> KICADD_HANDLER_SCH::handleGetSummary( const HANDLER_C
     out.set_agent_paused( kicadd::COPILOT::Get().Paused() );
     out.set_undo_size( (int) m_undo.size() );
     out.set_redo_size( (int) m_redo.size() );
+
+    for( const std::string& name : filesChangedOnDisk() )
+        out.add_changed_on_disk( name );
+
+    out.set_project_changed( kicadd::diskstamp::ChangedOnDisk( m_context->Prj().GetProjectFullName() ) );
 
     for( const SCH_SHEET_PATH& sheet : schematic()->Hierarchy() )
     {
@@ -3503,15 +3512,12 @@ HANDLER_RESULT<SchSheetResponse> KICADD_HANDLER_SCH::handleAddSheet( const HANDL
 }
 
 
-std::optional<ApiResponseStatus> KICADD_HANDLER_SCH::changedOnDisk( bool aOverwrite )
+std::vector<std::string> KICADD_HANDLER_SCH::filesChangedOnDisk()
 {
-    if( aOverwrite )
-        return std::nullopt;
-
     // sheet files changed since KiCad last read or wrote them (edited outside: a script, a text
-    // editor): saving now would put the in-memory copy over those edits without a word
-    std::set<wxString> seen;
-    wxString           changed;
+    // editor)
+    std::set<wxString>       seen;
+    std::vector<std::string> changed;
 
     for( const SCH_SHEET_PATH& sheet : schematic()->Hierarchy() )
     {
@@ -3521,14 +3527,29 @@ std::optional<ApiResponseStatus> KICADD_HANDLER_SCH::changedOnDisk( bool aOverwr
             continue;
 
         if( kicadd::diskstamp::ChangedOnDisk( screen->GetFileName() ) )
-            changed += ( changed.IsEmpty() ? wxString() : wxString( wxS( ", " ) ) ) + wxFileName( screen->GetFileName() ).GetFullName();
+            changed.push_back( str( wxFileName( screen->GetFileName() ).GetFullName() ) );
     }
 
-    if( changed.IsEmpty() )
+    return changed;
+}
+
+
+std::optional<ApiResponseStatus> KICADD_HANDLER_SCH::changedOnDisk( bool aOverwrite )
+{
+    if( aOverwrite )
+        return std::nullopt;
+
+    // saving now would put the in-memory copy over those edits without a word
+    std::string changed;
+
+    for( const std::string& name : filesChangedOnDisk() )
+        changed += ( changed.empty() ? "" : ", " ) + name;
+
+    if( changed.empty() )
         return std::nullopt;
 
     return makeError( ApiStatusCode::AS_BAD_REQUEST,
-                      "not saved: " + str( changed ) + " changed on disk since KiCad read it (edited outside?); "
+                      "not saved: " + changed + " changed on disk since KiCad read it (edited outside?); "
                       "saving would overwrite that. project {reload: true} takes the disk's version (the "
                       "unsaved edits here are lost), sch_save {overwrite: true} keeps this one" );
 }
@@ -3570,6 +3591,9 @@ HANDLER_RESULT<SchConnectResponse> KICADD_HANDLER_SCH::handleSave( const HANDLER
     {
         return tl::unexpected( makeError( ApiStatusCode::AS_UNKNOWN, "saving the schematic failed" ) );
     }
+
+    // the project is saved with it
+    kicadd::diskstamp::Note( m_context->Prj().GetProjectFullName() );
 
     out.set_done( 1 );
     out.set_history_label( "saved " + str( m_context->GetCurrentFileName() ) );

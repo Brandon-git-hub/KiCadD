@@ -513,6 +513,8 @@ private:
 
     std::unique_ptr<AUTOPLACE_JOB> m_autoPlace;   ///< running in the background
 
+    bool m_settingsEdited = false;   ///< rules / layers edited: the project in memory differs or did
+
     bool m_deferLargeNets = true;
     int  m_deferMinPads = 50;
 };
