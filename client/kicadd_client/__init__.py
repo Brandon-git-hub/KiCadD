@@ -31,7 +31,8 @@ class ApiError(RuntimeError):
 
 class Client:
     def __init__(self, socket, client_name="kicadd-py", timeout_ms=30000):
-        self._sock = pynng.Req0(dial=socket, recv_timeout=timeout_ms, send_timeout=timeout_ms)
+        self._sock = pynng.Req0(dial=socket, recv_timeout=timeout_ms, send_timeout=timeout_ms,
+                               resend_time=-1)   # (its default sends a request again after 60 s)
         self._name = client_name
         self.last_rtt_us = 0
 

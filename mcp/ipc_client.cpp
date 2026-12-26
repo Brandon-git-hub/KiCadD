@@ -114,6 +114,10 @@ bool IPC_CLIENT::Connect( std::string& aError )
     // (desktop editor not open yet), fail in seconds instead of the long reply timeout.
     nng_socket_set_ms( m_socket, NNG_OPT_SENDTIMEO, std::min( m_timeoutMs, 5000 ) );
 
+    // NNG sends a request again when no reply came for a minute (its default): KiCad would then do a
+    // long call (a dense board's route_short, a large DRC) twice. A lost connection still resends.
+    nng_socket_set_ms( m_socket, NNG_OPT_REQ_RESENDTIME, NNG_DURATION_INFINITE );
+
     // Render snapshots of large boards are several MB; NNG's default cap is 1 MB.
     nng_socket_set_size( m_socket, NNG_OPT_RECVMAXSZ, 0 );
 
