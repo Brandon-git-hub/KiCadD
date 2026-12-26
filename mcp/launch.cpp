@@ -1061,8 +1061,19 @@ struct SEARCH_SERVER::IMPL
 
         if( !dir.empty() )
         {
+            // (Windows: an ended process's console host may hold its log a moment longer)
             std::error_code ec;
-            fs::remove_all( dir, ec );
+
+            for( int i = 0; i < 40; i++ )
+            {
+                fs::remove_all( dir, ec );
+
+                if( !fs::exists( dir, ec ) )
+                    break;
+
+                std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+            }
+
             dir.clear();
         }
     }
