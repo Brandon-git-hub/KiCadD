@@ -17,7 +17,7 @@ set against that one: a rate that went up is listed first. A part that trips a c
 belongs in simmodel_e2e as a regression with its parameters written out.
 
 Classes: ldo, opamp, nmos, pmos, npn, pnp, diode, schottky, zener, mlcc, alu, tantalum, polymer, inductor, bead,
-resistor, led, ptc.
+resistor, led, ptc, switch.
 """
 
 import argparse
@@ -64,6 +64,8 @@ CLASSES = {
     # (a third of both say nothing in their description: no model, not sampled)
     "led": ("subcategory IN ('LED Indication - Discrete', 'Infrared LED Emitters', 'Light Emitting Diodes (LED)')", "description GLOB '*[0-9]V*'"),
     "ptc": ("subcategory = 'Resettable Fuses'", "description LIKE '%Ω%'"),
+    # (a fifth has no resistance in its description)
+    "switch": ("(subcategory LIKE 'Analog Switch%' OR (subcategory = '' AND description LIKE '%Analog Switch%'))", "description LIKE '%Ω%'"),
 }
 
 
@@ -334,6 +336,30 @@ def run_ptc(s, refs, p):
     return "", trips
 
 
+def run_switch(s, refs, p):
+    """one closed pair into 1 kΩ: the resistance and the capacitance of its line, in the circuit"""
+    u, r = refs
+    trips = []
+    err, t = s.sim({"refs": [u, r], "models": {u: {"on": [["S1", "D1"]]}}, "sources": {"S_SIN": 1, "S_SVDD": 5}, "probes": ["S_SOUT"]})
+    if err:
+        return "error: " + t.splitlines()[0][:100], trips
+    m = re.search(r"Ron (\d[\d.]* ?[mk]?)Ω", t)
+    if f"\n  {u} " not in t or not m:
+        return "no model: " + left_out(t)[:100], trips
+    ron = si(m.group(1))
+    model_checks(t, "closed", trips)
+    judge(trips, "data", 0.05 <= ron <= 5000, "Ron 50 mΩ to 5 kΩ")
+    v = op_v(t, "S_SOUT")
+    judge(trips, "closed", v is not None and abs(v - 1000 / (1000 + ron)) < 2e-3, "Ron against 1 kΩ")
+    c = re.search(r"C (\d[\d.]* ?[munpf]?)F", t)
+    if c:
+        judge(trips, "data", 0.1e-12 <= si(c.group(1)) <= 1e-9, "C 0.1 pF to 1 nF")
+    err, t = s.sim({"refs": [u, r], "models": {u: {"on": []}}, "sources": {"S_SIN": 1, "S_SVDD": 5}, "probes": ["S_SOUT"]})
+    v = None if err else op_v(t, "S_SOUT")
+    judge(trips, "open", v is not None and abs(v) < 1e-3, "nothing through")
+    return None, trips
+
+
 def run_zener(s, refs, p):
     d, r = refs
     vz = p["params"].get("vz", 5)
@@ -492,6 +518,9 @@ def main():
         nets.update({"S_FIN": [f"{fb}.1"], "S_FOUT": [f"{fb}.2", f"{r}.1"]}); nets["GND"].append(f"{r}.2")
         r1 = s.part("Device:R", "R"); r2 = s.part("Device:R", "R"); C["resistor"] = C["ptc"] = (r1, r2)
         nets.update({"S_RIN": [f"{r1}.1"], "S_RMID": [f"{r1}.2", f"{r2}.1"]}); nets["GND"].append(f"{r2}.2")
+        sym("SV_SW", [("1", "S1", "passive"), ("2", "D1", "passive"), ("3", "VDD", "passive"), ("4", "VSS", "passive")])
+        u = s.part("kicadd:SV_SW", "SW"); r = s.part("Device:R", "1k"); C["switch"] = (u, r)
+        nets.update({"S_SIN": [f"{u}.1"], "S_SOUT": [f"{u}.2", f"{r}.1"], "S_SVDD": [f"{u}.3"]}); nets["GND"] += [f"{u}.4", f"{r}.2"]
         err, t = mcp.tool("sch_connect", {"nets": nets, "power": ["GND"]})
         if err:
             sys.exit("wiring: " + t)
@@ -520,6 +549,8 @@ def main():
                     why, trips = run_led(s, refs, p)
                 elif cls == "ptc":
                     why, trips = run_ptc(s, refs, p)
+                elif cls == "switch":
+                    why, trips = run_switch(s, refs, p)
                 elif cls == "zener":
                     why, trips = run_zener(s, refs, p)
                 elif cls in ("mlcc", "alu", "tantalum", "polymer"):

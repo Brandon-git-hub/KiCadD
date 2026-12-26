@@ -1,4 +1,5 @@
-"""simulate's parts with nothing but a description (headless): bipolar transistors, LEDs, resettable fuses.
+"""simulate's parts with nothing but a description (headless): bipolar transistors, LEDs, resettable fuses,
+analog switches.
 
 usage: python3 -I bjt_e2e.py --build BUILD --kicad KICAD_SRC --work DIR [--ngspice NGSPICE]
 
@@ -12,6 +13,9 @@ numbers are sorted as text and unnamed. Checked:
     is what the low / high hFE runs are for)
   * LEDs: Vf (a range's middle) at the current there, against the datasheet's band at other currents;
     two colours, no Vf: no model, and why; resettable fuses: the higher of two resistances, the hold current
+  * analog switches with the closed pins given (models on): Ron against a load, the RC bandwidth, a matrix
+    switch's points together, two Y on one X (wired or not), what is said without on (a line to copy with
+    the part's own pin names, never all open in silence), wrong pins, no resistance, signals past the supply
   * a probe on a net no model reaches: said so, not ngspice's "no such vector"
   * where each value is from (index / given / estimated / assumed), models' keys, a dual by its pin
     names, the model check and the ratings
@@ -111,6 +115,22 @@ MORE = {
     60006: ("NO-R", PTC, "1210 Resettable Fuses ROHS", "a resettable fuse with no resistance in its data (models."),
 }
 
+SW, MUX = "Analog Switches, Multiplexers", "Signal Switches, Multiplexers, Decoders"
+# analog switches: number -> (part number, subcategory, description, what the model line says)
+SWITCHES = {
+    109471: ("CH446Q", SW, "-40℃~+85℃ -7V、4V~12V、5V 128 12ns 25pF 45Ω 50MHz LQFP-44(10x10) Analog Switches, Multiplexers ROHS",
+             ["\n    from the index: Ron 45 Ω (at which supply voltage: not said), C 25 pF (on or off: not said)\n",
+              "\n    assumed (not in the data): the 25 pF split in half, 12.5 pF to ground at each end of a closed pair; open pins have none"]),
+    61001: ("COND", SW, "-40℃~+85℃ 1 1.65V~5.5V 9Ω@3V 9pF 720MHz MSOP-10 Analog Switches, Multiplexers ROHS", ["Ron 9 Ω @3V, C 9 pF"]),
+    61002: ("TWO", "", "2 13MHz、40MHz 245Ω@9V、2.5kΩ@5V 3V~18V SOP-16 Analog Switches, Multiplexers ROHS",
+            ["Ron 2.5 kΩ @5V (the highest there; the lowest 245 Ω)", "\n    no capacitance in its data (models."]),
+    61003: ("FEED", SW, "0.2pF 0℃~+60℃ 3V~15V 4 4:1 7ns 85Ω@10V SOP-16 Analog Switches, Multiplexers ROHS",
+            ["Ron 85 Ω @10V, C 200 fF (so small it may be the feedthrough: con sets the on capacitance)"]),
+    61004: ("MILLI", SW, "1 1.65V~5.5V 100MHz 12ns 2:1 55pF 700mΩ SOT-23-6 Analog Switches, Multiplexers ROHS", ["Ron 700 mΩ", "C 55 pF"]),
+}
+NO_RON = {61005: ("NORON", SW, "SOP-14 Analog Switches, Multiplexers ROHS")}
+OTHER = {61006: ("CD74HC4051PWR", MUX, "-55℃~+125℃ 12ns@4.5V,50pF 2V~6V 74HC 8/1 8uA TSSOP-16 Signal Switches, Multiplexers, Decoders ROHS")}
+
 # the public 2N3904 / 2N3906 models (Fairchild's, as KiCad and ngspice examples carry them)
 REF = {"npn": ".model REF NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 RC=1 "
               "CJC=3.638p MJC=.3085 VJC=.75 FC=.5 CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p ITF=.4 VTF=4 XTF=2 RB=10)",
@@ -130,7 +150,7 @@ def make_index(path):
         CREATE VIRTUAL TABLE fts USING fts5(description, mfr, package, subcategory, category, content='parts', content_rowid='lcsc',
             tokenize="unicode61 tokenchars '.-+%/'");""")
     db.execute("INSERT INTO meta VALUES('date', '2026-12-20')")
-    for n, (mfr, sub, desc, _) in {**PARTS, **MORE}.items():
+    for n, (mfr, sub, desc, *_) in {**PARTS, **MORE, **SWITCHES, **NO_RON, **OTHER}.items():
         m = re.search(r" (\S+) (?:Bipolar \(BJT\)|Digital Transistors|Gate Drivers) ROHS$", " " + desc)
         w = re.search(r" ([\d.]+)(m?)W ", desc)
         db.execute("INSERT INTO parts(lcsc, category, subcategory, mfr, package, manufacturer, basic, preferred, stock, description, power) VALUES(?,?,?,?,?,?,0,0,100,?,?)",
@@ -183,8 +203,11 @@ def main():
             mcp.tool("sch_set_fields", {"parts": {ref: {"LCSC": f"C{num}" if num else None, "Value": value}}})
 
         print("[build the circuits]")
+        MTX = [(str(i + 1), nm) for i, nm in enumerate([f"Y{k}" for k in range(8)] + [f"X{k}" for k in range(16)]
+                                                       + ["VDD", "VEE", "VSS", "DAT", "STB", "RST", "AX0", "AX1", "AX2", "AX3", "AY0", "AY1", "AY2"])]
         for name, pins in (("BJTX", [("1", "B"), ("2", "E"), ("3", "C")]), ("BJTD", [("1", "E1"), ("2", "B1"), ("3", "C2"), ("4", "E2"), ("5", "B2"), ("6", "C1")]),
                            ("LEDX", [("1", "K"), ("2", "A")]), ("FUSX", [("1", "1"), ("2", "2")]), ("CHIP", [("1", "IN"), ("2", "OUT"), ("3", "GND"), ("4", "AUX")]),
+                           ("MTX", MTX), ("SWNO", [("1", "NO1"), ("2", "COM1"), ("3", "GND"), ("4", "~{IN1}"), ("5", "NC"), ("6", "NC"), ("7", "V+")]),
                            ("BJTN", [("1", "1"), ("2", "2"), ("3", "3")]), ("BJTT", [("1", "B"), ("2", "C"), ("3", "E"), ("4", "C")])):
             err, t = mcp.tool("lib_create_symbol", {"name": name, "value": name, "pins": [{"number": no, "name": nm, "type": "passive"} for no, nm in pins]})
             check(not err, f"symbol {name}")
@@ -227,8 +250,16 @@ def main():
         nets.update({"F_IN": [f"{fuse}.1"], "F_OUT": [f"{fuse}.2", f"{r9}.1"]})
         chip, r10 = part("kicadd:CHIP", "CHIP"), part("Device:R", "1k")
         nets.update({"H_IN": [f"{chip}.1"], "H_OUT": [f"{chip}.2", f"{r10}.1"], "H_AUX": [f"{chip}.4", f"{odd}.3"]})
+        mtx, rs, rl, rl2 = part("kicadd:MTX", "CH446Q"), part("Device:R", "1k"), part("Device:R", "1k"), part("Device:R", "1k")
+        # Y0 driven, Y5 and X3 loaded, Y2 driven straight; X7 on no net; the pin numbers: Yn is n + 1, Xn is n + 9
+        nets.update({"M_IN": [f"{mtx}.1"], "M_Y5": [f"{mtx}.6", f"{rl}.1"], "M_X3": [f"{mtx}.12", f"{rl2}.1"], "M_IN2": [f"{rs}.1"], "M_Y2": [f"{rs}.2", f"{mtx}.3"],
+                     "M_VDD": [f"{mtx}.25"], "M_VEE": [f"{mtx}.26"], "M_DAT": [f"{mtx}.28"]})
+        nets["GND"] += [f"{mtx}.27", f"{rl}.2", f"{rl2}.2"]
+        sno, r11 = part("kicadd:SWNO", "SW"), part("Device:R", "1k")
+        nets.update({"N_IN": [f"{sno}.1"], "N_OUT": [f"{sno}.2", f"{r11}.1"], "+5V": [f"{sno}.7"]})
+        nets["GND"] += [f"{sno}.3", f"{r11}.2"]
         nets["GND"] += [f"{r8}.2", f"{r9}.2", f"{r10}.2", f"{chip}.3"]
-        err, t = mcp.tool("sch_connect", {"nets": nets, "power": ["GND"]})
+        err, t = mcp.tool("sch_connect", {"nets": nets, "power": ["GND", "+5V"]})
         check(not err, "wired: " + t[:60])
 
         # ---------------------------------------------------------------- what the descriptions say
@@ -282,6 +313,106 @@ def main():
         check(not err and abs(v - 5 * 3.3 / 3.51) < 1e-3 and "/ 1.1 A" in line and "[over its rating]" in line, f"fuse: {v} V behind it; {line}")
         err, t = sim({"refs": [fuse, r9], "models": {fuse: {"r": "40m"}}, "sources": {"F_IN": 3}, "probes": ["F_OUT"]})
         check(not err and abs(op_v(t, "F_OUT") - 3 * 3.3 / 3.34) < 1e-3 and "40 mΩ (models)" in t and "[over its rating]" not in t, "fuse: models r, under its hold current")
+
+        print("[analog switches: the closed pins given]")
+        srcs = {"M_IN": 5, "M_VDD": 5, "M_VEE": 0}
+
+        def msim(on, extra=None, **kw):
+            args = {"refs": [mtx, rs, rl, rl2], "models": {mtx: {"on": on, **(extra or {})}}, "sources": srcs, "probes": ["M_X3", "M_Y5"]}
+            return sim({**args, **kw})
+        for num, (mfr, _, desc, want) in SWITCHES.items():
+            lcsc(mtx, num, mfr)
+            err, t = msim([["Y0", "X3"]])
+            miss = [w for w in want if w not in t]
+            check(not err and not miss and "model check" not in t, f"C{num} {mfr}: " + ("; ".join(w.strip() for w in want) if not miss else f"no {miss} in {t[:1500]}"))
+        lcsc(mtx, 109471, "CH446Q")
+        err, t = msim([["Y0", "X3"]])
+        x3, y5 = op_v(t, "M_X3"), op_v(t, "M_Y5")
+        check(not err and abs(x3 - 5 * 1000 / 1045) < 1e-3 and abs(y5) < 1e-3 and "1 closed (models on): Y0 (1) - X3 (12); every other pin open" in t,
+              f"one point, Ron against the load: X3 {x3} V, Y5 open {y5} V")
+        for how, on in (("names", [["Y0", "X3"], ["X3", "Y5"]]), ("numbers", [["1", 12], [6, "12"]])):
+            err, t = msim(on)
+            x3, y5 = op_v(t, "M_X3"), op_v(t, "M_Y5")
+            both = 1 / (1 / 1000 + 1 / 1045)   # X3's load beside Y5's behind its switch
+            want5 = 5 * both / (45 + both)
+            check(not err and abs(x3 - want5) < 1e-3 and abs(y5 - want5 * 1000 / 1045) < 1e-3, f"two Y on one X, by {how}: X3 {x3} V, Y5 {y5} V")
+        err, t = msim([["Y0", "X7"], ["X7", "Y5"]])
+        y5 = op_v(t, "M_Y5")
+        check(not err and abs(y5 - 5 * 1000 / 1090) < 1e-3, f"two Y joined by an X on no net: Y5 {y5} V")
+        err, t = msim([["Y0", "X3"], ["Y2", "X9"], ["X9", "Y5"]], sources={**srcs, "M_IN2": 2})
+        x3, y5 = op_v(t, "M_X3"), op_v(t, "M_Y5")
+        check(not err and abs(x3 - 5 * 1000 / 1045) < 1e-3 and abs(y5 - 2 * 1000 / 2090) < 1e-3, f"two paths at once: X3 {x3} V, Y5 {y5} V")
+        # the same circuit with the subckt one would write by hand (the tester's)
+        hand = {mtx: {"subckt": "MTXH", "pins": ["Y0", "Y2", "Y5", "X3"], "lib": ".subckt MTXH y0 y2 y5 x3\nR1 y0 x3 45\nC1 y0 0 12.5p\nC2 x3 0 12.5p\nR2 y2 y5 45\n"
+                                                                              "C3 y2 0 12.5p\nC4 y5 0 12.5p\n.ends"}}
+        ac = {"ac": {"from": "10k", "to": "1G", "points": 100}, "sources": {**srcs, "M_IN2": "dc 2 ac 1", "M_IN": 5}, "probes": ["M_Y2"]}
+
+        def f3(t):
+            m = re.search(r"-3 dB at ([\d.]+) (k|M|G)?Hz", t)
+            return float(m.group(1)) * {"k": 1e3, "M": 1e6, "G": 1e9, None: 1}[m.group(2)] if m else 0
+        err, t = msim([["Y0", "X3"], ["Y2", "Y5"]], **ac)
+        err2, t2 = msim([], models=hand, **ac)
+        # 1 kΩ into 25 pF and 1045 Ω: about 12.5 MHz
+        check(not err and not err2 and 11.5e6 < f3(t) < 13.5e6 and abs(f3(t) / f3(t2) - 1) < 0.02, f"bandwidth {f3(t) / 1e6:.2f} MHz, a subckt by hand {f3(t2) / 1e6:.2f} MHz")
+        err, t = msim([["Y0", "X3"]], {"ron": 200, "con": "10p"})
+        check(not err and abs(op_v(t, "M_X3") - 5 * 1000 / 1200) < 1e-3 and "\n    given: Ron 200 Ω, C 10 pF\n" in t and "from the index" not in t and "the 10 pF split" in t, "ron and con given")
+        err, t = msim([["Y0", "X3"]], {"con": 0})
+        check(not err and "no capacitance: it does not limit" in t, "con 0: none")
+        check("analog switch (" + mtx + "): Ron vs signal and supply voltage, off leakage and feedthrough capacitance (no isolation to read from this), charge injection, crosstalk, switching time" in t,
+              "what is not modelled is said")
+        err, t = msim([])
+        check(not err and "all open (models on)" in t and abs(op_v(t, "M_X3")) < 1e-3, "on []: all open")
+
+        err, t = mcp.tool("simulate", {"refs": [mtx, rs, rl, rl2], "models": {mtx: {"ron": 60}}, "sources": {"M_IN2": 5}, "probes": ["M_Y2"]})
+        line = next((ln for ln in t.splitlines() if ln.startswith("left out")), "")
+        check(not err and f"models {{\"{mtx}\":{{\"on\":[[\"Y0\",\"X0\"]]}}}}" in line and "Y0, Y1, Y2, Y3, Y4, Y5, Y6, Y7, ... (37)" in line and "in its registers" in line and f"\n  {mtx} " not in t,
+              "without on: left out, " + line[42:400])
+        check(f"models.{mtx}: ron unused, {mtx} is left out" in t, "... its ron unused: said")
+        for on, want in ((["Y9", "X3"], "no pin Y9 (closest: Y0, Y1, Y2)"), (["Y0", "x33"], "no pin x33 (closest: X3, "), (["Y0", 1], '["Y0",1] is one pin twice')):
+            err, t = msim([on])
+            check(err and f"models.{mtx}.on: " in t and want in t, "refused: " + t.strip()[:120])
+        err, t = msim([["Y0", "X3"], ["12", "1"]])
+        check(err and "is there twice" in t, "refused: " + t.strip()[:120])
+        err, t = msim([["Y0", "X3", "X4"]])
+        check(err and "pairs of pins" in t, "refused: " + t.strip()[:120])
+        err, t = msim([["Y0", "X3"]], {"ron": 0})
+        check(err and ".ron: over 0" in t, "ron 0: refused")
+        lcsc(mtx, 61005, "NORON")
+        err, t = mcp.tool("simulate", {"refs": [mtx, rs, rl, rl2], "models": {mtx: {"on": [["Y0", "X3"]]}}, "sources": {"M_IN2": 5}, "probes": ["M_Y2"]})
+        check(f"no on-resistance in its data (models.{mtx}.ron)" in t, "no resistance: no model, and what to give")
+        err, t = mcp.tool("simulate", {"refs": [mtx, rs, rl, rl2], "sources": {"M_IN2": 5}, "probes": ["M_Y2"]})
+        check("Its on-resistance is not in the data either: ron" in t, "neither on nor a resistance: both asked for at once")
+        lcsc(mtx, 61006, "CD74HC4051PWR")
+        err, t = msim([["Y0", "X3"]], {"ron": 70})
+        check(not err and abs(op_v(t, "M_X3") - 5 * 1000 / 1070) < 1e-3, "another class in the index: on makes it a switch")
+        lcsc(mtx, None, "CH446Q")
+        err, t = msim([["Y0", "X3"]], {"kind": "switch", "ron": 45})
+        check(not err and abs(op_v(t, "M_X3") - 5 * 1000 / 1045) < 1e-3 and "in its data" in t, "no LCSC number: kind switch")
+        err, t = msim([["Y0", "X3"]], {"ron": 45}, models={mtx: {"kind": "switch", "ron": 45}})
+        check(f"{mtx} CH446Q (an analog switch: which of its pins" in t, "kind switch without on: asked for")
+        # its usual names, other than X and Y; a pin name with an overbar; one on two pins
+        err, t = mcp.tool("simulate", {"refs": [sno, r11], "models": {sno: {"kind": "switch", "ron": 5}}, "sources": {"N_IN": 5}, "probes": ["N_OUT"]})
+        check('[["NO1","COM1"]]' in t and "Its pins: NO1, COM1, GND, IN1, 5, 6, V+" in t, "the line to copy has its own names: NO1, COM1")
+        err, t = mcp.tool("simulate", {"refs": [sno, r11], "models": {sno: {"kind": "switch", "ron": 5, "on": [["NC", "COM1"]]}}, "sources": {"N_IN": 5}})
+        check(err and "NC is 2 pins (5, 6): give the number" in t, "a name on two pins: refused")
+
+        print("[analog switches: signals past the supply]")
+        lcsc(mtx, 109471, "CH446Q")
+        err, t = msim([["Y0", "X3"]], sources={**srcs, "M_IN": 6.5})
+        check(not err and f"model check: {mtx}'s Y0 (1) over VDD (25) by up to 1.5 V at the operating point, 1 more of its closed pins past its supply too (limit: 0.3 V for 1%): the real part clamps there" in t,
+              "over VDD: " + next((ln for ln in t.splitlines() if ln.startswith("model check")), "not said"))
+        err, t = msim([["Y0", "X3"]], sources={**srcs, "M_IN": -3})
+        check(not err and "Y0 (1) under VEE (26) by up to 3 V" in t, "under VEE")
+        err, t = msim([["Y0", "X3"]], sources={**srcs, "M_IN": -3, "M_VEE": -5})
+        check(not err and "model check" not in t, "-3 V with VEE at -5 V: fine")
+        err, t = msim([["Y0", "X3"]], sources={"M_IN": "sin(2.5 4 1k)", "M_VDD": 5, "M_VEE": 0}, tran={"stop": "2m", "step": "5u"})
+        check(not err and re.search(r"model check: \S+ Y0 \(1\) over VDD \(25\) by up to 1.5 V for .* of the run", t) is not None, "over time: how long")
+        err, t = msim([["Y0", "X3"]], sources={"M_IN": 5})
+        check(not err and "model check" not in t and f"note: {mtx}'s supply (VDD (25)) has no voltage here: its signals are not checked against it" in t, "no supply given: runs, not checked, said")
+        err, t = msim([["Y0", "X3"]], sources={"M_IN": 5, "M_VDD": 0, "M_VEE": 0})
+        check(not err and "over VDD (25) by up to 5 V" in t, "its supply at 0 V: said")
+        err, t = sim({"refs": [sno, r11], "models": {sno: {"kind": "switch", "ron": 5, "on": [["NO1", "COM1"]]}}, "sources": {"N_IN": 6}, "probes": ["N_OUT"]})
+        check(not err and "over V+ (7) by up to 1 V" in t and "+5V dc 5 (from its name)" in t, "a supply by its net's name: " + "; ".join(ln for ln in t.splitlines() if ln.startswith(("model check", "note:", "sources")))[:200])
 
         print("[a probe no model reaches]")
         sub = {chip: {"subckt": "THRU", "lib": ".subckt THRU a b g\nR1 a b 10\nR2 b g 1Meg\n.ends", "pins": ["IN", "OUT", "GND"]}}

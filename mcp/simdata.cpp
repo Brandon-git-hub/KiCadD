@@ -1,5 +1,5 @@
 /*
- * KiCadD MCP - LEDs and resettable fuses from the parts index's text. See simdata.h.
+ * KiCadD MCP - LEDs, resettable fuses and analog switches from the parts index's text. See simdata.h.
  *
  * This file is part of KiCadD and is licensed GPL-3.0-or-later, like KiCad.
  */
@@ -35,6 +35,7 @@ bool quantity( const std::string& aText, const std::string& aUnit, double& aValu
         case 'm': mult = 1e-3; break;
         case 'u': mult = 1e-6; break;
         case 'n': mult = 1e-9; break;
+        case 'p': mult = 1e-12; break;
         case 'k': mult = 1e3; break;
         case 'M': mult = 1e6; break;
         default:  return false;
@@ -155,6 +156,44 @@ PTC ReadPtc( const std::string& aDescription )
 }
 
 
+SWITCH ReadSwitch( const std::string& aDescription )
+{
+    static const std::string comma = "、";   // several in one field: "245Ω@9V、2.5kΩ@5V"
+    SWITCH                   out;
+
+    for( const std::string& w : words( aDescription ) )
+    {
+        for( size_t at = 0; at <= w.size(); )
+        {
+            const size_t      end = std::min( w.find( comma, at ), w.size() );
+            const std::string one = w.substr( at, end - at );
+            const size_t      t = one.find( '@' );
+            const std::string head = one.substr( 0, t );
+            double            v = 0;
+
+            if( quantity( head, "Ω", v ) )
+            {
+                out.ronLow = out.ron > 0 ? std::min( v, out.ronLow > 0 ? out.ronLow : out.ron ) : 0;
+
+                if( v > out.ron )
+                {
+                    out.ron = v;
+                    out.ronAt = t == std::string::npos ? "" : one.substr( t + 1 );
+                }
+            }
+            else if( t == std::string::npos && quantity( head, "F", v ) )
+            {
+                out.c = std::max( out.c, v );
+            }
+
+            at = end + comma.size();
+        }
+    }
+
+    return out;
+}
+
+
 bool IsLed( const std::string& aSubcategory, const std::string& aDescribed )
 {
     return has( aSubcategory, aDescribed, { "LED INDICATION", "LIGHT EMITTING DIODE", "INFRARED LED", "INFRARED (IR) LED", "ULTRAVIOLET LED" } );
@@ -164,6 +203,12 @@ bool IsLed( const std::string& aSubcategory, const std::string& aDescribed )
 bool IsPtc( const std::string& aSubcategory, const std::string& aDescribed )
 {
     return has( aSubcategory, aDescribed, { "RESETTABLE FUSE" } );
+}
+
+
+bool IsSwitch( const std::string& aSubcategory, const std::string& aDescribed )
+{
+    return has( aSubcategory, aDescribed, { "ANALOG SWITCH" } );
 }
 
 } // namespace kicadd::mcp::simdata

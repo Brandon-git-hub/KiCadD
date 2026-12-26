@@ -471,7 +471,7 @@ struct PART
     const kb::LcscHit*    hit = nullptr;   // the parts index's row, when it has one
     json                  over;            // models[ref] from the agent
 
-    std::string kind;    // R C L D Z M Q LDO OPAMP KICAD SUBCKT, "" no model
+    std::string kind;    // R C L D Z M Q SW LDO OPAMP KICAD SUBCKT, "" no model
     std::string why;     // left out: why
     std::string notes;   // what the model is made of (for the answer)
 
@@ -596,6 +596,12 @@ bool isPtc( const PART& aP )
     return aP.hit && simdata::IsPtc( aP.hit->subcategory(), aP.hit->described_class() );
 }
 
+/// an analog switch, by the data
+bool isSwitch( const PART& aP )
+{
+    return aP.hit && simdata::IsSwitch( aP.hit->subcategory(), aP.hit->described_class() );
+}
+
 /// what kind of part, from the index's subcategory or else the reference
 std::string classify( const PART& aP )
 {
@@ -609,6 +615,9 @@ std::string classify( const PART& aP )
 
     if( isPtc( aP ) )
         return "R";
+
+    if( isSwitch( aP ) )
+        return "SW";
 
     if( !sub.empty() )
     {
@@ -745,6 +754,12 @@ const std::vector<MODEL_DEF>& modelDefs()
             { "breakdown", "none at Vceo / Vebo", "" },
             { "storage time", "turn-off out of saturation is faster than the part's", "" },
             { "base resistance", "", "" } }, { "hfe", "ic", "vceo", "vce_sat", "ft", "vaf", "is", "pd" } },
+        { "SW", "analog switch",
+          { { "Ron vs signal and supply voltage", "one resistance at any level", "ron" },
+            { "off leakage and feedthrough capacitance (no isolation to read from this)", "an open pair is fully open at any frequency", "" },
+            { "charge injection", "", "" },
+            { "crosstalk", "", "" },
+            { "switching time", "", "" } }, { "on", "ron", "con" } },
         { "LDO", "LDO",
           { { "thermal shutdown", "an overload stays at the current limit indefinitely", "" },
             { "output discharge", "off, the output decays through the load only", "" },
@@ -1297,6 +1312,291 @@ bool emitBjt( PART& aP, NETLIST& aN )
     return true;
 }
 
+/// a switch's pin by number or name ("~{E}" as "E" too); nullptr with aErr: none (the closest
+/// names), or a name on several pins
+const ks::SchSimPin* switchPin( const ks::SchSimPart& aPart, const json& aWant, std::string& aErr )
+{
+    const std::string                       want = aWant.is_string() ? aWant.get<std::string>() : aWant.dump();
+    const std::vector<const ks::SchSimPin*> pins = pinsByNumber( aPart );
+    std::vector<const ks::SchSimPin*>       named;
+
+    for( const ks::SchSimPin* p : pins )
+    {
+        if( p->number() == want )
+            return p;
+
+        if( upper( p->name() ) == upper( want ) || pinName( *p ) == upper( want ) )
+            named.push_back( p );
+    }
+
+    if( named.size() == 1 )
+        return named[0];
+
+    if( named.size() > 1 )
+    {
+        aErr = want + " is " + std::to_string( named.size() ) + " pins (";
+
+        for( size_t i = 0; i < named.size() && i < 6; ++i )
+            aErr += ( i ? ", " : "" ) + named[i]->number();
+
+        aErr += "): give the number";
+        return nullptr;
+    }
+
+    std::vector<std::pair<size_t, std::string>> closest;
+
+    for( const ks::SchSimPin* p : pins )
+    {
+        const std::string n = pinName( *p ).empty() ? p->number() : pinName( *p );
+        closest.push_back( { kicadd::names::Distance( upper( want ), n ), n } );
+    }
+
+    std::stable_sort( closest.begin(), closest.end(), []( const auto& x, const auto& y ) { return x.first < y.first; } );
+    closest.erase( std::unique( closest.begin(), closest.end() ), closest.end() );
+    aErr = "no pin " + want + " (closest: ";
+
+    for( size_t i = 0; i < closest.size() && i < 3; ++i )
+        aErr += ( i ? ", " : "" ) + closest[i].second;
+
+    aErr += ")";
+    return nullptr;
+}
+
+using SWITCH_PAIR = std::pair<const ks::SchSimPin*, const ks::SchSimPin*>;
+
+/// models.on: the closed pin pairs; "" or what is wrong with it
+std::string switchPairs( const PART& aP, std::vector<SWITCH_PAIR>& aPairs )
+{
+    const json& on = aP.over["on"];
+
+    if( !on.is_array() || std::any_of( on.begin(), on.end(), []( const json& p ) { return !p.is_array() || p.size() != 2; } ) )
+        return "pairs of pins, names or numbers ([[\"1\", \"2\"], ...]; [] for all open)";
+
+    for( const json& pr : on )
+    {
+        std::string          err;
+        const ks::SchSimPin* a = switchPin( *aP.sch, pr[0], err );
+        const ks::SchSimPin* b = a ? switchPin( *aP.sch, pr[1], err ) : nullptr;
+
+        if( !a || !b )
+            return err;
+
+        if( a == b )
+            return pr.dump() + " is one pin twice";
+
+        for( const auto& [x, y] : aPairs )
+        {
+            if( ( x == a && y == b ) || ( x == b && y == a ) )
+                return pr.dump() + " is there twice";
+        }
+
+        aPairs.push_back( { a, b } );
+    }
+
+    return {};
+}
+
+/// how a pin of a switch is written in answers: "Y0 (33)"
+std::string pinLabel( const ks::SchSimPin& aPin )
+{
+    const std::string n = pinName( aPin );
+    return n.empty() || n == aPin.number() ? "pin " + aPin.number() : n + " (" + aPin.number() + ")";
+}
+
+/// why a switch without models.on has no model: what to give, with two of its own pins to copy
+std::string switchHow( const PART& aP )
+{
+    const std::vector<const ks::SchSimPin*> pins = pinsByNumber( *aP.sch );
+    std::map<std::string, int>              names;
+    std::string                             list;
+
+    for( const ks::SchSimPin* p : pins )
+        names[pinName( *p )]++;
+
+    // a name that means one pin, else its number
+    auto call = [&]( const ks::SchSimPin* p ) { return pinName( *p ).empty() || names[pinName( *p )] > 1 ? p->number() : pinName( *p ); };
+
+    // the example: a pin of each side by the usual names ("Y0" and "X0", "1A" and "1B", "NO1" and
+    // "COM1"), the same number where there is one; else the first two that are not a supply
+    auto split = []( const std::string& aName )
+    {
+        std::pair<std::string, std::string> out;   // letters, digits
+
+        for( char c : aName )
+            ( std::isdigit( static_cast<unsigned char>( c ) ) ? out.second : out.first ) += c;
+
+        return out;
+    };
+
+    const ks::SchSimPin *a = nullptr, *b = nullptr;
+
+    for( const auto& [one, other] : std::initializer_list<std::pair<const char*, const char*>>{
+                 { "Y", "X" }, { "S", "D" }, { "SA", "DA" }, { "SA", "D" }, { "NO", "COM" }, { "Y", "Z" }, { "A", "B" }, { "I/O", "O/I" }, { "IN/OUT", "OUT/IN" } } )
+    {
+        for( const ks::SchSimPin* p : pins )
+        {
+            if( a || split( pinName( *p ) ).first != one )
+                continue;
+
+            for( const ks::SchSimPin* q : pins )
+            {
+                if( split( pinName( *q ) ).first == other && ( !b || split( pinName( *q ) ).second == split( pinName( *p ) ).second ) )
+                    b = q;
+            }
+
+            a = b ? p : nullptr;
+        }
+
+        if( a )
+            break;
+    }
+
+    for( const ks::SchSimPin* p : pins )
+    {
+        static const std::regex supply( "(A|D)?(VDD|VCC|VSS|VEE|GND)[A-Z0-9]*|V[+-]|NC|N\\.C\\.|EP|EPAD|PAD" );
+
+        if( b || std::regex_match( pinName( *p ), supply ) || p->type().find( "power" ) != std::string::npos )
+            continue;
+
+        ( a ? b : a ) = p;
+    }
+
+    for( size_t i = 0; i < pins.size() && i < 8; ++i )
+        list += ( i ? ", " : "" ) + call( pins[i] );
+
+    const json example = { { aP.sch->ref(), { { "on", json::array( { json::array( { a ? call( a ) : "1", b ? call( b ) : "2" } ) } ) } } } };
+    return "an analog switch: which of its pins are connected has to be given, models " + example.dump()
+           + " (pairs of pins, names or numbers; the rest open; [] all open): a matrix switch keeps that in its registers, not in the "
+             "schematic, and for others the control logic is not in the data. Its pins: "
+           + list + ( pins.size() > 8 ? ", ... (" + std::to_string( pins.size() ) + ")" : "" );
+}
+
+/// an analog switch: a resistor for each closed pair (models.on), half its capacitance at each end
+bool emitSwitch( PART& aP, NETLIST& aN )
+{
+    const ks::SchSimPart&    s = *aP.sch;
+    const std::string        id = safe( s.ref() );
+    const std::string        key = "models." + s.ref();
+    const simdata::SWITCH    d = isSwitch( aP ) ? simdata::ReadSwitch( aP.hit->description() ) : simdata::SWITCH();
+    const double             ron = param( aP, "ron", d.ron );
+    const double             con = param( aP, "con", d.c );
+    std::vector<SWITCH_PAIR> pairs;
+
+    if( !aP.over.contains( "on" ) )
+    {
+        aP.why = switchHow( aP ) + ( ron > 0 ? "" : ". Its on-resistance is not in the data either: ron (Ω) with it" );
+        return false;
+    }
+
+    if( aP.why = switchPairs( aP, pairs ); !aP.why.empty() )
+        return false;
+
+    if( ron <= 0 && !pairs.empty() )
+    {
+        aP.why = "an analog switch with no on-resistance in its data (" + key + ".ron)";
+        return false;
+    }
+
+    // a pin in several pairs is one node, connected or not (two Y joined by an unused X)
+    std::map<std::string, std::string> nodes;
+    auto node = [&]( const ks::SchSimPin* aPin ) -> const std::string&
+    {
+        auto [it, fresh] = nodes.try_emplace( aPin->number() );
+
+        if( fresh )
+            it->second = aN.node( *aPin, s.ref() );
+
+        return it->second;
+    };
+
+    NETLIST::CHECK check = { s.ref(), "SW", {}, {}, {} };
+    std::string    said;
+    int            k = 0;
+
+    for( const auto& [a, b] : pairs )
+    {
+        const std::string at = id + "_" + std::to_string( ++k );
+        aN.lines.push_back( "R" + at + " " + node( a ) + " " + node( b ) + " " + fmt( ron, 6 ) );
+
+        if( con > 0 )
+        {
+            aN.lines.push_back( "C" + at + "_a " + node( a ) + " 0 " + fmt( con / 2, 6 ) );
+            aN.lines.push_back( "C" + at + "_b " + node( b ) + " 0 " + fmt( con / 2, 6 ) );
+        }
+
+        if( k <= 12 )
+            said += ( k > 1 ? ", " : "" ) + pinLabel( *a ) + " - " + pinLabel( *b );
+    }
+
+    // the closed pins against the supply (the model checks): the real part clamps past it
+    auto rail = [&]( std::initializer_list<const char*> aNames ) -> const ks::SchSimPin*
+    {
+        for( const char* want : aNames )
+        {
+            for( const ks::SchSimPin* p : pinsByNumber( s ) )
+            {
+                if( pinName( *p ) == want && !p->net().empty() )
+                    return p;
+            }
+        }
+
+        return nullptr;
+    };
+
+    const ks::SchSimPin* vp = rail( { "VDD", "VCC", "V+", "VS+", "AVDD", "VDDA", "VCCA" } );
+    const ks::SchSimPin* vn = rail( { "VEE", "V-", "VS-", "VSS", "GND", "AGND" } );
+
+    if( vp && !pairs.empty() )
+    {
+        int i = 0;
+
+        check.vec["vp"] = vx( aN.node( *vp, s.ref() ), "0" );
+        check.vec["vn"] = vn ? vx( aN.node( *vn, s.ref() ), "0" ) : "0";
+        check.node["vp"] = pinLabel( *vp );
+        check.node["vn"] = vn ? pinLabel( *vn ) : "0 V";
+        check.node["net_vp"] = vp->net();
+
+        for( const ks::SchSimPin* p : pinsByNumber( s ) )
+        {
+            if( auto it = nodes.find( p->number() ); it != nodes.end() && !p->net().empty() )
+            {
+                const std::string role = "s" + std::to_string( i++ );
+                check.vec[role] = vx( it->second, "0" );
+                check.node[role] = pinLabel( *p );
+            }
+        }
+
+        aN.checks.push_back( check );
+    }
+
+    // --- what it is made of, by where each value is from
+    std::string index, given;
+    const bool  ronGiven = aP.over.contains( "ron" ), conGiven = aP.over.contains( "con" );
+    auto        put = []( std::string& aLine, const std::string& aText ) { aLine += ( aLine.empty() ? "" : ", " ) + aText; };
+
+    if( ronGiven )
+        put( given, "Ron " + FormatSI( ron, "Ω" ) );
+    else if( ron > 0 )
+        put( index, "Ron " + FormatSI( ron, "Ω" )
+                            + ( d.ronAt.empty() ? " (at which supply voltage: not said)" : " @" + d.ronAt )
+                            + ( d.ronLow > 0 && d.ronLow < d.ron ? " (the highest there; the lowest " + FormatSI( d.ronLow, "Ω" ) + ")" : "" ) );
+
+    if( conGiven )
+        put( given, "C " + FormatSI( con, "F" ) );
+    else if( con > 0 )
+        put( index, "C " + FormatSI( con, "F" ) + ( con < 1e-12 ? " (so small it may be the feedthrough: con sets the on capacitance)" : " (on or off: not said)" ) );
+
+    aP.notes = "analog switch, "
+               + ( pairs.empty() ? "all open (models on)"
+                                 : std::to_string( pairs.size() ) + " closed (models on): " + said + ( pairs.size() > 12 ? ", ..." : "" ) + "; every other pin open" )
+               + ( index.empty() ? "" : "\n    from the index: " + index ) + ( given.empty() ? "" : "\n    given: " + given )
+               + ( pairs.empty() ? ""
+                   : con > 0     ? "\n    assumed (not in the data): the " + FormatSI( con, "F" ) + " split in half, " + FormatSI( con / 2, "F" )
+                                       + " to ground at each end of a closed pair; open pins have none"
+                                 : "\n    no capacitance" + std::string( conGiven ? "" : " in its data (" + key + ".con)" ) + ": it does not limit the bandwidth" );
+    return true;
+}
+
 /// the model lines of one part; false: no model (aP.why says why)
 bool emit( PART& aP, NETLIST& aN, double aScale )
 {
@@ -1720,6 +2020,9 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
 
     if( aP.kind == "Q" )
         return emitBjt( aP, aN );
+
+    if( aP.kind == "SW" )
+        return emitSwitch( aP, aN );
 
     if( aP.kind == "LDO" )
     {
@@ -2701,7 +3004,7 @@ std::string SimulateDescription()
            "through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with "
            "around [\"U1\"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the "
            "parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, "
-           "and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), bipolar transistors (Gummel-Poon), LDOs and op-amps "
+           "and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), bipolar transistors (Gummel-Poon), analog switches (closed pins given), LDOs and op-amps "
            "(behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a "
            "model are left out and their nets cut there (said). sources {net: volts or a SPICE source: \"dc 5 ac 1\", "
            "\"pulse(0 5 0 1u 1u 5m 10m)\", \"sin(5 0.05 100k)\"} to ground, or null / \"none\": no source there; supplies not "
@@ -2722,7 +3025,7 @@ std::string SimulateDescription()
            "circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, "
            "l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, "
            "vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp, iin_clamp (an op-amp input's current limit past a rail, A) ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part "
-           "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, npn, pnp (these with hfe), bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
+           "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, npn, pnp (these with hfe), switch (with on, ron), bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
            "header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative "
            "to the project, or the \".subckt ... .ends\" text itself) + pins (the subckt's pin order as pin numbers or names)}} "
            "override what the data gives. attach: your own SPICE lines for what is outside the region (an ideal "
@@ -2753,7 +3056,11 @@ std::string SimulateDescription()
            "the model is wrong. No model without polarity, Ic and hFE; none for built-in resistors, Darlingtons or an NPN with a PNP: subckt. "
            "LEDs: Vf from the description (the middle of a range) at the current there, else models vf and if; kind led for one with no "
            "LCSC number. Resettable fuses: a resistor at the higher of the data's two resistances, its current against the hold current in "
-           "the ratings; it never trips." + unmodelledHelp();
+           "the ratings; it never trips. "
+           "Analog switches, matrix ones (CH446Q) too: models {\"U3\": {\"on\": [[\"Y0\", \"X3\"], [\"Y5\", \"X3\"]], \"ron\": 45, \"con\": \"25p\"}}: on lists the closed "
+           "pin pairs (names or numbers), a resistor of ron each, every other pin open; [] all open; without it no model (said, never taken as all "
+           "open). ron and con default to the description's; con is split in half between the ends of a pair (assumed). Closed pins past the "
+           "switch's supply pins are a model check." + unmodelledHelp();
 }
 
 
@@ -2770,21 +3077,22 @@ std::vector<params::PARAM> SimulateParams()
         { "rout", "Ω" }, { "ilim", "A" }, { "soft_start", "s" }, { "uvlo", "V" }, { "gbw", "Hz" }, { "slew", "V/µs" }, { "vos", "V" },
         { "ib", "A" }, { "rr_out", "1 / 0" }, { "input_clamp", "1 / 0" }, { "iin_clamp", "A" }, { "power", "W" }, { "voltage", "V" }, { "vr", "V" },
         { "pd", "W" }, { "vds", "V" }, { "id", "A" }, { "vin_max", "V" }, { "hfe", "" }, { "ic", "A" }, { "vceo", "V" }, { "vce_sat", "V" },
-        { "ft", "Hz" }, { "vaf", "V" }
+        { "ft", "Hz" }, { "vaf", "V" }, { "ron", "Ω" }, { "con", "F" }
     };
     std::vector<PARAM> keys = { Boolean( "exclude", "leave the part out" ),
-                                String( "kind", "a built-in model: ldo, opamp, r, c, l, d, led, zener, mosfet, npn, pnp, bead" ).Check( []( json& v )
+                                String( "kind", "a built-in model: ldo, opamp, r, c, l, d, led, zener, mosfet, npn, pnp, switch, bead" ).Check( []( json& v )
                                 {
-                                    static const std::set<std::string> ok = { "r", "c", "l", "d", "led", "zener", "z", "mosfet", "m", "bead", "fb", "ldo", "opamp", "npn", "pnp" };
+                                    static const std::set<std::string> ok = { "r", "c", "l", "d", "led", "zener", "z", "mosfet", "m", "bead", "fb", "ldo", "opamp", "npn", "pnp", "switch" };
                                     std::string k = v.get<std::string>();
                                     std::transform( k.begin(), k.end(), k.begin(), ::tolower );
-                                    return ok.count( k ) ? std::string() : std::string( "r, c, l, d, led, zener, mosfet, npn, pnp, bead, ldo or opamp" );
+                                    return ok.count( k ) ? std::string() : std::string( "r, c, l, d, led, zener, mosfet, npn, pnp, switch, bead, ldo or opamp" );
                                 } ),
                                 String( "subckt", "the subckt's name (with lib, pins)" ), String( "lib", ".lib file (to the project), or the .subckt text" ),
                                 Array( "short", Array( "", Any( "", { "string", "integer" } ) ), "pin pairs joined (jumper, solder bridge)" ),
+                                Array( "on", Array( "", Any( "", { "string", "integer" } ) ), "an analog switch's closed pin pairs, the rest open" ),
                                 Array( "pins", Any( "", { "string", "integer" } ), "the subckt's pin order: numbers or names" ),
                                 Boolean( "dc_bias", "MLCC DC bias (default true)" ), Number( "tol", "tolerance", "%" ).Range( 0, 100 ) };
-    std::set<std::string> seen = { "dc_bias", "tol" };
+    std::set<std::string> seen = { "dc_bias", "tol", "on" };
 
     for( const MODEL_DEF& d : modelDefs() )
     {
@@ -2978,12 +3286,12 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             static const std::map<std::string, std::string> kinds = { { "r", "R" }, { "c", "C" }, { "l", "L" }, { "d", "D" }, { "led", "D" },
                                                                       { "zener", "Z" }, { "z", "Z" }, { "mosfet", "M" }, { "m", "M" },
                                                                       { "bead", "FB" }, { "fb", "FB" }, { "ldo", "LDO" },
-                                                                      { "opamp", "OPAMP" }, { "npn", "Q" }, { "pnp", "Q" } };
+                                                                      { "opamp", "OPAMP" }, { "npn", "Q" }, { "pnp", "Q" }, { "switch", "SW" } };
             std::string want = part.over["kind"].is_string() ? part.over["kind"].get<std::string>() : "";
             std::transform( want.begin(), want.end(), want.begin(), ::tolower );
 
             if( !kinds.count( want ) )
-                return fail( "models." + p.ref() + ".kind: r, c, l, d, led, zener, mosfet, bead, npn, pnp, ldo or opamp" );
+                return fail( "models." + p.ref() + ".kind: r, c, l, d, led, zener, mosfet, bead, npn, pnp, switch, ldo or opamp" );
 
             part.kind = kinds.at( want );
         }
@@ -2999,6 +3307,10 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         {
             part.kind = classify( part );
 
+            // (closed pairs given: a switch the data does not know as one)
+            if( part.kind.empty() && part.over.contains( "on" ) )
+                part.kind = "SW";
+
             if( part.kind.empty() )
             {
                 const std::string cls = !part.hit ? "" : part.hit->subcategory().empty() ? part.hit->described_class() : part.hit->subcategory();
@@ -3007,6 +3319,20 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
                 if( upper( cls ).find( "DIGITAL TRANSISTOR" ) != std::string::npos )
                     part.why += ": the data has one built-in resistor at most, not both (models." + p.ref() + ".subckt)";
+            }
+        }
+
+        if( part.kind == "SW" )
+        {
+            std::vector<SWITCH_PAIR> pairs;
+
+            if( const std::string wrong = part.over.contains( "on" ) ? switchPairs( part, pairs ) : std::string(); !wrong.empty() )
+                return fail( "models." + p.ref() + ".on: " + wrong );
+
+            for( const char* k : { "ron", "con" } )
+            {
+                if( part.over.contains( k ) && ( param( part, k ) < 0 || ( param( part, k ) == 0 && k[0] == 'r' ) ) )
+                    return fail( "models." + p.ref() + "." + k + ": over 0" );
             }
         }
 
@@ -3083,6 +3409,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     }
 
     std::set<std::string> used;   // nets on parts with a model: the others do not matter
+    std::set<std::string> beside; // ... on a switch's other pins: its supply is for a check only
 
     {
         NETLIST probe = base;
@@ -3092,15 +3419,26 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             if( !biasOn )
                 p.biasOn = false;
 
+            const bool sw = p.kind == "SW";
+
             if( !p.kind.empty() && !emit( p, probe, 1.0 ) )
                 p.kind.clear();
+
+            std::set<std::string>    closed;
+            std::vector<SWITCH_PAIR> pairs;
+
+            if( sw && !p.kind.empty() && switchPairs( p, pairs ).empty() )
+            {
+                for( const auto& [x, y] : pairs )
+                    closed.insert( { x->number(), y->number() } );
+            }
 
             if( !p.kind.empty() )
             {
                 for( const ks::SchSimPin& pin : p.sch->pins() )
                 {
                     if( !pin.net().empty() )
-                        used.insert( pin.net() );
+                        ( sw && !closed.count( pin.number() ) ? beside : used ).insert( pin.net() );
                 }
             }
         }
@@ -3129,7 +3467,9 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         if( unused.empty() )
             continue;
 
-        if( p.kind.empty() )
+        if( p.kind.empty() && ( isSwitch( p ) || p.over.value( "kind", "" ) == "switch" ) )
+            modelNotes.push_back( "models." + p.sch->ref() + ": " + unused + " unused, " + p.sch->ref() + " is left out" );   // (why: there)
+        else if( p.kind.empty() )
             modelNotes.push_back( "models." + p.sch->ref() + ": " + unused + " unused, " + p.sch->ref() + " is left out (" + p.why
                                   + "); models." + p.sch->ref() + ".kind names a built-in model (ldo, opamp, r, c, ...)" );
         else
@@ -3421,7 +3761,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
     for( const ks::SchSimNet& n : region.nets() )
     {
-        if( n.ground() || !n.supply() || given.count( n.name() ) || base.driven.count( n.name() ) || !used.count( n.name() ) )
+        if( n.ground() || !n.supply() || given.count( n.name() ) || base.driven.count( n.name() ) || !( used.count( n.name() ) || beside.count( n.name() ) ) )
             continue;
 
         if( auto v = voltageFromName( n.name() ) )
@@ -3434,7 +3774,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             srcs.push_back( s );
             guessed.push_back( bare( n.name() ) + " " + fmt( *v, 4 ) + " V" );
         }
-        else
+        else if( used.count( n.name() ) )
         {
             unknownSupply.push_back( bare( n.name() ) );
         }
@@ -3667,6 +4007,26 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     std::string                 checksSkipped;
     std::string                 ratingsSkipped;
 
+    // the nodes of a circuit as it is written: the elements' lines, word by word
+    auto nodesOf = []( const std::string& aCircuit )
+    {
+        std::set<std::string> out;
+        std::istringstream    in( aCircuit );
+
+        for( std::string ln; std::getline( in, ln ); )
+        {
+            if( ln.empty() || ln[0] == '*' || ln[0] == '.' )
+                continue;
+
+            std::istringstream words( ln );
+
+            for( std::string w; words >> w; )
+                out.insert( w );
+        }
+
+        return out;
+    };
+
     auto build = [&]( double aScale, std::vector<std::string>& aVectors, std::vector<std::string>& aLabels ) -> std::string
     {
         NETLIST n = base;
@@ -3768,6 +4128,23 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 // (the resistors' and capacitors' voltages, for the ratings only, come last: they
                 // are the first left out when the run would read too many)
                 std::vector<std::string> cv, cl, rv, rl;
+
+                // (a switch's supply pins are only looked at: no node there when nothing else is on their nets)
+                for( NETLIST::CHECK& c : n.checks )
+                {
+                    if( c.kind != "SW" )
+                        continue;
+
+                    const std::set<std::string> there = nodesOf( text );
+
+                    for( const char* role : { "vp", "vn" } )
+                    {
+                        const std::string expr = c.vec[role];
+
+                        if( expr != "0" && !there.count( expr.substr( 2, expr.size() - 3 ) ) )
+                            c.vec.erase( role );
+                    }
+                }
 
                 for( size_t ci = 0; ci < n.checks.size(); ++ci )
                 {
@@ -3895,22 +4272,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     // one: dropped)
     const bool askedProbes = a.contains( "probes" ) && a["probes"].is_array();
 
-    // the nodes of the circuit as it is written: the elements' lines, word by word
-    std::set<std::string> nodes;
-    {
-        std::istringstream in( build( 1.0, vectors, labels ) );
-
-        for( std::string ln; std::getline( in, ln ); )
-        {
-            if( ln.empty() || ln[0] == '*' || ln[0] == '.' )
-                continue;
-
-            std::istringstream words( ln );
-
-            for( std::string w; words >> w; )
-                nodes.insert( w );
-        }
-    }
+    const std::set<std::string> nodes = nodesOf( build( 1.0, vectors, labels ) );
 
     for( size_t i = 0; i < probes.size(); )
     {
@@ -4759,6 +5121,55 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                     mc.push_back( c.ref + "'s collector conducts up to " + FormatSI( worst, "A" ) + " with its base off (|Vbe| under " + mv( off ) + ") "
                                   + howLong( f, false ) + " (limit 100 µA for 1%; a model error)" );
             }
+            else if( c.kind == "SW" )
+            {
+                // the closed pins past its supply: the real part's diodes clamp there (this has none)
+                const auto*  vp = v( "vp" );
+                const auto*  vn = v( "vn" );
+                const bool   sourced = std::any_of( srcs.begin(), srcs.end(), [&]( const SRC& sr ) { return !sr.load && sr.net == c.node.at( "net_vp" ); } );
+                double       top = 0;
+
+                for( size_t i = 0; i < nx; ++i )
+                    top = std::max( top, val( vp, i ) - val( vn, i ) );
+
+                if( !vp || !c.vec.count( "vn" ) || ( top < 0.1 && !sourced ) )
+                {
+                    out += "\nnote: " + c.ref + "'s supply (" + c.node.at( vp ? c.vec.count( "vn" ) ? "vp" : "vn" : "vp" ) + ") has no voltage here: its signals are not checked against it";
+                    continue;
+                }
+
+                std::string over;
+                double      most = 0, mostShare = 0;
+                int         more = 0;
+
+                for( const auto& [role, pin] : c.node )
+                {
+                    if( role[0] != 's' )
+                        continue;
+
+                    const auto* sig = v( role.c_str() );
+                    const bool  above = share( [&]( size_t i ) { return val( sig, i ) > val( vp, i ) + 0.3; }, []( size_t ) { return 0.0; }, false, worst ) > 0.01;
+                    f = share( [&]( size_t i ) { return val( sig, i ) > val( vp, i ) + 0.3 || val( sig, i ) < val( vn, i ) - 0.3; },
+                               [&]( size_t i ) { return std::max( val( sig, i ) - val( vp, i ), val( vn, i ) - val( sig, i ) ); }, false, worst );
+
+                    if( f <= 0.01 )
+                        continue;
+
+                    more++;
+
+                    if( worst > most )
+                    {
+                        most = worst;
+                        mostShare = f;
+                        over = pin + ( above ? " over " + c.node.at( "vp" ) : " under " + c.node.at( "vn" ) );
+                    }
+                }
+
+                if( more )
+                    mc.push_back( c.ref + "'s " + over + " by up to " + mv( most ) + " " + howLong( mostShare, false )
+                                  + ( more > 1 ? ", " + std::to_string( more - 1 ) + " more of its closed pins past its supply too" : "" )
+                                  + " (limit: 0.3 V for 1%): the real part clamps there unless it is made for that; the model does not" );
+            }
             else if( c.kind == "D" )
             {
                 const auto *io = v( "i" ), *vak = v( "v" );
@@ -5258,7 +5669,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             // through a resistor, inductor, diode, MOSFET or a part's own model on its net
             const bool bounded = std::none_of( parts.begin(), parts.end(), [&]( const PART& p )
                                                {
-                                                   static const std::set<std::string> dcPath = { "R", "L", "FB", "D", "Z", "M", "Q", "KICAD", "SUBCKT" };
+                                                   static const std::set<std::string> dcPath = { "R", "L", "FB", "D", "Z", "M", "Q", "SW", "KICAD", "SUBCKT" };
                                                    return dcPath.count( p.kind ) && std::any_of( p.sch->pins().begin(), p.sch->pins().end(),
                                                                                                  [&]( const ks::SchSimPin& pin ) { return pin.net() == sr.net; } );
                                                } );

@@ -1,7 +1,8 @@
 /*
- * KiCadD MCP - what the parts index's text says of an LED and of a resettable fuse, for simulate.
+ * KiCadD MCP - what the parts index's text says of an LED, a resettable fuse and an analog switch,
+ * for simulate.
  *
- * The index has no parameters for either, only a description whose numbers are sorted as text and
+ * The index has no parameters for them, only a description whose numbers are sorted as text and
  * carry no names ("100mW 120° 2.6V~3.1V 430mcd 525nm 5mA Discrete Diode ..."): each is told by its
  * unit and size, and what is not there is not guessed.
  *
@@ -37,9 +38,20 @@ struct PTC
 
 PTC ReadPtc( const std::string& aDescription );
 
-/// By the index's category, else the class its description ends with ("" for either)
+struct SWITCH
+{
+    double      ron = 0;       ///< Ω: the one there, the highest of several; 0: not said
+    std::string ronAt;         ///< its condition as written ("4.5V", a supply); "" none
+    double      ronLow = 0;    ///< the lowest of several; 0: one number
+    double      c = 0;         ///< F: the one capacitance there (on, off or a pin's: not said); 0: not said
+};
+
+SWITCH ReadSwitch( const std::string& aDescription );
+
+/// By the index's category, else the class its description ends with ("" when unknown)
 bool IsLed( const std::string& aSubcategory, const std::string& aDescribed );
 bool IsPtc( const std::string& aSubcategory, const std::string& aDescribed );
+bool IsSwitch( const std::string& aSubcategory, const std::string& aDescribed );
 
 } // namespace kicadd::mcp::simdata
 
