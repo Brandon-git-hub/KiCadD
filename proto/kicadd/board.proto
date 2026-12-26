@@ -1467,6 +1467,8 @@ message BoardAudit
   double              bga_return_via_mm = 8;   // the limit for vias in a BGA's field instead
   int32               plane_limit       = 9;   // overview rows (default: none, the header with the worst only; 10 with
                                                // plane_nets / pairs_only); with limits, rows per rule (10), 3x in all
+  map<string, double> plane_slot        = 41;  // plane net glob -> mm: longer slots made by holes in a row are warnings
+                                               // (without: an overview, rows with plane_limit)
   bool                pairs_only        = 10;  // only diff pair members (X+ / X-, X_P / X_N with the partner on the board)
   // Diff pairs and lengths (lengths as KiCad's net inspector: tracks, via spans, pad-to-die).
   // Without limits: an overview, no verdicts. Same globs as above.
@@ -1523,7 +1525,7 @@ message BoardAudit
 
 message BoardAuditFinding
 {
-  string          category = 1;   // current, voltage, silk, testpoint, mouth, plane, return_via, diff_pair, length, ir_drop, crosstalk, impedance
+  string          category = 1;   // current, voltage, silk, testpoint, mouth, plane, plane_slot, return_via, diff_pair, length, ir_drop, crosstalk, impedance
   string          severity = 2;   // warning, info
   string          message  = 3;
   repeated string refs     = 4;
@@ -1546,6 +1548,7 @@ message BoardAuditResponse
   int32  ir_rails           = 12;  // rails looked at for IR drop
   int32  xtalk_pairs        = 13;  // net pairs coupled 2 mm or more
   int32  z_nets             = 14;  // nets (a diff pair: one) profiled for impedance
+  int32  plane_slots        = 16;  // slots of 2 mm or more holes in a row make in the planes
   int32  mouths             = 15;  // connectors whose opening was found and measured
 }
 

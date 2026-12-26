@@ -2529,7 +2529,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "planes (refill zones first): along each signal track, plane splits and stretches with no "
             "plane under it (plane); at each via that changes planes, the nearest return via of the "
             "plane net, the nearest on the other side, BGA fields, or the capacitor between different "
-            "plane nets (return_via). Without limits: an overview, no verdicts (by default one line "
+            "plane nets (return_via); slots in the planes where the clearance holes of vias / pads in a row run "
+            "together (plane_slot: 2 mm or more; length, width, holes, layers, the signal nets across it; plane_limit rows, "
+            "limit plane_slot {plane net glob: mm}, e.g. {\"GND\": 5}; board_render marks show the place). Without limits: an overview, no verdicts (by default one line "
             "each with the worst net; plane_limit n, plane_nets [globs] or pairs_only true list nets "
             "and pairs, worst first). You set the limits by net glob in mm (a count line per rule, "
             "passing or not, the tightest first, then its worst), e.g. "
@@ -2606,6 +2608,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 numbers( "z_target", boardReq.mutable_z_target() );
                 numbers( "z_diff_target", boardReq.mutable_z_diff_target() );
                 numbers( "plane_gap", boardReq.mutable_plane_gap() );
+                numbers( "plane_slot", boardReq.mutable_plane_slot() );
                 numbers( "return_via", boardReq.mutable_return_via() );
                 strings( "ir_source", boardReq.mutable_ir_source() );
                 strings( "ir_loads", boardReq.mutable_ir_loads() );
@@ -2786,7 +2789,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     t += "; no board (" + boardErr + "): schematic checks only";
 
                 static const std::vector<std::string> CATS = { "decoupling", "power", "esd", "net", "current", "voltage",
-                                                               "silk", "testpoint", "mouth", "plane", "return_via", "diff_pair",
+                                                               "silk", "testpoint", "mouth", "plane", "plane_slot", "return_via", "diff_pair",
                                                                "length", "ir_drop", "crosstalk", "impedance" };
 
                 for( const std::string& s : only )
@@ -2912,6 +2915,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Boolean( "pairs_only" ),
                               params::Map( "plane_gap", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Integer( "plane_limit" ).Range( 0 ).Advanced(),
+                              params::Map( "plane_slot", params::Number( "", "", "mm" ).Range( 0 ), "plane net glob -> mm" ).Advanced(),
                               params::Strings( "plane_nets" ),
                               params::Map( "return_via", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Strings( "sections", "only these, e.g. [\"drc\", \"unrouted\"]" ),

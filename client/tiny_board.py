@@ -6,7 +6,8 @@
 
 Pads are SMD rectangles on the part's side (a part on "B" is written flipped, so its pad
 offsets are mirrored as KiCad mirrors them). Nets are made from the names used. A pad may have
-a fifth item, its symbol pin's type ("power_in"), as sync_pcb writes it.
+a fifth item, its symbol pin's type ("power_in"), as sync_pcb writes it, and a sixth, its drill:
+then it is a round through-hole pad.
 """
 
 LAYERS = """\t(layers
@@ -47,11 +48,16 @@ def write(path, parts, outline=(80, 80, 140, 130)):
                    f'\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 0.5 0.5)\n\t\t\t\t\t(thickness 0.1)\n\t\t\t\t)'
                    + ('\n\t\t\t\t(justify mirror)' if side == "B" else '') + '\n\t\t\t)\n\t\t)\n'
                    f'\t\t(attr smd)\n')
-        for num, (dx, dy), (w, h), net, *pin in pads:
+        for num, (dx, dy), (w, h), net, *more in pads:
+            pin, drill = [p for p in more[:1] if p], more[1:2]
             if side == "B":
                 dx = -dx
             n = f'\n\t\t\t(net {code[net]} "{net}")' if net else ""
             n += f'\n\t\t\t(pintype "{pin[0]}")' if pin else ""
+            if drill:
+                out.append(f'\t\t(pad "{num}" thru_hole circle\n\t\t\t(at {dx} {dy})\n\t\t\t(size {w} {h})\n\t\t\t(drill {drill[0]})\n'
+                           f'\t\t\t(layers "*.Cu" "*.Mask"){n}\n\t\t)\n')
+                continue
             out.append(f'\t\t(pad "{num}" smd rect\n\t\t\t(at {dx} {dy})\n\t\t\t(size {w} {h})\n'
                        f'\t\t\t(layers "{cu}" "{mask}" "{paste}"){n}\n\t\t)\n')
         out.append('\t)\n')

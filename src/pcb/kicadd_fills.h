@@ -9,7 +9,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -36,6 +38,7 @@ struct LAYER_FILLS
 {
     std::vector<FILL>                               fills;
     std::vector<SEG>                                edges;
+    std::vector<int>                                edgeNet;
     std::unordered_map<int64_t, std::vector<int>>   grid;
     mutable std::vector<int>                        stamp;
     mutable int                                     query = 0;
@@ -54,6 +57,7 @@ struct LAYER_FILLS
             const SEG s = *it;
             const int i = (int) edges.size();
             edges.push_back( s );
+            edgeNet.push_back( aNet );
 
             const int x0 = std::min( s.A.x, s.B.x ) / CELL, x1 = std::max( s.A.x, s.B.x ) / CELL;
             const int y0 = std::min( s.A.y, s.B.y ) / CELL, y1 = std::max( s.A.y, s.B.y ) / CELL;
@@ -64,8 +68,8 @@ struct LAYER_FILLS
         }
     }
 
-    /// Where along a→b (0..1) the fill edges cross it; a→b no longer than a few cells.
-    void cuts( const VECTOR2I& a, const VECTOR2I& b, std::vector<double>& aT ) const
+    /// Where along a→b (0..1) the fill edges cross it (aNet: that net's only); a→b no longer than a few cells.
+    void cuts( const VECTOR2I& a, const VECTOR2I& b, std::vector<double>& aT, int aNet = -1 ) const
     {
         stamp.resize( edges.size(), 0 );
         query++;
@@ -86,7 +90,7 @@ struct LAYER_FILLS
 
                 for( int i : cell->second )
                 {
-                    if( stamp[i] == query )
+                    if( stamp[i] == query || ( aNet >= 0 && edgeNet[i] != aNet ) )
                         continue;
 
                     stamp[i] = query;
@@ -99,6 +103,39 @@ struct LAYER_FILLS
                 }
             }
         }
+    }
+
+    /// From p to the nearest fill edge of aNet, nm; -1: none within aMax.
+    double nearest( int aNet, const VECTOR2I& p, double aMax ) const
+    {
+        const int cx = p.x / CELL, cy = p.y / CELL, rings = (int) std::ceil( aMax / CELL ) + 1;
+        double    best = -1;
+
+        // ring by ring of cells: what is in ring r is at least r - 1 cells away
+        for( int r = 0; r <= rings && ( best < 0 || best > ( r - 1.0 ) * CELL ); r++ )
+        {
+            for( int x = cx - r; x <= cx + r; x++ )
+            {
+                for( int y = cy - r; y <= cy + r; y += std::abs( x - cx ) == r ? 1 : std::max( 1, 2 * r ) )
+                {
+                    auto cell = grid.find( key( x, y ) );
+
+                    if( cell == grid.end() )
+                        continue;
+
+                    for( int i : cell->second )
+                    {
+                        if( edgeNet[i] != aNet )
+                            continue;
+
+                        const double d = edges[i].Distance( p );
+                        best = best < 0 ? d : std::min( best, d );
+                    }
+                }
+            }
+        }
+
+        return best <= aMax ? best : -1;
     }
 
     /// Inside the outer edge of a fill of aNet: a hole in it is a gap, not the plane's edge.

@@ -16,6 +16,7 @@
 #include "pcb/kicadd_fills.h"
 #include "pcb/kicadd_impedance.h"
 #include "pcb/kicadd_netnames.h"
+#include "pcb/kicadd_slots.h"
 
 #include <board.h>
 #include <footprint.h>
@@ -529,7 +530,7 @@ void CheckReferencePlanes( const BOARD& aBoard, const BoardAudit& aReq, BoardAud
             it = partnerOf( *it ) ? std::next( it ) : nets.erase( it );
     }
 
-    if( nets.empty() )
+    if( nets.empty() && fills.empty() )
         return;
 
     if( fills.empty() )
@@ -585,6 +586,22 @@ void CheckReferencePlanes( const BOARD& aBoard, const BoardAudit& aReq, BoardAud
                 localOf[stack[i]].push_back( { c, &f->second } );
         }
     }
+
+    // ---- the slots holes make in these planes (kicadd_slots.h)
+    {
+        std::map<int, std::vector<int>> planes;
+
+        for( const auto& [layer, refs] : planesOf )
+        {
+            for( const auto& [p, f] : refs )
+                planes[layer].push_back( p );
+        }
+
+        CheckPlaneSlots( aBoard, aReq, fills, planes, aOut );
+    }
+
+    if( nets.empty() )   // (not routed yet, or all left out: the slots are there all the same)
+        return;
 
     // ---- the chains
     std::map<std::pair<int, int>, std::vector<std::vector<VECTOR2I>>> pieces;   // (net, layer)

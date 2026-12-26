@@ -173,6 +173,7 @@ def tests(a):
         ("merge", "headless", [], lambda w: py + [c("merge_e2e.py")] + b + k + ["--work", w]),
         ("overhang", "headless", [], lambda w: py + [c("overhang_e2e.py")] + b + k + ["--work", w]),
         ("plane", "headless", [], lambda w: py + [c("plane_e2e.py")] + b + d + ["--work", w]),
+        ("slot", "headless", [], lambda w: py + [c("slot_e2e.py")] + b + d + ["--work", w]),
         ("length", "headless", [], lambda w: py + [c("length_e2e.py")] + b + d + ["--work", w]),
         ("irdrop", "headless", [], lambda w: py + [c("irdrop_e2e.py")] + b + d + ["--work", w]),
         ("xtalk", "headless", [], lambda w: py + [c("xtalk_e2e.py")] + b + d + ["--work", w]),

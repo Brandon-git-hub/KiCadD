@@ -123,6 +123,13 @@ jobs.
    local copper", never judged: the return runs on that pour there, so the line's impedance
    steps (see `audit impedance` with `z_nets`); for a fast net, move the pour or the track,
    or make the pour the plane.
+   `plane_slot` lists slots in the planes themselves, where the clearance holes of vias or pads
+   in a row run together (2 mm and longer): length, width, holes, the layers, and the signal
+   nets across it. One line by default with the longest; `plane_limit 20` for rows, or a limit
+   by the plane's net: `plane_slot {"GND": 5}`. A slot with a fast net across it matters most;
+   one in a BGA's field (said) or under a through-hole connector often has no way round. The
+   fix is to space the vias so copper runs between them; look at the place with `board_render`
+   (`layers ["In1.Cu"]`, `marks [[x, y, "slot"]]`).
 4. **Diff pairs and lengths** (checks only: you never route or meander; the human tunes on
    the desktop with KiCad's tools, so say which net needs how much). `audit` alone gives one
    `diff_pair` line: routed pairs (`X+/-`, `X_P/N`), the worst skew and the most uncoupled
