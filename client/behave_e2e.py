@@ -104,8 +104,9 @@ def main():
               "one via at the spot, on the GND zone: " + " | ".join(t.splitlines()[:2])[:140])
         err, t = m.tool("query_area", {"x": x, "y": y, "radius": 0.05, "kinds": ["via"]})
         check("VIA" in t.upper() and "GND" in t, "the via is there")
-        err, t = m.tool("query_area", {"ref": "U1", "radius": 0.1, "kinds": ["pad"]})
+        err, t = m.tool("query_area", {"ref": "U1", "radius": 10, "kinds": ["pad"]})
         pad = re.search(r"PAD U1\.\d+ \[(?!GND)[^\]]*\] \S+ @(-?[\d.]+),(-?[\d.]+)", t)
+        check(pad is not None, "a pad of U1 on another net")   # (radius 0.1 found only its GND pin: skipped until beta.26)
         if pad:
             err, t = m.tool("stitch_vias", {"at": [float(pad.group(1)), float(pad.group(2))], "net": "GND"})
             check("added 0 of 1" in t and "not placed" in t, "on another net's pad: not placed: "

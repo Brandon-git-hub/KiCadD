@@ -1419,6 +1419,7 @@ message StitchViasResponse
   repeated string ratsnest_pending = 15;
   repeated string large_included   = 16;
   repeated string at_results       = 17;  // at: one per point, "@x,y: joins GND zone B.Cu" / "@x,y: not placed: ..."
+  map<int32, RouteResult> at_failed = 18; // by its index in at: what is in the way and the free spots (via_blockers, via_free)
 }
 
 // Teardrops (KiCad's own: copper zones that widen a track into its pad or via) on vias and

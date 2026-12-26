@@ -5542,6 +5542,32 @@ HANDLER_RESULT<StitchViasResponse> KICADD_HANDLER_PCB::handleStitchVias( const H
     {
         kicadd::route::SESSION session( b );
         int                    placed = 0;
+        int                    explained = 0;   // failed ones looked into (explainVia)
+
+        // something of the net the router knows, for the free spots near a point that does not do
+        BOARD_CONNECTED_ITEM* ofNet = nullptr;
+
+        for( PCB_TRACK* t : b->Tracks() )
+        {
+            if( !ofNet && t->GetNetCode() == code )
+                ofNet = t;
+        }
+
+        for( FOOTPRINT* fp : b->Footprints() )
+        {
+            for( PAD* pad : fp->Pads() )
+            {
+                if( !ofNet && pad->GetNetCode() == code && pad->IsOnCopperLayer() )
+                    ofNet = pad;
+            }
+        }
+
+        // in a pour of the net: the free spots are in it too
+        auto inPour = [&]( const VECTOR2I& aPos )
+        {
+            return std::any_of( b->Zones().begin(), b->Zones().end(), [&]( const ZONE* z )
+                                { return !z->GetIsRuleArea() && z->GetNetCode() == code && z->Outline()->Contains( aPos ); } );
+        };
 
         for( const Point& pt : req.at() )
         {
@@ -5554,6 +5580,16 @@ HANDLER_RESULT<StitchViasResponse> KICADD_HANDLER_PCB::handleStitchVias( const H
 
             if( !res.ok )
             {
+                // said as route says it: what is in its way, where it would do (the first 20: a search each)
+                if( explained++ < 20 )
+                    explainVia( b, session, ofNet, res, inPour( p ) ? std::function<bool( const VECTOR2I& )>( inPour ) : nullptr );
+
+                if( !res.viaBlockers.empty() )
+                {
+                    res.error = "no room";
+                    fillResult( ( *out.mutable_at_failed() )[out.at_results_size()], res );
+                }
+
                 out.add_at_results( std::string( at ) + ": not placed: " + res.error );
                 continue;
             }

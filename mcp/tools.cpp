@@ -1322,6 +1322,68 @@ TOOL_RESULT addTracks( IPC_CLIENT& aIpc, const json& aArgs )
     for( const auto& [k, n] : kinds )
         sum += ( sum.empty() ? "" : ", " ) + k + " " + std::to_string( n );
 
+    // one row for a line's segments that are in the way of the same thing: a router gives a line as
+    // a segment each, so a via on it was said once per segment. The worst stands for them (they come
+    // worst first); the counts and the file have them all.
+    struct ROW
+    {
+        int                      first;
+        int                      more = 0;
+        std::vector<std::string> items;   // of the more: those of the batch
+    };
+
+    std::vector<ROW>           rows;
+    std::map<std::string, int> rowAt;
+
+    for( int i = 0; i < total; ++i )
+    {
+        const kb::AddTracksViolation& v = r.violations( i );
+        const kb::DrcViolation&       d = v.drc();
+        const bool gap = d.type() == kb::DT_SHORT || d.type() == kb::DT_CLEARANCE || d.type() == kb::DT_HOLE_CLEARANCE;
+        const bool viaB = v.b_new() ? v.b_via() : d.b().rfind( "via ", 0 ) == 0;
+        const bool trackB = v.b_new() ? !v.b_via() : d.b().rfind( "track ", 0 ) == 0;
+        std::string key, item;
+
+        if( gap && trackB )
+        {
+            key = itemOf( v.a_via(), v.a() ) + "|" + d.net_b() + "|" + d.layer();
+            item = v.b_new() ? itemOf( false, v.b() ) : "";
+        }
+        else if( gap && viaB && !v.a_via() )   // the batch's line at a via: said from the track
+        {
+            key = d.net_a() + "|" + d.layer() + "|" + ( v.b_new() ? itemOf( true, v.b() ) : d.b_id() );
+            item = itemOf( false, v.a() );
+        }
+
+        const auto [it, isNew] = rowAt.emplace( key, (int) rows.size() );
+
+        if( key.empty() || isNew )
+        {
+            rows.push_back( { i } );
+            continue;
+        }
+
+        ROW& row = rows[it->second];
+        row.more++;
+
+        if( !item.empty() )
+            row.items.push_back( item );
+    }
+
+    // "; 4 more segments of that line too: tracks[5], tracks[6], tracks[7] +1"
+    auto moreOf = [&]( const ROW& aRow )
+    {
+        if( !aRow.more )
+            return std::string();
+
+        std::string s = "; " + std::to_string( aRow.more ) + " more segment" + ( aRow.more > 1 ? "s" : "" ) + " of that line too";
+
+        for( size_t i = 0; i < aRow.items.size() && i < 3; ++i )
+            s += ( i ? ", " : ": " ) + aRow.items[i];
+
+        return s + ( aRow.items.size() > 3 ? " +" + std::to_string( aRow.items.size() - 3 ) : "" );
+    };
+
     const std::string what = std::to_string( r.segments() ) + " track segment(s), " + std::to_string( r.vias() ) + " via(s)";
     const std::string found = std::to_string( total ) + " violation(s) (" + sum + ")";
     std::string       s;
@@ -1339,7 +1401,7 @@ TOOL_RESULT addTracks( IPC_CLIENT& aIpc, const json& aArgs )
     s += "\n";
 
     // the whole list to a file when it is longer than an answer should be
-    if( total > SHOWN )
+    if( rows.size() > (size_t) SHOWN )
     {
         json all = json::array();
 
@@ -1363,12 +1425,12 @@ TOOL_RESULT addTracks( IPC_CLIENT& aIpc, const json& aArgs )
         o << json{ { "total", total }, { "violations", std::move( all ) } }.dump( 1, ' ', false, json::error_handler_t::replace );
         o.close();
 
-        s += std::to_string( total ) + " violations in all (the first " + std::to_string( SHOWN ) + " shown, "
+        s += std::to_string( total ) + " violations in all, " + std::to_string( rows.size() ) + " rows (the first " + std::to_string( SHOWN ) + " shown, "
              + ( o ? "the full list: " + path.string() : std::string( "the full list could not be written to the temp folder" ) ) + ")\n";
     }
 
-    for( int i = 0; i < total && i < SHOWN; ++i )
-        s += "  " + rowOf( r.violations( i ) ) + "\n";
+    for( size_t i = 0; i < rows.size() && i < (size_t) SHOWN; ++i )
+        s += "  " + rowOf( r.violations( rows[i].first ) ) + moreOf( rows[i] ) + "\n";
 
     if( replace )
     {
@@ -1704,8 +1766,11 @@ TOOL_RESULT stitchVias( IPC_CLIENT& aIpc, const json& aArgs )
                         + std::to_string( req.at_size() ) + " " + req.net() + " via(s) " + mmText( r.via_diameter() / 1e6 ) + "/"
                         + mmText( r.via_drill() / 1e6 ) + " mm (net class size)\n";
 
-        for( const std::string& line : r.at_results() )
-            s += "  " + line + "\n";
+        for( int i = 0; i < r.at_results_size(); ++i )
+        {
+            const auto why = r.at_failed().find( i );
+            s += "  " + r.at_results( i ) + ( why != r.at_failed().end() ? renderNoVia( why->second ) : std::string() ) + "\n";
+        }
 
         if( !r.history_label().empty() )
         {

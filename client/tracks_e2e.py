@@ -236,6 +236,34 @@ def batch_checks(a, work):
         saved()
         check(sorted(json.dumps(x) for x in board_tracks(pcb)["tracks"]) == sorted(json.dumps(x) for x in old_pieces(old)), "piece for piece")
 
+        print("[a line given as a segment each]")
+        # a via on the joint of a line of five short pieces, given one by one: once in the answer,
+        # with the count; the same against that line on the board, and a line of the batch at a board via
+        line = [{"net": "OTH", "layer": "B.Cu", "width": 0.2, "points": [[94 + 0.2 * k, 118], [94.2 + 0.2 * k, 118]]} for k in range(5)]
+        via = {"net": "SIG", "at": [94.5, 118], "diameter": 0.6, "drill": 0.3}
+
+        def one(r, first):
+            rs = [ln.strip() for ln in r.splitlines()[1:] if "SHORT" in ln or " mm to " in ln]
+            n = int(re.search(r"(\d+) violation", r).group(1))
+            print("      ", n, rs)
+            return n == 5 and len(rs) == 1 and rs[0].startswith(first) and "SHORT" in rs[0] and "; 4 more segments of that line too" in rs[0]
+
+        err, r = m.tool("add_tracks", {"tracks": line, "vias": [via]})
+        check(err and one(r, "tracks[") and re.search(r"too: tracks\[\d\], tracks\[\d\], tracks\[\d\] \+1", r), "both in the batch: one row, 5 violations counted")
+        err, r = m.tool("add_tracks", {"tracks": line})
+        check(not err, "the line on the board")
+        err, r = m.tool("add_tracks", {"vias": [via]})
+        check(err and one(r, "vias[0]") and "nearest free: " in r, "a via on the board's line: one row, with its free spot")
+        m.tool("undo")
+        err, r = m.tool("add_tracks", {"vias": [via]})
+        check(not err, "the via on the board")
+        err, r = m.tool("add_tracks", {"tracks": line})
+        check(err and one(r, "tracks["), "the line at the board's via: one row")
+        # two lines at one via are two
+        err, r = m.tool("add_tracks", {"tracks": line + [{"net": "GND", "layer": "F.Cu", "width": 0.2, "points": [[93, 118], [96, 118]]}]})
+        check(err and "6 violation" in r and sum("SHORT" in ln for ln in r.splitlines()) == 2, "another net's line there: a row of its own")
+        m.tool("undo")
+
         print("[long list]")
         many = [{"net": "SIG", "layer": "F.Cu", "width": 0.2, "points": [[90 + 0.1 * (k % 100), 101 + k // 100], [90 + 0.1 * (k % 100), 101.3 + k // 100]]}
                 for k in range(240)]
@@ -244,7 +272,7 @@ def batch_checks(a, work):
         json.dump({"tracks": many + rows}, open(path, "w", encoding="utf-8"))
         err, r = m.tool("add_tracks", {"file": path})
         total = int(re.search(r"(\d+) violation", r).group(1))
-        m2 = re.search(r"(\d+) violations in all \(the first 200 shown, the full list: (.+)\)", r)
+        m2 = re.search(r"(\d+) violations in all, \d+ rows \(the first 200 shown, the full list: (.+)\)", r)
         check(err and total >= 240 and m2 and int(m2.group(1)) == total, "says how many, how many are shown and where all are: "
               + (r.splitlines()[1][:160] if len(r.splitlines()) > 1 else r[:160]))
         full = json.load(open(m2.group(2), encoding="utf-8"))

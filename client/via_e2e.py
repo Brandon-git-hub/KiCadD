@@ -102,6 +102,22 @@ def main():
         print("      ", line.strip()[:330])
         check("the first spot tried" in line and re.search(r"U7\.\d \[WALL\]", line), "the pad's failure names the walls")
 
+        print("[stitch_vias at given points]")
+        # said as route says it (beta.26), not "would break 4 rule(s)"; in the pour, the free spots are too
+        err, t = mcp.tool("stitch_vias", {"at": [[96, 100], [96, 100.95], [110, 110]], "net": "GND"})
+        rows = [ln.strip() for ln in t.splitlines()[1:4]]
+        print("\n".join("       " + r[:330] for r in rows))
+        check("added 1 of 3" in t and "would break" not in t, "one placed, two not")
+        check(re.match(r"@96,100: not placed: no room; a [\d./]+ mm via there: touches pad W1\.1 \[BLK\] on F\.Cu; nearest free: ", rows[0]), "on a pad: named, with free spots")
+        check(re.search(r"@96,100\.95: not placed: .* 0\.\d+ mm to pad W1\.1 \[BLK\] on F\.Cu \(needs 0\.\d+\)", rows[1]), "too near: the gap and the gap needed")
+        check(rows[2] == "@110,110: on zone B.Cu", "the good one as before")
+        mcp.tool("undo")
+        spots = [free_spots(r)[0][:2] for r in rows[:2] if free_spots(r)]
+        err, t = mcp.tool("stitch_vias", {"at": [list(s) for s in spots], "net": "GND", "dry_run": True})
+        check(len(spots) == 2 and "would add 2 of 2" in t, "the free spots work: " + t.splitlines()[0])
+        err, t = mcp.tool("stitch_vias", {"at": [96, 100], "net": "WALL", "dry_run": True})
+        check("nearest free: " in t, "a net with pads only, no pour: free spots all the same")
+
         print("[route_short]")
         err, t = mcp.tool("route_short", {"nets": ["SIG"]})
         check(not err, "round the pad and the keepout: " + t.splitlines()[0][:100])
