@@ -204,6 +204,7 @@ def tests(a):
         ("simmodel", "headless", ["index_gz", "ngspice"],
          lambda w: py + [c("simmodel_e2e.py")] + b + k + ["--work", w, "--index", a.index_gz, "--ngspice", a.ngspice]),
         # (no ngspice given: kicadd-mcp's own, in an installed folder)
+        ("switch", "headless", [], lambda w: py + [c("switch_e2e.py")] + b + k + ["--work", w] + (["--ngspice", a.ngspice] if os.path.isfile(a.ngspice) else [])),
         ("bjt", "headless", [], lambda w: py + [c("bjt_e2e.py")] + b + k + ["--work", w] + (["--ngspice", a.ngspice] if os.path.isfile(a.ngspice) else [])),
         ("si", "headless", ["ngspice"], lambda w: py + [c("si_e2e.py")] + b + d + ["--work", w, "--ngspice", a.ngspice]),
         ("project", "headless", [], lambda w: py + [c("project_e2e.py")] + b + k + ["--work", w]),

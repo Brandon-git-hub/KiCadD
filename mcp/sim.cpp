@@ -22,6 +22,7 @@
 
 #include "bjt.h"
 #include "simdata.h"
+#include "aswitch.h"
 #include "common/kicadd_names.h"
 #include "plot.h"
 #include "ipc_client.h"
@@ -491,6 +492,10 @@ struct PART
     double      hfe = 0, hfeLow = 0, hfeHigh = 0;
     std::string hfeSaid;
     int         hfeSide = 0;   // -1 low, 0 as modelled, 1 high
+
+    // an analog switch: the pins (numbers) its model uses, and those that must be driven for one
+    // that follows its control pins (the controls, its supply)
+    std::set<std::string> swPins, swDriven;
 };
 
 double param( const PART& aP, const std::string& aId, double aDefault = 0 )
@@ -602,6 +607,39 @@ bool isSwitch( const PART& aP )
     return aP.hit && simdata::IsSwitch( aP.hit->subcategory(), aP.hit->described_class() );
 }
 
+/// an analog switch that follows its control pins: its family ("" none) by the part number (the
+/// data's, else the value), and its switches (empty: the pin names are not the family's)
+struct AUTO_SWITCH
+{
+    std::string                       family;
+    std::vector<const ks::SchSimPin*> pins;
+    std::vector<aswitch::CHANNEL>     channels;
+};
+
+AUTO_SWITCH autoSwitch( const PART& aP )
+{
+    AUTO_SWITCH out;
+
+    // (74HC4051 and the like are often under the logic ICs' multiplexers)
+    if( aP.hit && !isSwitch( aP )
+        && upper( aP.hit->subcategory().empty() ? aP.hit->described_class() : aP.hit->subcategory() ).find( "SIGNAL SWITCH" ) == std::string::npos )
+        return out;
+
+    out.family = aswitch::Family( aP.hit ? aP.hit->mfr() : aP.sch->value() );
+
+    if( out.family.empty() )
+        return out;
+
+    std::vector<std::string> names;
+    out.pins = pinsByNumber( *aP.sch );
+
+    for( const ks::SchSimPin* p : out.pins )
+        names.push_back( p->name() );
+
+    out.channels = aswitch::Map( out.family, names );
+    return out;
+}
+
 /// what kind of part, from the index's subcategory or else the reference
 std::string classify( const PART& aP )
 {
@@ -690,6 +728,9 @@ std::string classify( const PART& aP )
                 return "D";
         }
     }
+
+    if( !autoSwitch( aP ).channels.empty() )
+        return "SW";
 
     return "";
 }
@@ -1403,8 +1444,26 @@ std::string pinLabel( const ks::SchSimPin& aPin )
     return n.empty() || n == aPin.number() ? "pin " + aPin.number() : n + " (" + aPin.number() + ")";
 }
 
-/// why a switch without models.on has no model: what to give, with two of its own pins to copy
-std::string switchHow( const PART& aP )
+/// a switch's positive or negative supply pin by name (on a net), else nullptr
+const ks::SchSimPin* switchRail( const ks::SchSimPart& aPart, bool aNegative )
+{
+    static const std::vector<const char*> names[2] = { { "VDD", "VCC", "V+", "VS+", "AVDD", "VDDA", "VCCA" }, { "VEE", "V-", "VS-", "VSS", "GND", "AGND" } };
+
+    for( const char* want : names[aNegative ? 1 : 0] )
+    {
+        for( const ks::SchSimPin* p : pinsByNumber( aPart ) )
+        {
+            if( pinName( *p ) == want && !p->net().empty() )
+                return p;
+        }
+    }
+
+    return nullptr;
+}
+
+/// why a switch without models.on has no model: what to give, with two of its own pins to copy; aFamily:
+/// one that would follow its control pins, by names its symbol does not have
+std::string switchHow( const PART& aP, const std::string& aFamily )
 {
     const std::vector<const ks::SchSimPin*> pins = pinsByNumber( *aP.sch );
     std::map<std::string, int>              names;
@@ -1465,10 +1524,150 @@ std::string switchHow( const PART& aP )
         list += ( i ? ", " : "" ) + call( pins[i] );
 
     const json example = { { aP.sch->ref(), { { "on", json::array( { json::array( { a ? call( a ) : "1", b ? call( b ) : "2" } ) } ) } } } };
-    return "an analog switch: which of its pins are connected has to be given, models " + example.dump()
-           + " (pairs of pins, names or numbers; the rest open; [] all open): a matrix switch keeps that in its registers, not in the "
-             "schematic, and for others the control logic is not in the data. Its pins: "
+    return ( aFamily.empty() ? std::string( "an analog switch: which of its pins are connected has to be given, models " )
+                             : "a " + aFamily + " by its number, but its pin names are not the ones known for it, so its control pins are not followed; "
+                                       "give the pins connected, models " )
+           + example.dump() + " (pairs of pins, names or numbers; the rest open; [] all open)"
+           + ( aFamily.empty() ? ": a matrix switch keeps that in its registers, not in the schematic, and for others the control logic is not in the "
+                                 "data (4066, 1G66 / 2G66, 3157, 4051 / 4052 / 4053 follow their control pins by themselves)"
+                               : "" )
+           + ". Its pins: "
            + list + ( pins.size() > 8 ? ", ... (" + std::to_string( pins.size() ) + ")" : "" );
+}
+
+/// an analog switch that follows its control pins: a conductance per switch, from 0 to 1 / Ron as
+/// its control pins cross half the supply; nothing closed with no supply
+bool emitAutoSwitch( PART& aP, NETLIST& aN, const AUTO_SWITCH& aAuto, double aRon, double aCon )
+{
+    const ks::SchSimPart& s = *aP.sch;
+    const std::string     id = safe( s.ref() );
+    const ks::SchSimPin*  vp = switchRail( s, false );
+    const ks::SchSimPin*  vn = switchRail( s, true );
+    const ks::SchSimPin*  vl = nullptr;   // the control pins' ground: VSS / GND, not VEE
+
+    for( const ks::SchSimPin* p : aAuto.pins )
+    {
+        const std::string n = pinName( *p );
+
+        if( !vl && !p->net().empty() && ( n == "VSS" || n == "GND" || n == "DGND" ) )
+            vl = p;
+    }
+
+    if( !vp || !vl )
+    {
+        aP.why = "a " + aAuto.family + ": its " + ( vp ? "ground pin (VSS / GND)" : "supply pin (VDD / VCC / V+)" )
+                 + " is on no net, so what its control pins read is not known (models." + s.ref() + ".on: the closed pairs)";
+        return false;
+    }
+
+    // the switches with a net at both ends; the others connect nothing, whatever their control does
+    std::vector<const aswitch::CHANNEL*> used;
+    std::map<int, std::string>           node;
+    std::vector<int>                     controls;
+
+    for( const aswitch::CHANNEL& c : aAuto.channels )
+    {
+        if( aAuto.pins[c.a]->net().empty() || aAuto.pins[c.b]->net().empty() )
+            continue;
+
+        used.push_back( &c );
+
+        for( const auto& [pin, high] : c.when )
+        {
+            if( aAuto.pins[pin]->net().empty() )
+            {
+                aP.why = "a " + aAuto.family + ": its control pin " + pinLabel( *aAuto.pins[pin] )
+                         + " is on no net, neither high nor low (models." + s.ref() + ".on: the closed pairs)";
+                return false;
+            }
+
+            if( !std::count( controls.begin(), controls.end(), pin ) )
+                controls.push_back( pin );
+        }
+    }
+
+    if( used.empty() )
+    {
+        aP.why = "a " + aAuto.family + ": none of its switches has a net at both ends";
+        return false;
+    }
+
+    std::sort( controls.begin(), controls.end() );
+
+    // --- each control as 0 .. 1 in a node of its own (2% of the supply wide), then the switches
+    auto              v = []( const std::string& aNode ) { return aNode == "0" ? std::string( "0" ) : "V(" + aNode + ")"; };
+    const std::string p = v( aN.node( *vp, s.ref() ) ), g = v( aN.node( *vl, s.ref() ) );
+    NETLIST::CHECK    check = { s.ref(), "SW", {}, {}, {} };
+
+    aN.lines.push_back( "B" + id + "_on kd_" + id + "_on 0 V=0.5+0.5*tanh((" + p + "-" + g + "-0.5)/0.05)" );
+
+    for( const int c : controls )
+    {
+        const std::string n = aN.node( *aAuto.pins[c], s.ref() ), k = "c" + aAuto.pins[c]->number();
+        aN.lines.push_back( "B" + id + "_" + k + " kd_" + id + "_" + k + " 0 V=0.5+0.5*tanh((" + v( n ) + "-(" + p + "+" + g + ")/2)/(0.02*max(" + p + "-" + g + ",0.1)))" );
+        check.vec[k] = vx( n, "0" );
+        check.node[k] = pinLabel( *aAuto.pins[c] );
+        aP.swDriven.insert( aAuto.pins[c]->number() );
+    }
+
+    aP.swDriven.insert( { vp->number(), vl->number() } );
+    aP.swPins = aP.swDriven;
+
+    int k = 0;
+
+    for( const aswitch::CHANNEL* c : used )
+    {
+        for( const int e : { c->a, c->b } )
+        {
+            if( node.count( e ) )
+                continue;
+
+            const ks::SchSimPin& pin = *aAuto.pins[e];
+            const std::string    role = "s" + std::to_string( node.size() );
+            node[e] = aN.node( pin, s.ref() );
+            check.vec[role] = vx( node[e], "0" );
+            check.node[role] = pinLabel( pin );
+            aP.swPins.insert( pin.number() );
+
+            if( aCon > 0 && node[e] != "0" )
+                aN.lines.push_back( "C" + id + "_" + role + " " + node[e] + " 0 " + fmt( aCon / 2, 6 ) );
+        }
+
+        const std::string a = node[c->a], b = node[c->b], ch = "t" + std::to_string( k++ );
+        std::string       on = "V(kd_" + id + "_on)";
+
+        for( const auto& [pin, high] : c->when )
+        {
+            const std::string x = "V(kd_" + id + "_c" + aAuto.pins[pin]->number() + ")";
+            on += high ? "*" + x : "*(1-" + x + ")";
+            check.num[ch + ":c" + aAuto.pins[pin]->number()] = high ? 1 : 0;
+        }
+
+        // (an end at 0 V on both sides: nothing to connect)
+        if( a != b )
+            aN.lines.push_back( "B" + id + "_" + ch + " " + a + " " + b + " I=(" + v( a ) + "-" + v( b ) + ")*" + on + "/" + fmt( aRon, 6 ) );
+
+        check.node[ch] = pinLabel( *aAuto.pins[c->a] ) + " - " + pinLabel( *aAuto.pins[c->b] );
+    }
+
+    check.vec["vp"] = vx( aN.node( *vp, s.ref() ), "0" );
+    check.vec["vn"] = vn ? vx( aN.node( *vn, s.ref() ), "0" ) : "0";
+    check.vec["vl"] = vx( aN.node( *vl, s.ref() ), "0" );
+    check.node["vp"] = pinLabel( *vp );
+    check.node["vn"] = vn ? pinLabel( *vn ) : "0 V";
+    check.node["net_vp"] = vp->net();
+    aN.checks.push_back( check );
+
+    aP.notes = "analog switch, a " + aAuto.family + " by its number: " + std::to_string( used.size() ) + " switch(es) following " + [&]
+    {
+        std::string l;
+
+        for( const int c : controls )
+            l += ( l.empty() ? "" : ", " ) + pinLabel( *aAuto.pins[c] );
+
+        return l;
+    }() + " (models on sets them instead)";
+    return true;
 }
 
 /// an analog switch: a resistor for each closed pair (models.on), half its capacitance at each end
@@ -1482,20 +1681,29 @@ bool emitSwitch( PART& aP, NETLIST& aN )
     const double             con = param( aP, "con", d.c );
     std::vector<SWITCH_PAIR> pairs;
 
-    if( !aP.over.contains( "on" ) )
+    const bool               follows = !aP.over.contains( "on" );
+    const AUTO_SWITCH        self = follows ? autoSwitch( aP ) : AUTO_SWITCH();
+
+    aP.swPins.clear();
+    aP.swDriven.clear();
+
+    if( follows && self.channels.empty() )
     {
-        aP.why = switchHow( aP ) + ( ron > 0 ? "" : ". Its on-resistance is not in the data either: ron (Ω) with it" );
+        aP.why = switchHow( aP, self.family ) + ( ron > 0 ? "" : ". Its on-resistance is not in the data either: ron (Ω) with it" );
         return false;
     }
 
-    if( aP.why = switchPairs( aP, pairs ); !aP.why.empty() )
+    if( aP.why = follows ? std::string() : switchPairs( aP, pairs ); !aP.why.empty() )
         return false;
 
-    if( ron <= 0 && !pairs.empty() )
+    if( ron <= 0 && ( follows || !pairs.empty() ) )
     {
         aP.why = "an analog switch with no on-resistance in its data (" + key + ".ron)";
         return false;
     }
+
+    if( follows && !emitAutoSwitch( aP, aN, self, ron, con ) )
+        return false;
 
     // a pin in several pairs is one node, connected or not (two Y joined by an unused X)
     std::map<std::string, std::string> nodes;
@@ -1504,7 +1712,10 @@ bool emitSwitch( PART& aP, NETLIST& aN )
         auto [it, fresh] = nodes.try_emplace( aPin->number() );
 
         if( fresh )
+        {
             it->second = aN.node( *aPin, s.ref() );
+            aP.swPins.insert( aPin->number() );
+        }
 
         return it->second;
     };
@@ -1529,22 +1740,8 @@ bool emitSwitch( PART& aP, NETLIST& aN )
     }
 
     // the closed pins against the supply (the model checks): the real part clamps past it
-    auto rail = [&]( std::initializer_list<const char*> aNames ) -> const ks::SchSimPin*
-    {
-        for( const char* want : aNames )
-        {
-            for( const ks::SchSimPin* p : pinsByNumber( s ) )
-            {
-                if( pinName( *p ) == want && !p->net().empty() )
-                    return p;
-            }
-        }
-
-        return nullptr;
-    };
-
-    const ks::SchSimPin* vp = rail( { "VDD", "VCC", "V+", "VS+", "AVDD", "VDDA", "VCCA" } );
-    const ks::SchSimPin* vn = rail( { "VEE", "V-", "VS-", "VSS", "GND", "AGND" } );
+    const ks::SchSimPin* vp = switchRail( s, false );
+    const ks::SchSimPin* vn = switchRail( s, true );
 
     if( vp && !pairs.empty() )
     {
@@ -1586,14 +1783,18 @@ bool emitSwitch( PART& aP, NETLIST& aN )
     else if( con > 0 )
         put( index, "C " + FormatSI( con, "F" ) + ( con < 1e-12 ? " (so small it may be the feedthrough: con sets the on capacitance)" : " (on or off: not said)" ) );
 
-    aP.notes = "analog switch, "
+    aP.notes = ( follows ? aP.notes : "analog switch, "
                + ( pairs.empty() ? "all open (models on)"
-                                 : std::to_string( pairs.size() ) + " closed (models on): " + said + ( pairs.size() > 12 ? ", ..." : "" ) + "; every other pin open" )
+                                 : std::to_string( pairs.size() ) + " closed (models on): " + said + ( pairs.size() > 12 ? ", ..." : "" ) + "; every other pin open" ) )
                + ( index.empty() ? "" : "\n    from the index: " + index ) + ( given.empty() ? "" : "\n    given: " + given )
-               + ( pairs.empty() ? ""
-                   : con > 0     ? "\n    assumed (not in the data): the " + FormatSI( con, "F" ) + " split in half, " + FormatSI( con / 2, "F" )
+               + ( follows ? "\n    assumed (not in the data): a control is high over half the supply" : "" )
+               + ( follows && con > 0 ? "; the " + FormatSI( con, "F" ) + " split in half, " + FormatSI( con / 2, "F" ) + " to ground at each switch pin, open or closed"
+                   : follows          ? ""
+                   : pairs.empty()    ? ""
+                   : con > 0          ? "\n    assumed (not in the data): the " + FormatSI( con, "F" ) + " split in half, " + FormatSI( con / 2, "F" )
                                        + " to ground at each end of a closed pair; open pins have none"
-                                 : "\n    no capacitance" + std::string( conGiven ? "" : " in its data (" + key + ".con)" ) + ": it does not limit the bandwidth" );
+                                      : "" )
+               + ( con > 0 || ( pairs.empty() && !follows ) ? "" : "\n    no capacitance" + std::string( conGiven ? "" : " in its data (" + key + ".con)" ) + ": it does not limit the bandwidth" );
     return true;
 }
 
@@ -2504,6 +2705,72 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
     return false;
 }
 
+/// the nodes of a circuit that something sets: a path to ground through any element that conducts (not
+/// a capacitor, a current source, a MOSFET's gate)
+std::set<std::string> fedNodes( const std::string& aCircuit )
+{
+    std::map<std::string, std::vector<std::string>> next;
+    std::istringstream                              in( aCircuit );
+    int                                             inside = 0;
+
+    for( std::string ln; std::getline( in, ln ); )
+    {
+        const std::string u = upper( ln.substr( 0, 7 ) );
+
+        if( u == ".SUBCKT" )
+            inside++;
+        else if( u.rfind( ".ENDS", 0 ) == 0 )
+            inside--;
+
+        if( ln.empty() || inside > 0 || !std::isalpha( static_cast<unsigned char>( ln[0] ) ) )
+            continue;
+
+        std::istringstream       words( ln );
+        std::vector<std::string> w;
+
+        for( std::string x; words >> x; )
+            w.push_back( x );
+
+        const char               kind = (char) std::toupper( static_cast<unsigned char>( ln[0] ) );
+        std::vector<std::string> ends;
+
+        if( kind == 'C' || kind == 'I' || w.size() < 3 )
+            continue;
+
+        if( kind == 'M' && w.size() > 3 )
+            ends = { w[1], w[3] };
+        else if( kind == 'Q' && w.size() > 3 )
+            ends = { w[1], w[2], w[3] };
+        else if( kind == 'X' )
+            ends.assign( w.begin() + 1, w.end() - 1 );
+        else
+            ends = { w[1], w[2] };
+
+        for( const std::string& e : ends )
+        {
+            next[ends[0]].push_back( e );
+            next[e].push_back( ends[0] );
+        }
+    }
+
+    std::set<std::string>    out = { "0" };
+    std::vector<std::string> todo = { "0" };
+
+    while( !todo.empty() )
+    {
+        const std::string n = todo.back();
+        todo.pop_back();
+
+        for( const std::string& e : next[n] )
+        {
+            if( out.insert( e ).second )
+                todo.push_back( e );
+        }
+    }
+
+    return out;
+}
+
 // --- running ngspice ---------------------------------------------------------------------
 
 std::string exeDir()
@@ -3004,7 +3271,7 @@ std::string SimulateDescription()
            "through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with "
            "around [\"U1\"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the "
            "parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, "
-           "and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), bipolar transistors (Gummel-Poon), analog switches (closed pins given), LDOs and op-amps "
+           "and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), bipolar transistors (Gummel-Poon), analog switches (4066, 3157, 405x by their control pins, others with the closed pins given), LDOs and op-amps "
            "(behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a "
            "model are left out and their nets cut there (said). sources {net: volts or a SPICE source: \"dc 5 ac 1\", "
            "\"pulse(0 5 0 1u 1u 5m 10m)\", \"sin(5 0.05 100k)\"} to ground, or null / \"none\": no source there; supplies not "
@@ -3059,7 +3326,9 @@ std::string SimulateDescription()
            "the ratings; it never trips. "
            "Analog switches, matrix ones (CH446Q) too: models {\"U3\": {\"on\": [[\"Y0\", \"X3\"], [\"Y5\", \"X3\"]], \"ron\": 45, \"con\": \"25p\"}}: on lists the closed "
            "pin pairs (names or numbers), a resistor of ron each, every other pin open; [] all open; without it no model (said, never taken as all "
-           "open). ron and con default to the description's; con is split in half between the ends of a pair (assumed). Closed pins past the "
+           "open). A 4066, 1G66 / 2G66, 3157, 4051, 4052 or 4053 needs no on: its switches follow its control pins (high over half the supply, "
+           "assumed), told by its part number and pin names; the answer says which are closed. Other pin names, a control or supply nothing "
+           "drives here: no model, said. ron and con default to the description's; con is split in half between the ends of a pair (assumed). Closed pins past the "
            "switch's supply pins are a model check." + unmodelledHelp();
 }
 
@@ -3409,42 +3678,37 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     }
 
     std::set<std::string> used;   // nets on parts with a model: the others do not matter
-    std::set<std::string> beside; // ... on a switch's other pins: its supply is for a check only
+    std::set<std::string> beside; // ... on a switch's pins its model does not use (its supply, for a check only)
 
+    auto gather = [&]
     {
         NETLIST probe = base;
+        probe.driven.clear();
+        used.clear();
+        beside.clear();
 
         for( PART& p : parts )
         {
             if( !biasOn )
                 p.biasOn = false;
 
-            const bool sw = p.kind == "SW";
-
             if( !p.kind.empty() && !emit( p, probe, 1.0 ) )
                 p.kind.clear();
-
-            std::set<std::string>    closed;
-            std::vector<SWITCH_PAIR> pairs;
-
-            if( sw && !p.kind.empty() && switchPairs( p, pairs ).empty() )
-            {
-                for( const auto& [x, y] : pairs )
-                    closed.insert( { x->number(), y->number() } );
-            }
 
             if( !p.kind.empty() )
             {
                 for( const ks::SchSimPin& pin : p.sch->pins() )
                 {
                     if( !pin.net().empty() )
-                        ( sw && !closed.count( pin.number() ) ? beside : used ).insert( pin.net() );
+                        ( p.kind == "SW" && !p.swPins.count( pin.number() ) ? beside : used ).insert( pin.net() );
                 }
             }
         }
 
         base.driven = probe.driven;
-    }
+    };
+
+    gather();
 
     // models keys that did nothing: said, as other arguments are checked
     std::vector<std::string> modelNotes;
@@ -3467,7 +3731,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         if( unused.empty() )
             continue;
 
-        if( p.kind.empty() && ( isSwitch( p ) || p.over.value( "kind", "" ) == "switch" ) )
+        if( p.kind.empty() && ( isSwitch( p ) || p.over.value( "kind", "" ) == "switch" || !autoSwitch( p ).family.empty() ) )
             modelNotes.push_back( "models." + p.sch->ref() + ": " + unused + " unused, " + p.sch->ref() + " is left out" );   // (why: there)
         else if( p.kind.empty() )
             modelNotes.push_back( "models." + p.sch->ref() + ": " + unused + " unused, " + p.sch->ref() + " is left out (" + p.why
@@ -4272,6 +4536,31 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     // one: dropped)
     const bool askedProbes = a.contains( "probes" ) && a["probes"].is_array();
 
+    // a switch that follows its control pins: one nothing drives here (cut from its MCU, at the region's
+    // edge) would sit at 0 V through rshunt and read low. No model then, said, and the same with no supply
+    for( PART& p : parts )
+    {
+        if( p.kind != "SW" || p.swDriven.empty() )
+            continue;
+
+        const std::set<std::string> fed = fedNodes( build( 1.0, vectors, labels ) );
+
+        for( const ks::SchSimPin* pin : pinsByNumber( *p.sch ) )
+        {
+            if( !p.swDriven.count( pin->number() ) || fed.count( base.spiceOf[pin->net()] ) )
+                continue;
+
+            const std::string n = pinName( *pin );
+            const bool        supply = n[0] == 'V' || n.find( "GND" ) != std::string::npos;
+            p.why = ( supply ? "its supply pin " : "its control pin " ) + pinLabel( *pin ) + ", net " + bare( pin->net() ) + ", has nothing driving it here"
+                    + ( supply ? "" : ": neither high nor low" ) + " (sources {\"" + bare( pin->net() ) + "\": volts}, or models." + p.sch->ref()
+                    + ".on: the closed pairs)";
+            p.kind.clear();
+            break;
+        }
+    }
+
+    gather();
     const std::set<std::string> nodes = nodesOf( build( 1.0, vectors, labels ) );
 
     for( size_t i = 0; i < probes.size(); )
@@ -5123,6 +5412,59 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             }
             else if( c.kind == "SW" )
             {
+                // one that follows its control pins: which are closed, and a control between the levels
+                if( std::any_of( c.node.begin(), c.node.end(), []( const auto& e ) { return e.first[0] == 'c'; } ) )
+                {
+                    auto level = [&]( const std::string& aRole, size_t i )   // of the supply: 0 .. 1
+                    {
+                        const double lo = val( v( "vl" ), i );
+                        return ( val( v( aRole.c_str() ), i ) - lo ) / std::max( val( v( "vp" ), i ) - lo, 0.1 );
+                    };
+                    auto closed = [&]( size_t i )
+                    {
+                        std::string l;
+
+                        for( const auto& [role, pins] : c.node )
+                        {
+                            bool on = role[0] == 't' && val( v( "vp" ), i ) - val( v( "vl" ), i ) > 0.5;
+
+                            for( auto it = c.num.lower_bound( role + ":" ); on && it != c.num.end() && it->first.rfind( role + ":", 0 ) == 0; ++it )
+                                on = ( level( it->first.substr( role.size() + 1 ), i ) > 0.5 ) == ( it->second > 0 );
+
+                            if( on )
+                                l += ( l.empty() ? "closed " : ", " ) + pins;
+                        }
+
+                        return l.empty() ? std::string( "all open" ) : l;
+                    };
+
+                    std::string first = nx ? closed( 0 ) : "", last = first;
+                    int         changes = 0;
+
+                    for( size_t i = 1; i < nx; ++i )
+                    {
+                        const std::string now = closed( i );
+                        changes += now != last;
+                        last = now;
+                    }
+
+                    out += "\nswitches: " + c.ref + " " + first
+                           + ( nx < 2 ? "" : changes == 0 ? " throughout" : " at first, " + last + " at the end (" + std::to_string( changes ) + " change(s))" );
+
+                    for( const auto& [role, pin] : c.node )
+                    {
+                        if( role[0] != 'c' )
+                            continue;
+
+                        const std::string r = role;
+                        f = share( [&]( size_t i ) { return level( r, i ) > 0.3 && level( r, i ) < 0.7; }, [&]( size_t i ) { return val( v( r.c_str() ), i ); }, false, worst );
+
+                        if( f > 0.01 )
+                            mc.push_back( c.ref + "'s control " + pin + " between the logic levels, up to " + mv( worst ) + ", " + howLong( f, false )
+                                          + " (limit: 30 to 70% of its supply for 1%): the real part may read either; the model switches at half" );
+                    }
+                }
+
                 // the closed pins past its supply: the real part's diodes clamp there (this has none)
                 const auto*  vp = v( "vp" );
                 const auto*  vn = v( "vn" );
@@ -5685,6 +6027,12 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
         if( mc.size() > 6 )
             out += "\nmodel check: " + std::to_string( mc.size() - 6 ) + " more";
+    }
+
+    for( const PART& p : parts )
+    {
+        if( p.kind == "SW" && !p.swDriven.empty() && ( analysis == "ac" || !checksSkipped.empty() ) )
+            out += "\nnote: " + p.sch->ref() + "'s closed switches are not listed here: analysis op says which its control pins close";
     }
 
     if( !checksSkipped.empty() )

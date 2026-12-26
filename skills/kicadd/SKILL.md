@@ -321,7 +321,7 @@ jobs.
 `simulate` runs a region of the schematic headless: `around ["U1"]` (an LDO with its input and
 output capacitors: a hop passes a supply only to two-pin parts), `refs`, or `sheet`; `hops` to
 go further along signal nets. Models come from the parts' data (their LCSC field: put LCSC
-numbers on first): R, C, L, diodes, LEDs, resettable fuses, MOSFETs, bipolar transistors, analog switches (you say which pins are closed), LDOs and op-amps
+numbers on first): R, C, L, diodes, LEDs, resettable fuses, MOSFETs, bipolar transistors, analog switches, LDOs and op-amps
 (behavioural), or a part's own Sim.* model. Read the `models:` lines before the results: every value not from the data is
 marked **est.** / **assumed** (MLCC C_eff from DC bias, ESR / ESL, an LDO's loop bandwidth, an
 op-amp's GBW when missing), and parts without a model are listed as left out, their nets open.
@@ -380,7 +380,11 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
 - Resettable fuses are a resistor, the higher of the data's two resistances (after a trip); `r`
   sets the other. It never trips in the model: its current against the hold current is in the ratings
   (`F1 I hold 1.42 A / 1.1 A (130%) [over its rating]`), and over it the real part opens.
-- Analog switches, matrix ones (CH446Q) too: give the closed pin pairs, `models {"U3": {"on": [["Y0",
+- Analog switches 4066, 1G66 / 2G66, 3157, 4051 / 4052 / 4053 follow their control pins: drive those
+  with `sources` (a pulse in `tran` switches them) and read the `switches:` line, which says what is
+  closed. A control pin whose driver (the MCU) is outside the region needs a source: without one the
+  switch is left out, not taken as low.
+- Other analog switches, matrix ones (CH446Q) too: give the closed pin pairs, `models {"U3": {"on": [["Y0",
   "X3"], ["Y5", "X3"]]}}` (names or numbers; every other pin is open; `[]`: all open). Without `on`
   the switch has no model and is left out: nothing in the schematic says which points of a matrix
   switch are closed. The left-out line has the call to copy with the part's own pin names. `ron` and

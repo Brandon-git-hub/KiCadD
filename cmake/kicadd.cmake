@@ -148,6 +148,7 @@ add_executable( kicadd-mcp
     ${KICADD_DIR}/mcp/sim.cpp
     ${KICADD_DIR}/mcp/bjt.cpp
     ${KICADD_DIR}/mcp/simdata.cpp
+    ${KICADD_DIR}/mcp/aswitch.cpp
     ${KICADD_DIR}/mcp/params.cpp
     ${KICADD_DIR}/mcp/plot.cpp
     ${KICADD_DIR}/mcp/pdn.cpp

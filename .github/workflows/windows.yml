@@ -58,6 +58,7 @@ on:
       - 'client/thermal_e2e.py'
       - 'client/slot_e2e.py'
       - 'client/bjt_e2e.py'
+      - 'client/switch_e2e.py'
       - 'client/searchsrv_e2e.py'
       - 'client/route_e2e.py'
       - 'client/tiny_board.py'
@@ -96,6 +97,7 @@ on:
       - 'client/thermal_e2e.py'
       - 'client/slot_e2e.py'
       - 'client/bjt_e2e.py'
+      - 'client/switch_e2e.py'
       - 'client/searchsrv_e2e.py'
       - 'client/route_e2e.py'
       - 'client/tiny_board.py'
@@ -461,7 +463,7 @@ jobs:
           python -m pip install --quiet websockets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $py = (Get-Command python).Source
-          python -I -X utf8 kicadd/client/run_all.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/all" --venv $py --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal,slot,bjt,searchsrv
+          python -I -X utf8 kicadd/client/run_all.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/all" --venv $py --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal,slot,bjt,switch,searchsrv
           $code = $LASTEXITCODE
           if ($code -ne 0) { Get-ChildItem "$env:RUNNER_TEMP/all/*.log" | ForEach-Object { "==== $($_.Name)"; Get-Content $_ -Tail 40 } }
           exit $code
