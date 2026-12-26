@@ -4418,10 +4418,14 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRouteShort( const HANDLE
 
     // The via search (dozens of router walks per failed connection) has a time budget, so a
     // dense board answers within the client's timeout; the connections after it are said
-    const auto t0 = std::chrono::steady_clock::now();
-    auto       overBudget = [&]()
+    // (KICADD_ROUTE_SHORT_S: another budget, for autoplace_bench.py, whose rates must not hang on the
+    // machine's load)
+    const char*  budgetEnv = std::getenv( "KICADD_ROUTE_SHORT_S" );
+    const double budget = budgetEnv && std::atof( budgetEnv ) > 0 ? std::atof( budgetEnv ) : 45.0;
+    const auto   t0 = std::chrono::steady_clock::now();
+    auto         overBudget = [&]()
     {
-        return std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count() > 45.0;
+        return std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count() > budget;
     };
 
     kicadd::route::SESSION session( b );

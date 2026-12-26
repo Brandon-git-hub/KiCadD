@@ -548,12 +548,19 @@ From a blank project, before placing parts:
 2. `auto_place` (default: the parts outside the board). Useful options: `groups` or the Block
    field to keep functional blocks together, `rules` (edge, region, rotation, near), `fixed`
    for parts that must not move (place connectors first, then fix them), `back_decaps`.
+   **What you give it decides how well the result routes**: put the connectors (and modules)
+   where they belong and in `fixed` first, always. A rough `region` for each larger IC (a box a
+   tenth of the board's diagonal wider than where it should go) adds a little on some boards.
+   Measured on four demo boards with `route_short`: about 73 % of the connections routed with no
+   rules, 77 % with the connectors fixed, 78 % with the regions too, 81 % as people had placed them.
+   More `spacing` or `escape_room` than the default does not help on a dense board: the parts end
+   up farther apart and fewer connections route.
    A region rule on a block: `{"region": {"block:AFE": [x0, y0, x1, y1]}}` keeps every part of
    that block (Block field or `groups` name) inside the box.
    **Analog front ends, high-impedance nodes, measurement loops: place them yourself first**
    (`move_footprints`, short and symmetric, away from switching parts), put them in `fixed`
-   (or lock them), then `auto_place` the rest. auto_place packs by wire length and area; it
-   does not know which node is sensitive.
+   (or lock them), then `auto_place` the rest. auto_place packs by wire length, crossings and
+   area; it does not know which node is sensitive.
    `measure_only=true` reports the numbers without moving anything.
    **Decoupling capacitors** (C* from a supply to ground) are dealt out one per power pin of the
    ICs on that supply (the symbols' pin types; bulk ones after the small), placed right after

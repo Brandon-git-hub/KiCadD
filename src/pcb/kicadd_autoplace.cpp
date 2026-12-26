@@ -18,6 +18,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <tuple>
 
 namespace kicadd::autoplace
 {
@@ -56,6 +57,23 @@ BOX2I boxOf( const std::vector<VECTOR2I>& aPoints, int aRot, const BOX2I& aFallb
 
     return first ? aFallback : box;
 }
+
+
+/// A straight connection between two pads of a net.
+struct EDGE
+{
+    VECTOR2I a, b;
+};
+
+/// ... with its box and net, all of them in one row: what a moved part's are compared with
+struct FLAT_EDGE
+{
+    int  x0, x1, y0, y1;
+    int  net;
+    EDGE edge;
+};
+
+constexpr size_t MAX_TREE = 24;   ///< pads of the biggest net whose connections are looked at
 
 
 /// Index of a part's shapes on its current side in rotation aRot.
@@ -740,11 +758,17 @@ public:
         return out;
     }
 
-    /// What the starts are compared by, mm: wire length, the decoupling distances (twice: they are
+    /// What the starts are compared by, mm: wire length, crossings, the decoupling distances (twice: they are
     /// what the caps are there for) and what the near rules are missed by
-    double score() const
+    double score()
     {
         double total = hpwl();
+
+        if( m_opt.crossWeight > 0 )
+        {
+            refreshEdges();
+            total += m_opt.crossWeight * crossings() / 1e6;
+        }
 
         for( size_t i = 0; i < m_parts.size(); ++i )
         {
@@ -1007,6 +1031,7 @@ private:
     double totalCost()
     {
         refreshBlocks();
+        refreshEdges();
         double total = 0;
 
         for( size_t i = 0; i < m_parts.size(); ++i )
@@ -1014,7 +1039,7 @@ private:
             const PART& p = m_parts[i];
 
             if( p.movable && m_work[i].placed )
-                total += localCost( (int) i ) + ( p.back && p.canFlip ? m_opt.backPenalty : 0 );
+                total += localCost( (int) i ) + crossCost( (int) i ) + ( p.back && p.canFlip ? m_opt.backPenalty : 0 );
         }
 
         return total;
@@ -1119,6 +1144,197 @@ private:
             cost += m_softWeight * ( VECTOR2D( boxAt( i, m_parts[i].pos, m_parts[i].rot ).Centre() ) - bc ).EuclideanNorm();
 
         return cost;
+    }
+
+    /// The straight connections of a net: its pads' shortest tree (Prim). Nets that reach all over
+    /// the board (no weight: a pour's) and big ones have none, and decoupling caps are not on it:
+    /// they sit at (or under) their pin, whatever a straight line to them crosses.
+    void netEdges( int aNet, std::vector<EDGE>& aOut ) const
+    {
+        aOut.clear();
+
+        if( m_weight[aNet] <= 0 )
+            return;
+
+        VECTOR2I pos[MAX_TREE];
+        size_t   n = 0;
+
+        for( auto [part, pad] : m_netPads[aNet] )
+        {
+            if( m_work[part].decap )
+                continue;
+
+            if( n == MAX_TREE )
+                return;
+
+            pos[n++] = padPos( part, pad );
+        }
+
+        if( n < 2 )
+            return;
+
+        double   dist[MAX_TREE];
+        size_t   from[MAX_TREE];
+        bool     in[MAX_TREE] = {};
+
+        for( size_t k = 0; k < n; ++k )
+        {
+            dist[k] = std::numeric_limits<double>::max();
+            from[k] = 0;
+        }
+
+        size_t last = 0;
+        in[0] = true;
+
+        for( size_t step = 1; step < n; ++step )
+        {
+            size_t next = n;
+
+            for( size_t k = 0; k < n; ++k )
+            {
+                if( in[k] )
+                    continue;
+
+                const double d = ( VECTOR2D( pos[k] ) - VECTOR2D( pos[last] ) ).EuclideanNorm();
+
+                if( d < dist[k] )
+                {
+                    dist[k] = d;
+                    from[k] = last;
+                }
+
+                if( next == n || dist[k] < dist[next] )
+                    next = k;
+            }
+
+            in[next] = true;
+            last = next;
+            aOut.push_back( { pos[from[next]], pos[next] } );
+        }
+    }
+
+    static bool crosses( const EDGE& a, const EDGE& b )
+    {
+        if( std::max( a.a.x, a.b.x ) < std::min( b.a.x, b.b.x ) || std::max( b.a.x, b.b.x ) < std::min( a.a.x, a.b.x )
+            || std::max( a.a.y, a.b.y ) < std::min( b.a.y, b.b.y ) || std::max( b.a.y, b.b.y ) < std::min( a.a.y, a.b.y ) )
+            return false;
+
+        auto side = []( const VECTOR2I& o, const VECTOR2I& d, const VECTOR2I& q )
+        {
+            const int64_t c = (int64_t) ( d.x - o.x ) * ( q.y - o.y ) - (int64_t) ( d.y - o.y ) * ( q.x - o.x );
+            return c > 0 ? 1 : c < 0 ? -1 : 0;
+        };
+
+        return side( a.a, a.b, b.a ) * side( a.a, a.b, b.b ) < 0 && side( b.a, b.b, a.a ) * side( b.a, b.b, a.b ) < 0;
+    }
+
+    void refreshEdges( int aPart = -1 )
+    {
+        if( m_opt.crossWeight <= 0 )
+            return;
+
+        m_edges.resize( m_netCount );
+        m_own.resize( m_netCount, 0 );
+
+        if( aPart < 0 )
+        {
+            for( int n = 0; n < m_netCount; ++n )
+                netEdges( n, m_edges[n] );
+        }
+        else
+        {
+            for( const PAD& pad : m_parts[aPart].pads )
+            {
+                if( pad.net >= 0 )
+                    netEdges( pad.net, m_edges[pad.net] );
+            }
+        }
+
+        m_flat.clear();
+
+        for( int n = 0; n < m_netCount; ++n )
+        {
+            for( const EDGE& e : m_edges[n] )
+            {
+                m_flat.push_back( { std::min( e.a.x, e.b.x ), std::max( e.a.x, e.b.x ),
+                                    std::min( e.a.y, e.b.y ), std::max( e.a.y, e.b.y ), n, e } );
+            }
+        }
+    }
+
+    int crossings() const
+    {
+        int count = 0;
+
+        for( int n = 0; n < m_netCount; ++n )
+        {
+            for( int o = n + 1; o < m_netCount; ++o )
+            {
+                for( const EDGE& a : m_edges[n] )
+                {
+                    for( const EDGE& b : m_edges[o] )
+                        count += crosses( a, b );
+                }
+            }
+        }
+
+        return count;
+    }
+
+    /// What the straight connections of part i (and j) cross, weighed; the other nets' from m_edges.
+    /// Not a decoupling cap's: it belongs at its pin, whatever crosses there.
+    double crossCost( int i, int j = -1 ) const
+    {
+        if( m_opt.crossWeight <= 0 )
+            return 0;
+
+        std::vector<int> nets;
+
+        for( int part : { i, j } )
+        {
+            if( part < 0 || m_work[part].decap )
+                continue;
+
+            for( size_t k = 0; k < m_parts[part].pads.size(); ++k )
+            {
+                const int n = m_parts[part].pads[k].net;
+
+                if( n >= 0 && std::find( nets.begin(), nets.end(), n ) == nets.end() )
+                    nets.push_back( n );
+            }
+        }
+
+        ++m_ownNow;
+        m_mine.clear();
+
+        for( int n : nets )
+        {
+            m_own[n] = m_ownNow;
+            netEdges( n, m_tree );
+
+            for( const EDGE& edge : m_tree )
+                m_mine.push_back( { n, edge } );
+        }
+
+        int count = 0;
+
+        for( size_t k = 0; k < m_mine.size(); ++k )
+        {
+            const EDGE& a = m_mine[k].second;
+            const int   x0 = std::min( a.a.x, a.b.x ), x1 = std::max( a.a.x, a.b.x );
+            const int   y0 = std::min( a.a.y, a.b.y ), y1 = std::max( a.a.y, a.b.y );
+
+            for( const FLAT_EDGE& f : m_flat )
+            {
+                if( ( f.x0 <= x1 ) & ( x0 <= f.x1 ) & ( f.y0 <= y1 ) & ( y0 <= f.y1 ) )
+                    count += m_own[f.net] != m_ownNow && crosses( a, f.edge );
+            }
+
+            for( size_t l = k + 1; l < m_mine.size(); ++l )
+                count += m_mine[l].first != m_mine[k].first && crosses( a, m_mine[l].second );
+        }
+
+        return m_opt.crossWeight * count;
     }
 
     /// By how much part i misses its near rules, nm in all
@@ -1558,57 +1774,18 @@ private:
 
     bool free( int i, const VECTOR2I& aPos, int aRot ) const
     {
-        if( !m_opt.obstacles.empty() )
+        // The parts that were in the way last: the search goes grid step by grid step, and the next
+        // spot is mostly blocked by the same one (the answer is the same, only sooner)
         {
-            BOX2I cu = cuAt( i, aPos, aRot );
-            BOX2I roomy = cu;       // with room for a track out of each pad (tracks / vias only)
-            roomy.Inflate( m_opt.trackRoom );
-            const BOX2I body = boxAt( i, aPos, aRot );
+            BOX2I b = boxAt( i, aPos, aRot );
+            b.Inflate( m_opt.spacing );
 
-            const PART& me = m_parts[i];
-            const int   mine = me.tht ? ( OBST_FRONT | OBST_BACK | OBST_INNER ) : me.back ? OBST_BACK : OBST_FRONT;
-            const bool  layered = m_opt.obstacleLayers.size() == m_opt.obstacles.size();
-
-            for( size_t k = 0; k < m_opt.obstacles.size(); ++k )
+            for( int j : m_blockers )
             {
-                const int what = layered ? m_opt.obstacleLayers[k] : 0;
-
-                if( layered && !( what & mine ) )
-                    continue;
-
-                // an area the agent keeps free: no part's courtyard in it
-                if( what & OBST_BODY )
+                if( j >= 0 && j != i && m_work[j].placed && ( m_onlyPart < 0 || j == m_onlyPart )
+                    && m_parts[j].back == m_parts[i].back && b.Intersects( boxAt( j, m_parts[j].pos, m_parts[j].rot ) ) )
                 {
-                    if( body.Intersects( m_opt.obstacles[k] ) )
-                        return false;
-
-                    continue;
-                }
-
-                if( !( what & OBST_PADS ? roomy : cu ).Intersects( m_opt.obstacles[k] ) )
-                    continue;
-
-                // copper text and graphics: not under the part at all
-                if( !layered || !( what & OBST_PADS ) )
                     return false;
-
-                // a track: the box around all pads meets it, does a pad? (a track between the
-                // rows of an IC's pins doesn't keep the IC out). With trackRoom, a pad also keeps
-                // room for one more track beside it: a part dropped into a channel narrower than
-                // that could be placed but not connected
-                const int  obstNet = m_opt.obstacleNet.size() == m_opt.obstacles.size() ? m_opt.obstacleNet[k] : -1;
-                const auto& boxes = m_work[i].padBox[at( me, aRot )];
-
-                for( size_t n = 0; n < boxes.size(); ++n )
-                {
-                    BOX2I pb = boxes[n];
-                    pb.Move( aPos );
-
-                    if( obstNet < 0 || n >= me.pads.size() || me.pads[n].net != obstNet )
-                        pb.Inflate( m_opt.trackRoom );
-
-                    if( pb.Intersects( m_opt.obstacles[k] ) )
-                        return false;
                 }
             }
         }
@@ -1635,6 +1812,7 @@ private:
 
             if( q.back == p.back && b.Intersects( qBox ) )
             {
+                m_blockers[m_nextBlocker++ % std::size( m_blockers )] = j;
                 clear = false;
                 return false;
             }
@@ -1705,7 +1883,67 @@ private:
             return clear;
         } );
 
-        return clear;
+        return clear && clearOfObstacles( i, aPos, aRot );
+    }
+
+    bool clearOfObstacles( int i, const VECTOR2I& aPos, int aRot ) const
+    {
+        if( !m_opt.obstacles.empty() )
+        {
+            BOX2I cu = cuAt( i, aPos, aRot );
+            BOX2I roomy = cu;       // with room for a track out of each pad (tracks / vias only)
+            roomy.Inflate( m_opt.trackRoom );
+            const BOX2I body = boxAt( i, aPos, aRot );
+
+            const PART& me = m_parts[i];
+            const int   mine = me.tht ? ( OBST_FRONT | OBST_BACK | OBST_INNER ) : me.back ? OBST_BACK : OBST_FRONT;
+            const bool  layered = m_opt.obstacleLayers.size() == m_opt.obstacles.size();
+
+            for( size_t k = 0; k < m_opt.obstacles.size(); ++k )
+            {
+                const int what = layered ? m_opt.obstacleLayers[k] : 0;
+
+                if( layered && !( what & mine ) )
+                    continue;
+
+                // an area the agent keeps free: no part's courtyard in it
+                if( what & OBST_BODY )
+                {
+                    if( body.Intersects( m_opt.obstacles[k] ) )
+                        return false;
+
+                    continue;
+                }
+
+                if( !( what & OBST_PADS ? roomy : cu ).Intersects( m_opt.obstacles[k] ) )
+                    continue;
+
+                // copper text and graphics: not under the part at all
+                if( !layered || !( what & OBST_PADS ) )
+                    return false;
+
+                // a track: the box around all pads meets it, does a pad? (a track between the
+                // rows of an IC's pins doesn't keep the IC out). With trackRoom, a pad also keeps
+                // room for one more track beside it: a part dropped into a channel narrower than
+                // that could be placed but not connected
+                const int  obstNet = m_opt.obstacleNet.size() == m_opt.obstacles.size() ? m_opt.obstacleNet[k] : -1;
+                const auto& boxes = m_work[i].padBox[at( me, aRot )];
+
+                for( size_t n = 0; n < boxes.size(); ++n )
+                {
+                    BOX2I pb = boxes[n];
+                    pb.Move( aPos );
+
+                    if( obstNet < 0 || n >= me.pads.size() || me.pads[n].net != obstNet )
+                        pb.Inflate( m_opt.trackRoom );
+
+                    if( pb.Intersects( m_opt.obstacles[k] ) )
+                        return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /// Near rules measure between the parts' pad-box centres.
@@ -2335,6 +2573,7 @@ private:
     bool refine()
     {
         refreshBlocks();
+        refreshEdges();
         bool             improved = false;
         std::vector<int> order;
 
@@ -2356,7 +2595,7 @@ private:
             VECTOR2I keepPos = p.pos;
             int      keepRot = p.rot;
             bool     keepBack = p.back;
-            double   bestCost = localCost( i ) + ( p.back && p.canFlip ? m_opt.backPenalty : 0 );
+            double   bestCost = localCost( i ) + crossCost( i ) + ( p.back && p.canFlip ? m_opt.backPenalty : 0 );
             VECTOR2I bestPos = keepPos;
             int      bestRot = keepRot;
             bool     bestBack = keepBack;
@@ -2381,6 +2620,10 @@ private:
                 if( nearTarget( i, rot, nt ) )
                     cands.push_back( ruleTarget( i, nt, rot ) );
 
+                // turned where it is: may cross less without being nearer to anything
+                if( m_opt.crossWeight > 0 && !m_work[i].decap && ( rot != keepRot || p.back != keepBack ) )
+                    cands.push_back( ruleTarget( i, keepPos, rot ) );
+
                 for( const VECTOR2I& cand : cands )
                 {
                     // a spot farther from where the wires pull than the part is now rarely
@@ -2396,6 +2639,10 @@ private:
                     p.pos = at;
                     p.rot = rot;
                     double cost = localCost( i ) + ( p.back && p.canFlip ? m_opt.backPenalty : 0 );
+
+                    // (the crossings only where the wires alone do not lose already)
+                    if( cost < bestCost - 1000.0 )
+                        cost += crossCost( i );
 
                     if( cost < bestCost - 1000.0 )      // at least 1 µm better
                     {
@@ -2415,6 +2662,7 @@ private:
             {
                 improved = true;
                 bucketUpdate( i );
+                refreshEdges( i );
             }
         }
 
@@ -2438,13 +2686,33 @@ private:
                 double before = localCost( i ) + localCost( j );
                 std::swap( p.pos, q.pos );
 
-                bool fits = legalAt( i, p.pos, p.rot ) && legalAt( j, q.pos, q.rot );
+                bool better = legalAt( i, p.pos, p.rot ) && legalAt( j, q.pos, q.rot );
 
-                if( fits && localCost( i ) + localCost( j ) < before - 1000.0 )
+                if( better )
+                {
+                    double after = localCost( i ) + localCost( j );
+
+                    // the crossings (slower) only where they can decide
+                    if( m_opt.crossWeight > 0 )
+                    {
+                        std::swap( p.pos, q.pos );
+                        before += crossCost( i, j );
+                        std::swap( p.pos, q.pos );
+
+                        if( after < before - 1000.0 )
+                            after += crossCost( i, j );
+                    }
+
+                    better = after < before - 1000.0;
+                }
+
+                if( better )
                 {
                     improved = true;
                     bucketUpdate( i );
                     bucketUpdate( j );
+                    refreshEdges( i );
+                    refreshEdges( j );
                 }
                 else
                 {
@@ -2464,6 +2732,12 @@ private:
     std::vector<WORK>                             m_work;
     std::vector<std::vector<std::pair<int, int>>> m_netPads;
     std::vector<double>                           m_weight;
+    std::vector<std::vector<EDGE>>                m_edges;      ///< per net, its straight connections (crossWeight)
+    std::vector<FLAT_EDGE>                        m_flat;       ///< the same, all nets
+    mutable std::vector<EDGE>                     m_tree;       ///< crossCost()'s own, kept for speed
+    mutable std::vector<std::pair<int, EDGE>>     m_mine;
+    mutable std::vector<unsigned>                 m_own;
+    mutable unsigned                              m_ownNow = 0;
     std::vector<bool>                             m_newcomer;
     std::vector<VECTOR2I>                         m_startPos;   ///< where the parts were
     std::vector<int>                              m_startRot;
@@ -2477,6 +2751,8 @@ private:
     mutable unsigned                              m_stampNow = 0;
     int                                           m_maxHoleGap = 0;
     int                                           m_maxEscape = 0;
+    mutable int                                   m_blockers[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };   ///< free()
+    mutable unsigned                              m_nextBlocker = 0;
     int                                           m_onlyPart = -1;     ///< free(): only this part is there (whyFar)
     std::vector<std::vector<int>>                 m_members;    ///< per block
     std::vector<std::vector<int>>                 m_nearOf;     ///< near rules a part is in
@@ -2565,8 +2841,9 @@ RESULT Place( std::vector<PART>& aParts, int aNetCount, const SHAPE_POLY_SET& aO
 
         const RESULT &a = results[v], &b = results[best];
 
-        if( a.unplaced.size() < b.unplaced.size()
-            || ( a.unplaced.size() == b.unplaced.size() && a.score < b.score ) )
+        // the most parts placed, then the most of the agent's near rules met, then the score
+        if( std::make_tuple( a.unplaced.size(), a.violations.size(), a.score )
+            < std::make_tuple( b.unplaced.size(), b.violations.size(), b.score ) )
             best = v;
     }
 

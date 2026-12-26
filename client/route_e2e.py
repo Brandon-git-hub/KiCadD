@@ -404,7 +404,8 @@ def channel(a, work):
             check(not err, f"track {f} -> {z}")
         err, t = mcp.tool("auto_place", {"refs": ["C1"], "track_room": 0, "spacing": 0, "silk_room": False})
         y0 = c1_y()
-        check(not err and 90 < y0 < 92.2 and "no room for a track" in t,
+        # (or upright over one of the tracks: a pad in the channel all the same, one crossing fewer)
+        check(not err and 89 < y0 < 93.2 and "no room for a track" in t,
               f"track_room=0: C1 into the channel (y {y0}), the tight pads said: " + " | ".join(t.splitlines()[-2:])[:200])
         mcp.tool("undo")
         err, t = mcp.tool("auto_place", {"refs": ["C1"], "spacing": 0, "silk_room": False})

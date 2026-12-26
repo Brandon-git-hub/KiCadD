@@ -6,6 +6,17 @@ Copies the demo project, strips tracks/vias/zones, starts kicad-cli api-server o
 every movable footprint off the board (left by its width + 50 mm), runs auto_place and reports: time, half-perimeter
 wire length (human layout vs auto), parts without room, and the full DRC error kinds (only
 unconnected_items is expected: nothing is routed).
+
+--route measures how far each placement routes instead (beta.27): route_short over the whole board from
+bare copper, the same settings each time, nets that had a pour left out. Four placements:
+  human   as the board came
+  auto    everything placed by auto_place, no rules
+  fixed   the parts of --fix (connectors, modules) where the human put them
+  plan    ... and a rough floor plan: each other part of 12 pads or more in a region round its human
+          place, a tenth of the board's diagonal more on each side (what an agent gives as rules.region)
+with the connections that failed by why, the wire length and the decoupling distances. --runs repeats
+the auto ones, each 0.02 mm more between the parts: how much the rate moves on a change that means
+nothing is the noise any real improvement has to beat. --json FILE keeps the numbers.
 """
 
 import argparse
@@ -70,6 +81,103 @@ def said(values):
     return f"mean {sum(values) / len(values):.2f}, worst {max(values):.2f} mm ({len(values)})" if values else "none"
 
 
+def why_not(line):
+    """a failed connection of route_short: what stopped it"""
+    if "the way out of" in line and "is tight" in line:
+        return "pad boxed in"
+    if "none fits" in line and "is not on" in line:
+        return "no room for a via"
+    return "way blocked"
+
+
+def routed(mcp, refs, skip):
+    """route_short over the whole board: connections, routed, {why: [straight length, ...]}, mm of track, vias, s"""
+    pads = {}
+    for m in re.finditer(r"^PAD (\S+) .*?@([-\d.]+),([-\d.]+)", mcp.tool("query_area", {"x": 0, "y": 0, "radius": 2000, "kinds": ["pad"], "limit": 20000})[1], re.M):
+        pads[m.group(1)] = (float(m.group(2)), float(m.group(3)))
+    t0 = time.time()
+    done, track, vias = 0, 0.0, 0
+    while True:     # (300 connections a call: the rest after them)
+        err, t = mcp.tool("route_short", {"refs": refs, "skip_nets": sorted(skip), "detail": True})
+        m = re.search(r"(\d+) connection\(s\), shortest first, (\d+) routed", t)
+        if err or not m or "vias not tried" in t:
+            raise RuntimeError(t[:400] if "vias not tried" not in t else "the via search ran out of time (KICADD_ROUTE_SHORT_S)")
+        copper = re.search(r"([\d.]+) mm of track, (\d+) via", t)
+        done, track, vias = done + int(m.group(2)), track + (float(copper.group(1)) if copper else 0), vias + (int(copper.group(2)) if copper else 0)
+        if int(m.group(1)) < 300 or int(m.group(2)) == 0:
+            break
+    part = t.split("\nnot routed:\n", 1)[1].split("\nrouted:\n", 1)[0] if "\nnot routed:\n" in t else ""
+    why = {}
+    for ln in re.finditer(r"^  (\S+) -> (\S+) \[.*?\]: not routed: .*$", part, re.M):
+        a, b = pads.get(ln.group(1)), pads.get(ln.group(2))
+        why.setdefault(why_not(ln.group(0)), []).append(round(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5, 1) if a and b else 0)
+    return {"connections": done + int(m.group(1)) - int(m.group(2)), "routed": done, "why": why, "track": track, "vias": vias,
+            "seconds": round(time.time() - t0, 1)}
+
+
+def compare(mcp, a, pcb, refs, fixed, off, skip, diagonal):
+    """--route: the four placements, each from the stripped board on disk"""
+    blocks = {"groups": "sheets"} if a.sheets else {}
+    area = mcp.tool("query_area", {"x": 0, "y": 0, "radius": 2000, "kinds": ["footprint", "pad"], "limit": 20000})[1]
+    where = {m.group(1): (float(m.group(2)), float(m.group(3))) for m in re.finditer(r"^FP (\S+) .*?@([-\d.]+),([-\d.]+)", area, re.M)}
+    box, count = {}, {}
+    for m in re.finditer(r"^PAD (\S+)\.\S* .*?@([-\d.]+),([-\d.]+) ([\d.]+)x([\d.]+)", area, re.M):
+        x, y, r = float(m.group(2)), float(m.group(3)), max(float(m.group(4)), float(m.group(5))) / 2
+        b = box.get(m.group(1), (x, y, x, y))
+        box[m.group(1)] = (min(b[0], x - r), min(b[1], y - r), max(b[2], x + r), max(b[3], y + r))
+        count[m.group(1)] = count.get(m.group(1), 0) + 1
+    more = diagonal / 10
+    big = [r for r in refs if r not in fixed and count.get(r, 0) >= 12]
+    plan = {r: [round(box[r][0] - more, 2), round(box[r][1] - more, 2), round(box[r][2] + more, 2), round(box[r][3] + more, 2)] for r in big}
+    every = sorted(where)
+    print(f"{len(refs)} parts on the top, fixed: {len(fixed)}, in the plan: {', '.join(big) or 'none'}; nets with a pour, not routed: {len(skip)}")
+    bare = open(pcb, encoding="utf-8").read()
+    out = {"board": a.board, "parts": len(refs), "plan": big, "runs": []}
+    for kind in a.kinds.split(","):
+        for run in range(1 if kind == "human" else a.runs):
+            open(pcb, "w", encoding="utf-8").write(bare)
+            err, t = mcp.tool("project", {"reload": True, "discard": True})
+            if err:
+                raise RuntimeError(t[:300])
+            row = {"kind": kind}
+            if kind == "human":
+                err, t = mcp.tool("auto_place", {"refs": refs, "measure_only": True, **blocks})
+                row["wire"] = float(re.search(r"\(half-perimeter\) ([\d.]+)", t).group(1))
+            else:
+                moved = [r for r in refs if kind == "auto" or r not in fixed]
+                mcp.tool("move_footprints", {"refs": moved, "dx": -off, "dy": 0})
+                more_args = json.loads(a.args)
+                # (no time limit: what the clock cuts off depends on the machine's load)
+                args = {**blocks, "time_limit": -1, **more_args, "spacing": round(more_args.get("spacing", 0.25) + 0.02 * run, 2), **({} if kind == "auto" else {"fixed": fixed})}
+                if kind == "plan" and plan:
+                    args["rules"] = {"region": plan}
+                t0 = time.time()
+                err, t = mcp.tool("auto_place", args)
+                row["place_s"] = round(time.time() - t0, 1)
+                m = re.search(r"wire length \(half-perimeter\) [\d.]+ -> ([\d.]+) mm", t)
+                if not m:
+                    raise RuntimeError(t[:400])
+                row["wire"] = float(m.group(1))
+                row["no_room"] = next((ln.strip()[:160] for ln in t.splitlines() if "no room" in ln), "")
+            err, t = mcp.tool("save_board")
+            if err:
+                raise RuntimeError(t[:300])
+            to_pin, to_cap = decoupling(pcb)
+            if to_pin or to_cap:
+                row["decap"] = round(sum(to_pin) / len(to_pin), 2) if to_pin else None
+                row["supply"] = round(sum(to_cap) / len(to_cap), 2) if to_cap else None
+            row.update(routed(mcp, every, skip))
+            row["rate"] = round(100 * row["routed"] / row["connections"], 1)
+            out["runs"].append(row)
+            print(f"{kind:6} {row['rate']:5.1f}% ({row['routed']}/{row['connections']}), wire {row['wire']:.0f} mm, decap {row.get('decap')} / {row.get('supply')} mm, "
+                  f"track {row['track']:.0f} mm, {row['vias']} vias, place {row.get('place_s', 0)} s, route {row['seconds']} s; "
+                  + (", ".join(f"{k} {len(v)} (median {sorted(v)[len(v) // 2]:.0f} mm)" for k, v in sorted(row["why"].items())) or "all routed")
+                  + (f"; {row['no_room']}" if row.get("no_room") else ""), flush=True)
+    if a.json:
+        json.dump(out, open(a.json, "w", encoding="utf-8"), indent=1)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", required=True)
@@ -83,6 +191,11 @@ def main():
     ap.add_argument("--back", default="", help="parts that may go to the bottom, e.g. C*,R*")
     ap.add_argument("--fix", default="", help="reference prefixes kept where the human put them, e.g. J,H "
                     "(connectors, mounting holes: what an agent places first)")
+    ap.add_argument("--route", action="store_true", help="how far each placement routes (see above)")
+    ap.add_argument("--runs", type=int, default=3, help="--route: each auto placement this often")
+    ap.add_argument("--kinds", default="human,auto,fixed,plan", help="--route: only these")
+    ap.add_argument("--args", default="{}", help="--route: more auto_place arguments (JSON), e.g. '{\"escape_room\": 3}'")
+    ap.add_argument("--json", help="--route: the numbers to this file")
     a = ap.parse_args()
 
     work = os.path.abspath(a.work)
@@ -94,18 +207,22 @@ def main():
     pcb = next(os.path.join(proj, f) for f in os.listdir(proj) if f.endswith(".kicad_pcb"))
 
     text = open(pcb, encoding="utf-8").read()
+    poured = set()   # nets with a pour of their own (not a teardrop)
     for name, s, e in reversed(top_level_blocks(text)):
+        if name == "zone" and "(teardrop" not in text[s:e]:
+            m = re.search(r'\(net_name "([^"]+)"\)', text[s:e]) or re.search(r'\(net "([^"]+)"\)', text[s:e])
+            poured |= {m.group(1)} if m else set()
         if name in ("segment", "via", "zone", "arc"):
             text = text[:s] + text[e:]
     open(pcb, "w", encoding="utf-8").write(text)
 
     sock = os.path.join(work, "s.sock")
-    env = dict(os.environ, KICAD_RUN_FROM_BUILD_DIR="1")
+    env = dict(os.environ, KICAD_RUN_FROM_BUILD_DIR="1", KICADD_ROUTE_SHORT_S="3600")
     server = Server(a.build, sock, pcb, env, os.path.join(work, "server.log"))
     if not server.start():
         print("server did not start")
         return 1
-    mcp = Mcp([os.path.join(a.build, "kicadd-mcp"), "--socket", sock, "--stdio"], env)
+    mcp = Mcp([os.path.join(a.build, "kicadd-mcp"), "--socket", sock, "--stdio", "--timeout-ms", "3600000"], env)
     try:
         err, t = mcp.tool("board_summary")
         print(t.splitlines()[0])
@@ -116,11 +233,16 @@ def main():
         every = [m.group(1) for m in re.finditer(r"^FP (\S+) ", q, re.M)]
         refs = [m.group(1) for m in re.finditer(r"^FP (\S+) (\S+)", q, re.M) if m.group(2).startswith("F.")
                 or "top" in m.group(2).lower()]   # user layer names: top_layer, top_copper
+        top = set(refs)
         fix = [p for p in a.fix.split(",") if p]
         fixed = [r for r in every if re.match(r"[A-Za-z]*", r).group(0) in fix]
         if fix:
             refs = [r for r in refs if r not in fixed]
             print("kept in place:", ",".join(fix))
+        if a.route:
+            om = re.search(r"outline=([-\d.]+),([-\d.]+)\.\.([-\d.]+),([-\d.]+)mm", t)
+            x0, y0, x1, y1 = (float(v) for v in om.groups())
+            return compare(mcp, a, pcb, [r for r in every if r in refs or r in fixed and r in top], fixed, off, poured, ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5)
         blocks = {"groups": "sheets"} if a.sheets else {}
         # the human layout, measured over the same parts: wire length, mixing, decoupling distance
         err, h = mcp.tool("auto_place", {"refs": refs, "measure_only": True, **blocks})

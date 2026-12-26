@@ -15,7 +15,8 @@
  *      of its functional block, in all steps, with groupWeight (1 = like one two-pin net); the
  *      result reports how mixed the blocks are (parts whose nearest neighbour is in another)
  *   3. refine: each part in turn tries the legal spot nearest its connection centre in all four
- *      rotations; kept when the total wire length (half-perimeter per net) goes down
+ *      rotations; kept when the total wire length (half-perimeter per net, plus a price per crossing of
+ *      the straight connections: what crosses does not route) goes down
  *
  * Works on a plain model (no BOARD) so it can be tested and reasoned about on its own; the
  * handler builds the model from the board and applies the result as one undoable edit.
@@ -120,6 +121,9 @@ struct OPTIONS
     int  starts = 8;           ///< independent starts (run in parallel), the best kept
     int  groups = 0;           ///< PART::group runs 0 .. groups-1
     double groupWeight = 3.0;  ///< pull to the block's centre (0 = blocks ignored)
+    /// nm of wire length one crossing of the straight connections costs, 0 = not looked at.
+    /// Measured with autoplace_bench.py --route on four demo boards: 2 mm helps too, a bit less
+    double crossWeight = 6000000;
     int  seed = 0;             ///< another set of starts (benchmarks: spread of the results)
 
     /// Areas no pad may touch: copper graphics and text on the board, tracks, vias, footprint
