@@ -240,7 +240,7 @@ jobs.
 ## Parts (LCSC / JLCPCB)
 
 1. Find candidates by specification: `lcsc_search` (`value`, `package`, `tolerance`,
-   `dielectric`, `voltage_min`, `keyword`, `basic_only`). Prefer **basic** parts (no JLCPCB
+   `dielectric`, `voltage_min`, `keyword`, `basic_only`); it works with no KiCad open. Prefer **basic** parts (no JLCPCB
    setup fee), then preferred, then extended; the first hit is checked live for stock (`live`,
    default 1). **Live checks and fetches share one EasyEDA rate limit:** after about 20
    requests in a few minutes, EasyEDA refuses requests (HTTP 403) for a while. Browse with

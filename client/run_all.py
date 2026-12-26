@@ -192,6 +192,7 @@ def tests(a):
         ("match", "headless", ["index"], lambda w: py + [c("match_e2e.py")] + b + k + ["--work", w, "--index", a.index]),
         ("search", "headless", ["index_gz"],
          lambda w: py + [c("search_e2e.py")] + b + d + ["--work", w, "--index", a.index_gz] + ([] if a.live else ["--no-live"])),
+        ("searchsrv", "headless", [], lambda w: py + [c("searchsrv_e2e.py")] + b + k + ["--work", w]),
         ("sim", "headless", ["index_gz", "ngspice"],
          lambda w: py + [c("sim_e2e.py")] + b + k + ["--work", w, "--index", a.index_gz, "--ngspice", a.ngspice]),
         ("names", "headless", [], lambda w: py + [c("names_e2e.py")] + b + d + ["--work", w] + (["--ngspice", a.ngspice] if os.path.isfile(a.ngspice) else [])),

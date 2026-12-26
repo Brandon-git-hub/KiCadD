@@ -9,11 +9,25 @@
 #include <algorithm>
 
 #include <chrono>
+#include <cstring>
 #include <thread>
 
 #include <nng/protocol/reqrep0/req.h>
 
 #include <api/common/envelope.pb.h>
+
+// after the protobuf headers: windows.h makes GetMessage a macro
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 using kiapi::common::ApiRequest;
 using kiapi::common::ApiResponse;
@@ -34,6 +48,50 @@ IPC_CLIENT::~IPC_CLIENT()
 {
     if( m_open )
         nng_close( m_socket );
+}
+
+
+bool IPC_CLIENT::Listening( const std::string& aUrl )
+{
+    // a local socket: only whether it takes a connection, answered by the system. NNG's own dial
+    // also waits for the other side's greeting, which a stuck process never sends
+    if( aUrl.rfind( "ipc://", 0 ) == 0 )
+    {
+        const std::string path = aUrl.substr( 6 );
+
+#ifdef _WIN32
+        // NNG's name for it; there but every instance taken (a time-out) is listening too
+        return WaitNamedPipeA( ( "\\\\.\\pipe\\" + path ).c_str(), 1 ) || GetLastError() == ERROR_SEM_TIMEOUT;
+#else
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+
+        if( path.empty() || path.size() >= sizeof( addr.sun_path ) )
+            return false;
+
+        std::memcpy( addr.sun_path, path.c_str(), path.size() + 1 );
+        const int fd = socket( AF_UNIX, SOCK_STREAM, 0 );
+
+        if( fd < 0 )
+            return false;
+
+        fcntl( fd, F_SETFD, FD_CLOEXEC );
+        fcntl( fd, F_SETFL, O_NONBLOCK );
+        const bool there = connect( fd, reinterpret_cast<const sockaddr*>( &addr ), sizeof( addr ) ) == 0 || errno == EAGAIN
+                           || errno == EINPROGRESS;
+        close( fd );
+        return there;
+#endif
+    }
+
+    nng_socket s = NNG_SOCKET_INITIALIZER;
+
+    if( nng_req0_open( &s ) != 0 )
+        return false;
+
+    const int rv = nng_dial( s, aUrl.c_str(), nullptr, 0 );
+    nng_close( s );
+    return rv == 0;
 }
 
 

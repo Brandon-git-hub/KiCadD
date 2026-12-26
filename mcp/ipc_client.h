@@ -39,6 +39,10 @@ public:
     bool Call( const google::protobuf::Message& aRequest, google::protobuf::Message& aResponse,
                std::string& aError, bool aWaitBusy = true );
 
+    /// Does anything listen on aUrl? Answered at once (Connect's dial goes on in the background,
+    /// and a send waits 5 s for it).
+    static bool Listening( const std::string& aUrl );
+
     const std::string& Url() const { return m_url; }
     int                TimeoutMs() const { return m_timeoutMs; }
 

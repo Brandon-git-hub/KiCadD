@@ -104,7 +104,9 @@ def make_index(path):
             preferred INTEGER, stock INTEGER, price REAL, description TEXT, value REAL, unit TEXT, voltage REAL, tolerance REAL, dielectric TEXT,
             power REAL, current REAL, vout REAL);
         CREATE TABLE params(lcsc INTEGER, name TEXT, value REAL, cond TEXT, PRIMARY KEY(lcsc, name)) WITHOUT ROWID;
-        CREATE TABLE param_names(name TEXT PRIMARY KEY, ord INTEGER, label TEXT, unit TEXT, classes TEXT);""")
+        CREATE TABLE param_names(name TEXT PRIMARY KEY, ord INTEGER, label TEXT, unit TEXT, classes TEXT);
+        CREATE VIRTUAL TABLE fts USING fts5(description, mfr, package, subcategory, category, content='parts', content_rowid='lcsc',
+            tokenize="unicode61 tokenchars '.-+%/'");""")
     db.execute("INSERT INTO meta VALUES('date', '2026-12-20')")
     for n, (mfr, sub, desc, _) in PARTS.items():
         m = re.search(r" (\S+) (?:Bipolar \(BJT\)|Digital Transistors|Gate Drivers) ROHS$", " " + desc)
@@ -112,6 +114,7 @@ def make_index(path):
         db.execute("INSERT INTO parts(lcsc, category, subcategory, mfr, package, manufacturer, basic, preferred, stock, description, power) VALUES(?,?,?,?,?,?,0,0,100,?,?)",
                    (n, "Transistors/Thyristors" if sub else "", sub, mfr, m.group(1) if m else "SOT-23", "TEST", desc,
                     float(w.group(1)) * (1e-3 if w.group(2) else 1) if w else None))
+    db.execute("INSERT INTO fts(fts) VALUES('rebuild')")
     db.commit()
     db.close()
 

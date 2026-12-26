@@ -59,7 +59,7 @@ Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/
 
 Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`；Claude Desktop / Cursor 的設定是 `"command": "/home/<你>/KiCadD/AppRun", "args": ["mcp", "--stdio"]`（要寫完整路徑）。
 
-`kicadd-mcp --http 127.0.0.1:8765` 會改用 HTTP 提供 MCP，同一個埠也有瀏覽器的 2D 檢視（`/`）。對外開放時請加 `--token`。HTTP 模式下 `launch_kicad` / `close_kicad` 預設關閉，要加 `--allow-launch` 才能用。
+`kicadd-mcp --http 127.0.0.1:8765` 會改用 HTTP 提供 MCP，同一個埠也有瀏覽器的 2D 檢視（`/`）。對外開放時請加 `--token`。HTTP 模式下 `launch_kicad` / `close_kicad` 預設關閉（沒開 KiCad 時的 `lcsc_search` 也是），要加 `--allow-launch` 才能用。
 
 **MCP Resources / Prompts：** 沒安裝 skill 的客戶端（例如 Cursor）也能取得操作說明。
 - **Resources：** `kicadd://skill`（整份 skill），或單一章節 `kicadd://skill/{section}`；`kicadd://tool/{name}`（單一工具的完整說明）；`kicadd://board`、`kicadd://schematic`（目前設計的摘要）。
@@ -103,7 +103,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 |---|---|
 | 電路圖 | `sch_add_part`（立創編號、專案的符號庫（KiCadD 不附符號庫，圖上已用過的符號取其內嵌副本）、電源符號）、`sch_connect` / `sch_disconnect`、`sch_move`、`sch_wire`、`sch_delete`（含沒有接到任何零件腳的電源符號孤島，可 dry run）、`sch_set_fields`、`sch_text`（註解文字、文字框、分組框、圖形線 / 圓 / 弧）、階層圖紙 `sch_add_sheet`、`run_erc`、`sch_netlist` |
 | 電路圖文件 | `sch_annotate`（重新編號，可以 dry run、限定圖紙或零件、設定起始號、每頁一段）、`sch_export_pdf`（所有圖紙合成一份 PDF，可點擊跳頁；在 Adobe Acrobat / Reader 點零件會跳出欄位選單，瀏覽器內建的 PDF 檢視器不支援）、`sch_render`（PNG） |
-| 立創零件 | `lcsc_fetch`（封裝、符號、3D 模型（VRML）、庫存、價格）、`lcsc_search`（依規格找料）、`lcsc_match`（批次配料號）；編輯器裡的 Place → Add LCSC Part / Symbol |
+| 立創零件 | `lcsc_fetch`（封裝、符號、3D 模型（VRML）、庫存、價格）、`lcsc_search`（依規格找料；不必先開 KiCad）、`lcsc_match`（批次配料號）；編輯器裡的 Place → Add LCSC Part / Symbol |
 | 自建元件 | `lib_create_symbol`、`lib_create_footprint`、`lib_register` |
 | 局部模擬 | `simulate`（ngspice，附在 Windows 壓縮檔裡）：圈選零件、圖紙或某顆零件周圍（區域外的電源內阻、線材、測試負載可用 `attach` 以 SPICE 接上），模型依零件索引的參數產生（R、C（MLCC 依介質、尺寸、容值與實際偏壓估 DC Bias，ESR / ESL 用典型值）、L、二極體、MOSFET、三極體、LDO、Op-Amp），或用零件自己的 Sim.* 模型；量測 op、tran（平均、漣波、階躍的過衝 / 上升 / 穩定時間）、ac（增益、峰值、−3 dB）、dc 掃描（I-V 曲線）；`plot=true` 附 PNG 圖。估算值一律標明，可逐顆覆寫或掛外部 .lib |
 | 電源完整性 | `pdn`：電源軌在負載處的阻抗 Z(f)，電容的 ESR / ESL / DC Bias 加上板上實際的安裝電感（走線、過孔、平面），找反諧振尖峰並標出兩側的電容；給目標阻抗才列出超標頻段；可試加電容、改安裝電感 |

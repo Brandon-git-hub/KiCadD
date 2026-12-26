@@ -22,10 +22,12 @@
 #include <algorithm>
 #include <sstream>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -137,13 +139,42 @@ bool download( const wxString& aPath, std::string& aError )
         return false;
     }
 
-    wxString tmp = aPath + wxS( ".part" );
+    // a file of this process's own (two KiCads may fetch it at once), moved over the old one in one
+    // step: another process reads the one or the other, never half of one
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path  target( aPath.ToStdWstring() );
+
+    // what processes that ended in the middle left
+    for( const auto& e : fs::directory_iterator( target.parent_path(), ec ) )
+    {
+        const std::wstring name = e.path().filename().wstring();
+
+        if( name.rfind( target.filename().wstring() + L".", 0 ) == 0 && e.path().extension() == L".part"
+            && fs::file_time_type::clock::now() - e.last_write_time( ec ) > std::chrono::hours( 1 ) )
+            fs::remove( e.path(), ec );
+    }
+
+    const wxString tmp = aPath + wxString::Format( wxS( ".%lu.part" ), wxGetProcessId() );
+    const fs::path part( tmp.ToStdWstring() );
 
     if( !gunzip( curl.GetBuffer(), tmp, aError ) )
+    {
+        fs::remove( part, ec );
         return false;
+    }
 
-    wxRemoveFile( aPath );
-    return wxRenameFile( tmp, aPath );
+    fs::rename( part, target, ec );
+
+    if( ec )
+    {
+        // (Windows: another KiCad has it open)
+        aError = "the parts index could not be replaced: " + ec.message();
+        fs::remove( part, ec );
+        return false;
+    }
+
+    return true;
 }
 
 struct DB

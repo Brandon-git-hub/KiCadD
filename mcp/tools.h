@@ -88,6 +88,25 @@ std::string MissingFolder( const std::string& aPath );
 /// --allow-launch): both refuse.
 void AddLaunchTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc, bool aAllowed );
 
+/// beta.26 (launch.cpp): lcsc_search with no KiCad open. One headless server of this kicadd-mcp's
+/// own, on a socket in a folder of its own, started by the first search that finds nobody on
+/// aIpc's socket. It ends with kicadd-mcp (killed too), after 10 minutes without a search, or when
+/// a KiCad is there to ask instead. Not launch_kicad's: that one outlives kicadd-mcp on purpose.
+class SEARCH_SERVER
+{
+public:
+    /// aAllowed false (HTTP without --allow-launch): never started, a search then says why
+    SEARCH_SERVER( IPC_CLIENT& aIpc, bool aAllowed );
+    ~SEARCH_SERVER();
+
+    /// aUse with the client to search through: aIpc when a KiCad listens there, else the server's
+    TOOL_RESULT With( const std::function<TOOL_RESULT( IPC_CLIENT& )>& aUse );
+
+private:
+    struct IMPL;
+    std::unique_ptr<IMPL> m_impl;
+};
+
 } // namespace kicadd::mcp
 
 #endif // KICADD_MCP_TOOLS_H

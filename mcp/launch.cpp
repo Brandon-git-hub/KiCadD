@@ -14,6 +14,9 @@
  *
  * In HTTP mode both refuse unless kicadd-mcp was started with --allow-launch.
  *
+ * SEARCH_SERVER (lcsc_search with no KiCad open) is at the end: a server that must not outlive
+ * kicadd-mcp, unlike launch_kicad's.
+ *
  * This file is part of KiCadD and is licensed GPL-3.0-or-later, like KiCad.
  */
 
@@ -22,10 +25,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <thread>
@@ -39,6 +44,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
@@ -205,6 +211,7 @@ struct CHILD
 {
 #if defined( _WIN32 )
     HANDLE process = nullptr;
+    HANDLE job = nullptr;     ///< a search server's: Windows ends it when this handle is closed
     DWORD  pid = 0;
 #else
     pid_t  pid = 0;
@@ -257,7 +264,11 @@ struct CHILD
         if( process )
             CloseHandle( process );
 
+        if( job )
+            CloseHandle( job );
+
         process = nullptr;
+        job = nullptr;
 #endif
         pid = 0;
         mode.clear();
@@ -314,10 +325,11 @@ std::wstring quoteArg( const std::wstring& aArg )
 #endif
 
 
-/// Start aArgv[0] detached from this process (own session / no console), output to aLog,
-/// with aSet added to and aUnset taken out of the environment.
+/// Start aArgv[0], output to aLog, with aSet added to and aUnset taken out of the environment.
+/// Detached from this process (own session / no console), or aTied: ended with it (Windows: a job
+/// object the system closes with us; elsewhere the server watches KICADD_PARENT_PID)
 bool spawn( CHILD& aChild, const std::vector<std::string>& aArgv, const std::vector<std::pair<std::string, std::string>>& aSet,
-            const std::vector<std::string>& aUnset, const fs::path& aLog, bool aGui, std::string& aErr )
+            const std::vector<std::string>& aUnset, const fs::path& aLog, bool aGui, std::string& aErr, bool aTied = false )
 {
 #if defined( _WIN32 )
     // the child inherits this process's environment: change it for the call, then put it back
@@ -372,7 +384,7 @@ bool spawn( CHILD& aChild, const std::vector<std::string>& aArgv, const std::vec
     }
 
     BOOL ok = CreateProcessW( aArgv[0].empty() ? nullptr : widen( aArgv[0] ).c_str(), cmd.data(), nullptr, nullptr,
-                              log != INVALID_HANDLE_VALUE, ( aGui ? 0 : CREATE_NO_WINDOW ) | CREATE_NEW_PROCESS_GROUP,
+                              log != INVALID_HANDLE_VALUE, ( aGui ? 0 : CREATE_NO_WINDOW ) | CREATE_NEW_PROCESS_GROUP | ( aTied ? CREATE_SUSPENDED : 0 ),
                               nullptr, nullptr, &si, &pi );
     DWORD lastError = GetLastError();
 
@@ -387,6 +399,24 @@ bool spawn( CHILD& aChild, const std::vector<std::string>& aArgv, const std::vec
     {
         aErr = "CreateProcess failed (error " + std::to_string( lastError ) + ")";
         return false;
+    }
+
+    if( aTied )
+    {
+        // in the job before it runs a line; when that fails the server's own watch is left
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        aChild.job = CreateJobObjectW( nullptr, nullptr );
+
+        if( aChild.job
+            && !( SetInformationJobObject( aChild.job, JobObjectExtendedLimitInformation, &limits, sizeof limits )
+                  && AssignProcessToJobObject( aChild.job, pi.hProcess ) ) )
+        {
+            CloseHandle( aChild.job );
+            aChild.job = nullptr;
+        }
+
+        ResumeThread( pi.hThread );
     }
 
     CloseHandle( pi.hThread );
@@ -434,7 +464,8 @@ bool spawn( CHILD& aChild, const std::vector<std::string>& aArgv, const std::vec
 
     // its own session: a Ctrl-C or hangup meant for kicadd-mcp's client is not passed on
 #ifdef POSIX_SPAWN_SETSID
-    posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETSID );
+    if( !aTied )
+        posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETSID );
 #endif
 
     pid_t pid = 0;
@@ -658,7 +689,7 @@ TOOL_RESULT launch( IPC_CLIENT& aIpc, STATE& aState, const json& a )
 #endif
 
     std::vector<std::pair<std::string, std::string>> set;
-    std::vector<std::string>                         unset;
+    std::vector<std::string>                         unset = { "KICADD_PARENT_PID" };
 
     if( progs.buildTree )
         set.push_back( { "KICAD_RUN_FROM_BUILD_DIR", "1" } );
@@ -892,6 +923,342 @@ void AddLaunchTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc, bool aAllowed 
                         "is left alone (refused). Refused while the board or the schematic has unsaved changes (listed, "
                         "with board_diff) unless discard=true. HTTP mode: only with --allow-launch.", json::object(), [&aIpc, state]( const json& a ) { return close( aIpc, *state, a ); }, "", std::vector<params::PARAM>{
                               params::Boolean( "discard" ) }} );
+}
+
+
+// --- the search server ---------------------------------------------------------------------
+
+namespace
+{
+
+const char* SEARCH_DIR = "kicadd-search-";   // <temp>/kicadd-search-<kicadd-mcp's pid>
+
+unsigned long selfPid()
+{
+#if defined( _WIN32 )
+    return GetCurrentProcessId();
+#else
+    return (unsigned long) getpid();
+#endif
+}
+
+
+/// Is there no process aPid? Unsure (no rights to ask): false.
+bool noProcess( unsigned long aPid )
+{
+#if defined( _WIN32 )
+    HANDLE h = OpenProcess( SYNCHRONIZE, FALSE, (DWORD) aPid );
+
+    if( !h )
+        return GetLastError() == ERROR_INVALID_PARAMETER;
+
+    const bool ended = WaitForSingleObject( h, 0 ) == WAIT_OBJECT_0;
+    CloseHandle( h );
+    return ended;
+#else
+    return kill( (pid_t) aPid, 0 ) != 0 && errno == ESRCH;
+#endif
+}
+
+
+fs::path tempDir()
+{
+    std::error_code ec;
+    fs::path        dir = fs::temp_directory_path( ec );
+
+#if !defined( _WIN32 )
+    // a socket's path holds ~100 bytes ("/kicadd-search-1234567890/api.sock.ev" is 37 of them)
+    if( ec || dir.native().size() > 60 )
+        dir = "/tmp";
+#endif
+
+    return dir;
+}
+
+
+std::string socketUrl( const fs::path& aDir )
+{
+    return "ipc://" + fromPath( aDir / "api.sock" );
+}
+
+
+/// The folders search servers left behind (kicadd-mcp killed, on Windows its log stays): one goes
+/// when its kicadd-mcp is gone and nobody listens in it. Not sure: it stays.
+void sweepSearchDirs( const fs::path& aTemp )
+{
+    std::error_code ec;
+
+    for( const auto& e : fs::directory_iterator( aTemp, ec ) )
+    {
+        const std::string name = fromPath( e.path().filename() );
+
+        if( !name.starts_with( SEARCH_DIR ) || !e.is_directory( ec ) || e.is_symlink( ec ) )
+            continue;
+
+        const std::string no = name.substr( std::strlen( SEARCH_DIR ) );
+
+        if( no.empty() || no.size() > 10 || no.find_first_not_of( "0123456789" ) != std::string::npos )
+            continue;
+
+        const unsigned long pid = std::stoul( no );
+
+        if( pid == selfPid() || !noProcess( pid ) )
+            continue;
+
+#if !defined( _WIN32 )
+        // no socket in it: one just being made in another container that shares this folder looks
+        // the same, so only an old one goes
+        if( !fs::exists( e.path() / "api.sock", ec ) )
+        {
+            const auto made = fs::last_write_time( e.path(), ec );
+
+            if( ec || fs::file_time_type::clock::now() - made < std::chrono::hours( 1 ) )
+                continue;
+        }
+#endif
+
+        if( !IPC_CLIENT::Listening( socketUrl( e.path() ) ) )
+            fs::remove_all( e.path(), ec );
+    }
+}
+
+} // namespace
+
+
+struct SEARCH_SERVER::IMPL
+{
+    IPC_CLIENT&                 main;
+    bool                        allowed;
+    std::mutex                  mutex;     ///< everything below; held while one starts, so a second search waits for it
+    std::condition_variable     wake;
+    CHILD                       child;
+    fs::path                    dir;
+    std::shared_ptr<IPC_CLIENT> client;
+    int                         using_ = 0;
+    std::chrono::steady_clock::time_point last;
+    std::chrono::seconds        idle{ 600 };
+    std::thread                 watch;
+    bool                        quit = false;
+
+    IMPL( IPC_CLIENT& aIpc, bool aAllowed ) : main( aIpc ), allowed( aAllowed )
+    {
+        // (for the tests)
+        if( const char* s = std::getenv( "KICADD_SEARCH_IDLE_S" ); s && std::atoi( s ) > 0 )
+            idle = std::chrono::seconds( std::atoi( s ) );
+    }
+
+    bool up() { return client && child.exited() < 0; }
+
+    /// (mutex held)
+    void stop()
+    {
+        client.reset();
+
+        if( !child.mode.empty() && child.exited() < 0 )
+            terminate( child, 3000 );
+
+        child.forget();
+
+        if( !dir.empty() )
+        {
+            std::error_code ec;
+            fs::remove_all( dir, ec );
+            dir.clear();
+        }
+    }
+
+    /// (mutex held) false with why
+    bool start( std::string& aErr )
+    {
+        stop();
+
+        const PROGRAMS  progs = findPrograms();
+        std::error_code ec;
+
+        if( !fs::is_regular_file( progs.cli, ec ) )
+        {
+            aErr = "not found: " + fromPath( progs.cli );
+            return false;
+        }
+
+        const fs::path temp = tempDir();
+        sweepSearchDirs( temp );
+
+        // made here and ours alone: a folder of that name that is there already is an earlier
+        // process's with our pid (removed), or someone else's (then this fails)
+        fs::path mine = temp / ( SEARCH_DIR + std::to_string( selfPid() ) );
+        fs::remove_all( mine, ec );
+
+#if defined( _WIN32 )
+        const bool made = fs::create_directory( mine, ec );
+#else
+        const bool made = mkdir( mine.c_str(), 0700 ) == 0;
+#endif
+
+        if( !made )
+        {
+            aErr = "cannot make the folder " + fromPath( mine );
+            return false;
+        }
+
+        dir = mine;
+        const fs::path    log = dir / "search.log";
+        const std::string url = socketUrl( dir );
+        std::vector<std::pair<std::string, std::string>> set = { { "KICADD_PARENT_PID", std::to_string( selfPid() ) } };
+        std::vector<std::string>                         unset;
+
+        if( progs.buildTree )
+            set.push_back( { "KICAD_RUN_FROM_BUILD_DIR", "1" } );
+        else
+            unset.push_back( "KICAD_RUN_FROM_BUILD_DIR" );
+
+        std::string err;
+
+        if( !spawn( child, { fromPath( progs.cli ), "api-server", "--socket", fromPath( dir / "api.sock" ) }, set, unset, log, false, err, true ) )
+        {
+            aErr = "could not start " + fromPath( progs.cli ) + ": " + err;
+            stop();
+            return false;
+        }
+
+        child.mode = "search";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds( 60 );
+
+        while( !IPC_CLIENT::Listening( url ) )
+        {
+            const int  code = child.exited();
+            const bool late = std::chrono::steady_clock::now() > deadline;
+
+            if( code >= 0 || late )
+            {
+                // its log is kept to look at, outside the folder that goes
+                const std::string said = tail( log );
+                const fs::path    kept = temp / "kicadd-search.log";
+                fs::copy_file( log, kept, fs::copy_options::overwrite_existing, ec );
+                aErr = ( late ? std::string( "it did not answer in 60 s" ) : "it exited (code " + std::to_string( code ) + ")" ) + "; log "
+                       + fromPath( kept ) + ( said.empty() ? "" : ":\n" + said );
+                stop();
+                return false;
+            }
+
+            std::this_thread::sleep_for( std::chrono::milliseconds( 20 ) );
+        }
+
+        client = std::make_shared<IPC_CLIENT>( url, main.TimeoutMs() );
+
+        if( !client->Connect( aErr ) )
+        {
+            stop();
+            return false;
+        }
+
+        if( !watch.joinable() )
+            watch = std::thread( [this] { watching(); } );
+
+        return true;
+    }
+
+    /// ends it when it has been idle long enough, or a KiCad has come up to ask instead (two
+    /// would each count their own requests against EasyEDA's rate limit)
+    void watching()
+    {
+        std::unique_lock<std::mutex> lock( mutex );
+
+        while( !quit )
+        {
+            wake.wait_for( lock, std::chrono::seconds( std::min<long long>( 2, idle.count() ) ) );
+
+            if( quit || !client || using_ > 0 )
+                continue;
+
+            if( std::chrono::steady_clock::now() - last >= idle || mainThere() )
+                stop();
+        }
+    }
+
+    bool mainThere()
+    {
+#if !defined( _WIN32 )
+        std::error_code ec;
+
+        if( std::string s = socketPath( main ); !s.empty() && !fs::exists( toPath( s ), ec ) )
+            return false;
+#endif
+        return IPC_CLIENT::Listening( main.Url() );
+    }
+};
+
+
+SEARCH_SERVER::SEARCH_SERVER( IPC_CLIENT& aIpc, bool aAllowed ) : m_impl( std::make_unique<IMPL>( aIpc, aAllowed ) ) {}
+
+
+SEARCH_SERVER::~SEARCH_SERVER()
+{
+    {
+        std::lock_guard<std::mutex> lock( m_impl->mutex );
+        m_impl->quit = true;
+        m_impl->stop();
+    }
+
+    m_impl->wake.notify_all();
+
+    if( m_impl->watch.joinable() )
+        m_impl->watch.join();
+}
+
+
+TOOL_RESULT SEARCH_SERVER::With( const std::function<TOOL_RESULT( IPC_CLIENT& )>& aUse )
+{
+    IMPL& m = *m_impl;
+
+    if( m.mainThere() )
+    {
+        {
+            std::lock_guard<std::mutex> lock( m.mutex );
+
+            if( m.client && m.using_ == 0 )
+                m.stop();
+        }
+
+        return aUse( m.main );
+    }
+
+    if( !m.allowed )
+    {
+        return fail( "no KiCad answers on " + m.main.Url() + ", and this kicadd-mcp serves HTTP without --allow-launch, so it "
+                     "starts no search server of its own: open KiCad, or start kicadd-mcp with --allow-launch" );
+    }
+
+    std::shared_ptr<IPC_CLIENT> client;
+
+    {
+        std::lock_guard<std::mutex> lock( m.mutex );
+        std::string                 err;
+
+        if( !m.up() && !m.start( err ) )
+            return fail( "no KiCad answers on " + m.main.Url() + ", and the search server could not be started: " + err );
+
+        client = m.client;
+        m.using_++;
+    }
+
+    TOOL_RESULT r;
+
+    try
+    {
+        r = aUse( *client );
+    }
+    catch( ... )
+    {
+        std::lock_guard<std::mutex> lock( m.mutex );
+        m.using_--;
+        throw;
+    }
+
+    std::lock_guard<std::mutex> lock( m.mutex );
+    m.using_--;
+    m.last = std::chrono::steady_clock::now();
+    return r;
 }
 
 } // namespace kicadd::mcp

@@ -5834,8 +5834,11 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "the others, marked [no data: ...]; an op-amp's channel count is read from the descriptions (not in the "
                        "parameters): another count is marked [channels: ...] and put after), said first: with basic_only, a "
                        "cheaper part of the same spec. "
-                       "Then sch_add_part lcsc=... places one.", json::object(),
-                       [&aIpc]( const json& a ) { return lcscSearch( aIpc, a ); }, "", std::vector<params::PARAM>{
+                       "Then sch_add_part lcsc=... places one. Works with no KiCad open too: a headless server for the search "
+                       "alone is started (stopped after 10 minutes, when a KiCad comes up, or with kicadd-mcp).", json::object(),
+                       [search = std::make_shared<SEARCH_SERVER>( aIpc, aAllowLaunch )]( const json& a )
+                       { return search->With( [&a]( IPC_CLIENT& aClient ) { return lcscSearch( aClient, a ); } ); },
+                       "", std::vector<params::PARAM>{
                              params::Boolean( "basic_only" ),
                              params::String( "category", "resistor, capacitor, inductor, or a JLCPCB category word (\"LDO\", \"MOSFET\")" ),
                              params::String( "dielectric" ),

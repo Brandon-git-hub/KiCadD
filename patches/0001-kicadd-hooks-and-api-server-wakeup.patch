@@ -1281,10 +1281,10 @@ index 928f9a0f..a3d64324 100644
   * Return a service address for IfaceOrAddress().
   *
 diff --git a/kicad/CMakeLists.txt b/kicad/CMakeLists.txt
-index 00f53d6a..4934f352 100644
+index 00f53d6a..ab6cf8a7 100644
 --- a/kicad/CMakeLists.txt
 +++ b/kicad/CMakeLists.txt
-@@ -315,3 +315,48 @@ if( APPLE )
+@@ -315,3 +315,51 @@ if( APPLE )
          " COMPONENT Runtime
          )
  endif()
@@ -1296,6 +1296,9 @@ index 00f53d6a..4934f352 100644
 +    # the API server's parts search handler (KiCadD/src/common/kicadd_lcsc_relay.h)
 +    set_property( SOURCE kicad.cpp cli/command_api_server.cpp APPEND PROPERTY COMPILE_DEFINITIONS KICADD )
 +    set_property( SOURCE kicad.cpp cli/command_api_server.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
++    # ends with the kicadd-mcp it was started for (KiCadD/src/common/kicadd_parent_watch.h)
++    target_sources( kicad-cli PRIVATE ${KICADD_DIR}/src/common/kicadd_parent_watch.cpp )
++    set_property( SOURCE ${KICADD_DIR}/src/common/kicadd_parent_watch.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${KICADD_DIR}/src )
 +
 +    # KiCadD on macOS: kicadd-mcp next to kicad / kicad-cli in KiCad.app/Contents/MacOS. Here, after
 +    # the bundle is put together above and before the top level relinks (refix) and signs it.
@@ -1334,7 +1337,7 @@ index 00f53d6a..4934f352 100644
 +    endif()
 +endif()
 diff --git a/kicad/cli/command_api_server.cpp b/kicad/cli/command_api_server.cpp
-index e65d5b26..efae5e9f 100644
+index e65d5b26..7785796c 100644
 --- a/kicad/cli/command_api_server.cpp
 +++ b/kicad/cli/command_api_server.cpp
 @@ -25,6 +25,9 @@
@@ -1347,7 +1350,7 @@ index e65d5b26..efae5e9f 100644
  #include <libraries/library_table.h>
  #include <api/api_utils.h>
  #include <api/api_server.h>
-@@ -38,6 +41,10 @@
+@@ -38,6 +41,14 @@
  
  #include "command_api_server.h"
  
@@ -1355,10 +1358,14 @@ index e65d5b26..efae5e9f 100644
 +#include <condition_variable>
 +#include <mutex>
 +
++#ifdef KICADD
++#include <common/kicadd_parent_watch.h>
++#endif
++
  #define ARG_PATH "path"
  #define ARG_SOCKET "--socket"
  
-@@ -643,6 +650,11 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
+@@ -643,6 +654,11 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
  
      server->RegisterHandler( &commonHandler );
      server->RegisterHandler( &designBlockLibrariesHandler );
@@ -1370,7 +1377,7 @@ index e65d5b26..efae5e9f 100644
      server->Start();
  
      if( !server->Running() )
-@@ -678,6 +690,28 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
+@@ -678,8 +694,35 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
              server->DeregisterHandler( &designBlockLibrariesHandler );
              return EXIT_CODES::ERR_ARGS;
          }
@@ -1398,8 +1405,15 @@ index e65d5b26..efae5e9f 100644
 +        openSibling( FILEEXT::KiCadSchematicFileExtension, types::DOCTYPE_SCHEMATIC );
      }
  
++#ifdef KICADD
++    // started for a kicadd-mcp (KICADD_PARENT_PID): ends with it (src/common/kicadd_parent_watch.h)
++    kicadd::PARENT_WATCH parentWatch( server->SocketPath(), g_apiServerExitRequested );
++#endif
++
      server->SetReadyToReply( true );
-@@ -692,12 +726,33 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
+ 
+     wxString listenPath = wxString::FromUTF8( server->SocketPath() );
+@@ -692,12 +735,33 @@ int CLI::API_SERVER_COMMAND::doPerform( KIWAY& aKiway )
  
      g_apiServerExitRequested.store( false );
  
