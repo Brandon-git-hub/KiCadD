@@ -233,7 +233,9 @@ int main( int argc, char** argv )
     if( stdio )
     {
         MCP_SERVER server( std::move( tools ) );
-        return RunStdio( server );
+        const int  rc = RunStdio( server );
+        SEARCH_SERVER::StopAll();
+        return rc;
     }
 
     boost::asio::io_context  ioc;
@@ -265,5 +267,6 @@ int main( int argc, char** argv )
     MCP_SERVER server( std::move( tools ) );
     int        rc = RunHttp( server, http, hub.get(), ioc );
     plot::SetSink( nullptr );
+    SEARCH_SERVER::StopAll();
     return rc;
 }

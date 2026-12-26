@@ -134,7 +134,8 @@ def main():
 
         print("[kicadd-mcp ends]")
         m.close()
-        check(until(lambda: gone(kid[0])) and not os.path.exists(folder(pid)), "closed: no process, no folder")
+        # (by kicadd-mcp itself before it returns, not by the server noticing later)
+        check(gone(kid[0]) and not os.path.exists(folder(pid)), "closed: no process, no folder")
         for how in ("killed",) if NT else ("killed", "terminated"):
             m = start()
             pid = m.p.pid

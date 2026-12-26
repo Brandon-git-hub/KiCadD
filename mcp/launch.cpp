@@ -1061,7 +1061,7 @@ struct SEARCH_SERVER::IMPL
 
         if( !dir.empty() )
         {
-            // (Windows: an ended process's console host may hold its log a moment longer)
+            // (Windows: an ended process's log may be held a moment longer)
             std::error_code ec;
 
             for( int i = 0; i < 40; i++ )
@@ -1076,6 +1076,22 @@ struct SEARCH_SERVER::IMPL
 
             dir.clear();
         }
+    }
+
+    /// for good: no other is started
+    void end()
+    {
+        {
+            std::lock_guard<std::mutex> lock( mutex );
+            quit = true;
+            allowed = false;
+            stop();
+        }
+
+        wake.notify_all();
+
+        if( watch.joinable() )
+            watch.join();
     }
 
     /// (mutex held) false with why
@@ -1200,21 +1216,37 @@ struct SEARCH_SERVER::IMPL
 };
 
 
-SEARCH_SERVER::SEARCH_SERVER( IPC_CLIENT& aIpc, bool aAllowed ) : m_impl( std::make_unique<IMPL>( aIpc, aAllowed ) ) {}
+namespace
+{
+std::mutex               g_searchMutex;
+std::set<SEARCH_SERVER*> g_searchServers;
+} // namespace
+
+
+SEARCH_SERVER::SEARCH_SERVER( IPC_CLIENT& aIpc, bool aAllowed ) : m_impl( std::make_unique<IMPL>( aIpc, aAllowed ) )
+{
+    std::lock_guard<std::mutex> lock( g_searchMutex );
+    g_searchServers.insert( this );
+}
 
 
 SEARCH_SERVER::~SEARCH_SERVER()
 {
     {
-        std::lock_guard<std::mutex> lock( m_impl->mutex );
-        m_impl->quit = true;
-        m_impl->stop();
+        std::lock_guard<std::mutex> lock( g_searchMutex );
+        g_searchServers.erase( this );
     }
 
-    m_impl->wake.notify_all();
+    m_impl->end();
+}
 
-    if( m_impl->watch.joinable() )
-        m_impl->watch.join();
+
+void SEARCH_SERVER::StopAll()
+{
+    std::lock_guard<std::mutex> lock( g_searchMutex );
+
+    for( SEARCH_SERVER* s : g_searchServers )
+        s->m_impl->end();
 }
 
 

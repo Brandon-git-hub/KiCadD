@@ -99,6 +99,10 @@ public:
     SEARCH_SERVER( IPC_CLIENT& aIpc, bool aAllowed );
     ~SEARCH_SERVER();
 
+    /// Stop every one there is: before kicadd-mcp returns (the tool table refers to itself, so the
+    /// tools and what they hold are never destroyed)
+    static void StopAll();
+
     /// aUse with the client to search through: aIpc when a KiCad listens there, else the server's
     TOOL_RESULT With( const std::function<TOOL_RESULT( IPC_CLIENT& )>& aUse );
 
