@@ -105,7 +105,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 | 電路圖文件 | `sch_annotate`（重新編號，可以 dry run、限定圖紙或零件、設定起始號、每頁一段）、`sch_export_pdf`（所有圖紙合成一份 PDF，可點擊跳頁；在 Adobe Acrobat / Reader 點零件會跳出欄位選單，瀏覽器內建的 PDF 檢視器不支援）、`sch_render`（PNG） |
 | 立創零件 | `lcsc_fetch`（封裝、符號、3D 模型（VRML）、庫存、價格）、`lcsc_search`（依規格找料；不必先開 KiCad）、`lcsc_match`（批次配料號）；編輯器裡的 Place → Add LCSC Part / Symbol |
 | 自建元件 | `lib_create_symbol`、`lib_create_footprint`、`lib_register` |
-| 局部模擬 | `simulate`（ngspice，附在 Windows 壓縮檔裡）：圈選零件、圖紙或某顆零件周圍（區域外的電源內阻、線材、測試負載可用 `attach` 以 SPICE 接上），模型依零件索引的參數產生（R、C（MLCC 依介質、尺寸、容值與實際偏壓估 DC Bias，ESR / ESL 用典型值）、L、二極體、MOSFET、三極體、LDO、Op-Amp），或用零件自己的 Sim.* 模型；量測 op、tran（平均、漣波、階躍的過衝 / 上升 / 穩定時間）、ac（增益、峰值、−3 dB）、dc 掃描（I-V 曲線）；`plot=true` 附 PNG 圖。估算值一律標明，可逐顆覆寫或掛外部 .lib |
+| 局部模擬 | `simulate`（ngspice，附在 Windows 壓縮檔裡）：圈選零件、圖紙或某顆零件周圍（區域外的電源內阻、線材、測試負載可用 `attach` 以 SPICE 接上），模型依零件索引的參數產生（R、C（MLCC 依介質、尺寸、容值與實際偏壓估 DC Bias，ESR / ESL 用典型值）、L、二極體、LED、自恢復保險絲、MOSFET、三極體、LDO、Op-Amp），或用零件自己的 Sim.* 模型；量測 op、tran（平均、漣波、階躍的過衝 / 上升 / 穩定時間）、ac（增益、峰值、−3 dB）、dc 掃描（I-V 曲線）；`plot=true` 附 PNG 圖。估算值一律標明，可逐顆覆寫或掛外部 .lib |
 | 電源完整性 | `pdn`：電源軌在負載處的阻抗 Z(f)，電容的 ESR / ESL / DC Bias 加上板上實際的安裝電感（走線、過孔、平面），找反諧振尖峰並標出兩側的電容；給目標阻抗才列出超標頻段；可試加電容、改安裝電感 |
 | 訊號完整性 | `reflection`：依實際佈線（每段走線的 Z0 與延遲）模擬邊緣，列出每個接收端的過衝、ringback、flight time、是否單調，並建議串聯端接電阻（Z0 − 驅動阻抗，E24）及加上後的結果 |
 | 專案 | `new_project`：在伺服器上建立新專案（`.kicad_pro`、空白板子與電路圖，可指定層數、疊層、板框），不覆寫既有檔案；`open_board` 開既有專案 |

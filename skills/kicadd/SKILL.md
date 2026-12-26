@@ -125,8 +125,9 @@ jobs.
    or make the pour the plane.
    `plane_slot` lists slots in the planes themselves, where the clearance holes of vias or pads
    in a row run together (2 mm and longer): length, width, holes, the layers, and the signal
-   nets across it. Those a signal crosses come first, then by length. One line by default with
-   the first; `plane_limit 20` for rows, or a limit by the plane's net: `plane_slot {"GND": 5}`.
+   nets across it. Those of 5 mm and longer that a signal crosses come first, then by length. The
+   same holes in the planes of several nets are one row ("the same holes in +3V3 (In1.Cu): ..."); a
+   signal that goes in next to its own via or pin is not across it. One line by default with the first; `plane_limit 20` for rows, or a limit by the plane's net: `plane_slot {"GND": 5}`.
    A row can also leave a thin web of copper between its holes (test points or header pins
    2.54 mm apart, like a stamp's edge): not a slot, but the return current is squeezed all the
    same. Rows of 10 mm and more with up to 0.5 mm left are named in a line of their own ("not
@@ -320,7 +321,7 @@ jobs.
 `simulate` runs a region of the schematic headless: `around ["U1"]` (an LDO with its input and
 output capacitors: a hop passes a supply only to two-pin parts), `refs`, or `sheet`; `hops` to
 go further along signal nets. Models come from the parts' data (their LCSC field: put LCSC
-numbers on first): R, C, L, diodes, MOSFETs, bipolar transistors, LDOs and op-amps (behavioural), or a part's own
+numbers on first): R, C, L, diodes, LEDs, resettable fuses, MOSFETs, bipolar transistors, LDOs and op-amps (behavioural), or a part's own
 Sim.* model. Read the `models:` lines before the results: every value not from the data is
 marked **est.** / **assumed** (MLCC C_eff from DC bias, ESR / ESL, an LDO's loop bandwidth, an
 op-amp's GBW when missing), and parts without a model are listed as left out, their nets open.
@@ -372,6 +373,13 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
   `models {"Q1": {"hfe": 180, "vaf": 74}}`; a part with no LCSC number takes `{"kind": "npn", "hfe":
   100, "ic": 0.2}`. Transistors with built-in resistors, Darlingtons and NPN + PNP pairs have no
   model: `subckt`.
+- LEDs: Vf from the description, the middle of a range, at the one current there; the model line
+  says so (`Vf 2.6 V to 3.1 V in the data, the middle taken`). The spread between parts is real: for
+  a tight current budget run it at both ends with `models {"D3": {"vf": 2.6}}`. No Vf in the data (4
+  in 10): no model, give `vf` and `if`; no LCSC number: `{"kind": "led", "vf": 3, "if": "20m"}`.
+- Resettable fuses are a resistor, the higher of the data's two resistances (after a trip); `r`
+  sets the other. It never trips in the model: its current against the hold current is in the ratings
+  (`F1 I hold 1.42 A / 1.1 A (130%) [over its rating]`), and over it the real part opens.
 - `model check:` lines (after op / tran / dc) flag a result physics does not allow: a
   regulator's output over its input or stuck at Vin - dropout, current backwards through a pass
   element / an off MOSFET / a diode, an op-amp past its rails or driving unpowered, a source

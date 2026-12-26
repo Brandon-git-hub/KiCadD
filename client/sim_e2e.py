@@ -383,7 +383,7 @@ def main():
 
         print("[a probe on a part left out]")
         err, t = sim({"refs": [u2, r3, r4], "sources": {"SIG2": 3}, "probes": ["OUT"]})
-        check(err and "OUT has no modelled part on it" in t and f"left out (their pins open): {u2} LOADIC (no model" in t,
+        check(err and "OUT cannot be measured: no part on it has a model" in t and f"left out (their pins open): {u2} LOADIC (no model" in t,
               "refused, with what was left out: " + t.replace("\n", " | ")[:140])
 
         print("[ac: the MLCCs at their DC bias]")

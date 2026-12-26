@@ -17,7 +17,7 @@ set against that one: a rate that went up is listed first. A part that trips a c
 belongs in simmodel_e2e as a regression with its parameters written out.
 
 Classes: ldo, opamp, nmos, pmos, npn, pnp, diode, schottky, zener, mlcc, alu, tantalum, polymer, inductor, bead,
-resistor.
+resistor, led, ptc.
 """
 
 import argparse
@@ -61,6 +61,9 @@ CLASSES = {
     "inductor": ("subcategory LIKE 'Power Inductors'", "EXISTS(SELECT 1 FROM params q WHERE q.lcsc=p.lcsc AND q.name='l')"),
     "bead": ("subcategory LIKE 'Ferrite Beads'", ""),
     "resistor": ("subcategory LIKE 'Chip Resistor - Surface Mount'", "value > 0"),
+    # (a third of both say nothing in their description: no model, not sampled)
+    "led": ("subcategory IN ('LED Indication - Discrete', 'Infrared LED Emitters', 'Light Emitting Diodes (LED)')", "description GLOB '*[0-9]V*'"),
+    "ptc": ("subcategory = 'Resettable Fuses'", "description LIKE '%Ω%'"),
 }
 
 
@@ -288,6 +291,49 @@ def run_diode(s, refs, p):
     return "", trips
 
 
+def run_led(s, refs, p):
+    """its Vf at its test current as the model line has it; lower at a tenth of it; off backwards"""
+    d, r = refs
+    trips = []
+    err, t = s.sim({"refs": [d, r], "sources": {"S_DIN": 5}, "probes": ["S_DOUT"]})
+    if err:
+        return "error: " + t.splitlines()[0][:100], trips
+    m = re.search(r"Vf (\d[\d.]* ?m?)V @(\d[\d.]* ?[mµ]?)A ->", t)
+    if f"\n  {d} " not in t or not m:
+        return "no model: " + left_out(t)[:100], trips
+    vf, i = si(m.group(1)), si(m.group(2))
+    judge(trips, "data", 0.9 <= vf <= 4.2 and 0.5e-3 <= i <= 5, "Vf 0.9 to 4.2 V at 0.5 mA to 5 A")
+    for scen, share, lo, hi in (("rated", 1, 0.99, 1.01), ("a tenth", 0.1, 0.75, 0.97)):
+        err, t = s.sim({"refs": [d, r], "models": {r: {"r": round((8 - vf) / (i * share), 4)}}, "sources": {"S_DIN": 8}, "probes": ["S_DOUT"]})
+        if err:
+            return "error: " + t.splitlines()[0][:100], trips
+        model_checks(t, scen, trips)
+        v = op_v(t, "S_DOUT")
+        judge(trips, scen, v is not None and lo * vf < 8 - v < hi * vf, "its Vf there" if share == 1 else "75 to 97% of its Vf there")
+    err, t = s.sim({"refs": [d, r], "sources": {"S_DIN": -5}, "probes": ["S_DOUT"]})
+    if not err:
+        model_checks(t, "reverse", trips)
+        v = op_v(t, "S_DOUT")
+        judge(trips, "reverse", v is not None and abs(v) < 0.1, "reverse: under 100 µA into 1 kΩ")
+    return "", trips
+
+
+def run_ptc(s, refs, p):
+    f, r = refs
+    trips = []
+    err, t = s.sim({"refs": [f, r], "models": {r: {"r": 1}}, "sources": {"S_RIN": 1}, "probes": ["S_RMID"]})
+    if err:
+        return "error: " + t.splitlines()[0][:100], trips
+    m = re.search(r"resettable fuse as a resistor: (\d[\d.]* ?[mk]?)Ω", t)
+    if not m:
+        return "no model: " + left_out(t)[:100], trips
+    model_checks(t, "divider", trips)
+    v = op_v(t, "S_RMID")
+    judge(trips, "divider", v is not None and abs(v - 1 / (1 + si(m.group(1)))) < 0.01, "a divider with its resistance")
+    judge(trips, "data", 1e-3 <= si(m.group(1)) <= 5e3, "1 mΩ to 5 kΩ")
+    return "", trips
+
+
 def run_zener(s, refs, p):
     d, r = refs
     vz = p["params"].get("vz", 5)
@@ -434,7 +480,7 @@ def main():
         nets.update({"S_PVIN": [f"{q}.2"], "S_PG": [f"{q}.1"], "S_POUT": [f"{q}.3", f"{r}.1"]}); nets["GND"].append(f"{r}.2")
         q = s.part("kicadd:SV_BJT", "Q"); r = s.part("Device:R", "10k"); r2 = s.part("Device:R", "1k"); C["npn"] = C["pnp"] = (q, r, r2)
         nets.update({"S_QIN": [f"{r}.1"], "S_QB": [f"{r}.2", f"{q}.1"], "S_QC": [f"{q}.3", f"{r2}.2"], "S_QVCC": [f"{r2}.1"]}); nets["GND"].append(f"{q}.2")
-        d = s.part("kicadd:SV_DIO", "D"); r = s.part("Device:R", "1k"); C["diode"] = C["schottky"] = (d, r)
+        d = s.part("kicadd:SV_DIO", "D"); r = s.part("Device:R", "1k"); C["diode"] = C["schottky"] = C["led"] = (d, r)
         nets.update({"S_DIN": [f"{d}.2"], "S_DOUT": [f"{d}.1", f"{r}.1"]}); nets["GND"].append(f"{r}.2")
         d = s.part("kicadd:SV_DIO", "Z"); r = s.part("Device:R", "1k"); C["zener"] = (d, r)
         nets.update({"S_ZIN": [f"{r}.1"], "S_ZK": [f"{r}.2", f"{d}.1"]}); nets["GND"].append(f"{d}.2")
@@ -444,7 +490,7 @@ def main():
         nets.update({"S_LIN": [f"{r}.1"], "S_LM": [f"{r}.2", f"{l}.1"], "S_LOUT2": [f"{l}.2", f"{c}.1"]}); nets["GND"].append(f"{c}.2")
         fb = s.part("Device:L", "FB"); r = s.part("Device:R", "1"); C["bead"] = (r, fb, None)
         nets.update({"S_FIN": [f"{fb}.1"], "S_FOUT": [f"{fb}.2", f"{r}.1"]}); nets["GND"].append(f"{r}.2")
-        r1 = s.part("Device:R", "R"); r2 = s.part("Device:R", "R"); C["resistor"] = (r1, r2)
+        r1 = s.part("Device:R", "R"); r2 = s.part("Device:R", "R"); C["resistor"] = C["ptc"] = (r1, r2)
         nets.update({"S_RIN": [f"{r1}.1"], "S_RMID": [f"{r1}.2", f"{r2}.1"]}); nets["GND"].append(f"{r2}.2")
         err, t = mcp.tool("sch_connect", {"nets": nets, "power": ["GND"]})
         if err:
@@ -470,6 +516,10 @@ def main():
                     why, trips = run_bjt(s, refs, p, cls == "pnp")
                 elif cls in ("diode", "schottky"):
                     why, trips = run_diode(s, refs, p)
+                elif cls == "led":
+                    why, trips = run_led(s, refs, p)
+                elif cls == "ptc":
+                    why, trips = run_ptc(s, refs, p)
                 elif cls == "zener":
                     why, trips = run_zener(s, refs, p)
                 elif cls in ("mlcc", "alu", "tantalum", "polymer"):

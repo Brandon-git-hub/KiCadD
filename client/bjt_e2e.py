@@ -1,4 +1,4 @@
-"""simulate's bipolar transistors (headless): what is read from a description, and four circuits.
+"""simulate's parts with nothing but a description (headless): bipolar transistors, LEDs, resettable fuses.
 
 usage: python3 -I bjt_e2e.py --build BUILD --kicad KICAD_SRC --work DIR [--ngspice NGSPICE]
 
@@ -10,6 +10,9 @@ numbers are sorted as text and unnamed. Checked:
   * a switch, a divider bias, an emitter follower behind 10 kΩ and a base resistor alone, NPN and
     PNP, against the public 2N3904 model in the same circuit (the last one depends on hFE only: it
     is what the low / high hFE runs are for)
+  * LEDs: Vf (a range's middle) at the current there, against the datasheet's band at other currents;
+    two colours, no Vf: no model, and why; resettable fuses: the higher of two resistances, the hold current
+  * a probe on a net no model reaches: said so, not ngspice's "no such vector"
   * where each value is from (index / given / estimated / assumed), models' keys, a dual by its pin
     names, the model check and the ratings
 """
@@ -89,6 +92,25 @@ PARTS = {
     42: ("GATEDRV", "", "1 NPN 2A 100 40V Bipolar (BJT) driver SOT-23-5 Gate Drivers ROHS", "no model for Gate Drivers"),
 }
 
+LED, IR, PTC = "LED Indication - Discrete", "Infrared LED Emitters", "Resettable Fuses"
+# LEDs and fuses: number -> (part number, subcategory, description, what the model line says / why there is none)
+MORE = {
+    2297: ("KT-0805G", LED, "-40℃~+85℃ 100mW 120° 2.6V~3.1V 430mcd 513nm~528nm 525nm 5mA Discrete Diode Emerald Green Water Clear 0805 LED Indication - Discrete ROHS",
+           ["LED: Vf 2.6 V to 3.1 V in the data, the middle taken, at the one current there; Vf 2.85 V @5 mA", "RS assumed"]),
+    2286: ("KT-0603R", "", "-40℃~+85℃ 1.6mm x 0.8mm square LED 1.8V~2.4V 120° 20mA 300mcd 40mW 615nm~630nm 645nm Discrete Diode Red Water Clear 0603 LED Indication - Discrete ROHS",
+           ["Vf 2.1 V @20 mA"]),
+    60001: ("2V-ONLY", LED, "-40℃~+85℃ 130° 2V 32mcd 624nm 632nm Red Water Clear 0805 LED Indication - Discrete ROHS",
+            ["one Vf in the data (typical or maximum not said), its current not in the data (20 mA assumed)", "Vf 2 V @20 mA"]),
+    60002: ("IR67-21C", IR, "-40℃~+85℃ 1.2V 130mW 1mW/sr@IF=20mA 5V 65mA 940nm SMD3528-2P Infrared LED Emitters ROHS", ["Vf 1.2 V @20 mA"]),
+    965825: ("XL-3216UGC", LED, "-40℃~+85℃ 120° 3V~3.6V 5mA 520nm~525nm Discrete Diode Emerald Green Water Clear 1206 LED Indication - Discrete ROHS", ["Vf 3.3 V @5 mA"]),
+    60003: ("TWO-COLOUR", LED, "-30℃~+85℃ 1.8V~2.4V、2.6V~3.2V 120° 2000V 20mA 48mW Common Anode Red,green SMD LED Indication - Discrete ROHS", "an LED with no forward voltage in its data (models."),
+    60004: ("NODATA", LED, "0603 LED Indication - Discrete ROHS", "an LED with no forward voltage in its data (models."),
+    269119: ("SMD1206B110TFT", PTC, "-40℃~+85℃ 1.1A 100A 100ms 2.2A 210mΩ 40mΩ 800mW 8V 1206 Resettable Fuses ROHS",
+             ["resettable fuse as a resistor: 210 mΩ (the higher of the data's two, 40 mΩ and 210 mΩ", "holds 1.1 A; it never trips in the model"]),
+    60005: ("ONE-R", "", "-40℃~+85℃ 1.25mm 250mΩ 2mm 350mA 40A 6V 750mA 0805 Resettable Fuses ROHS", ["250 mΩ (the data's one), holds 350 mA"]),
+    60006: ("NO-R", PTC, "1210 Resettable Fuses ROHS", "a resettable fuse with no resistance in its data (models."),
+}
+
 # the public 2N3904 / 2N3906 models (Fairchild's, as KiCad and ngspice examples carry them)
 REF = {"npn": ".model REF NPN(IS=6.734f XTI=3 EG=1.11 VAF=74.03 BF=416.4 NE=1.259 ISE=6.734f IKF=66.78m XTB=1.5 BR=.7371 NC=2 ISC=0 IKR=0 RC=1 "
               "CJC=3.638p MJC=.3085 VJC=.75 FC=.5 CJE=4.493p MJE=.2593 VJE=.75 TR=239.5n TF=301.2p ITF=.4 VTF=4 XTF=2 RB=10)",
@@ -108,7 +130,7 @@ def make_index(path):
         CREATE VIRTUAL TABLE fts USING fts5(description, mfr, package, subcategory, category, content='parts', content_rowid='lcsc',
             tokenize="unicode61 tokenchars '.-+%/'");""")
     db.execute("INSERT INTO meta VALUES('date', '2026-12-20')")
-    for n, (mfr, sub, desc, _) in PARTS.items():
+    for n, (mfr, sub, desc, _) in {**PARTS, **MORE}.items():
         m = re.search(r" (\S+) (?:Bipolar \(BJT\)|Digital Transistors|Gate Drivers) ROHS$", " " + desc)
         w = re.search(r" ([\d.]+)(m?)W ", desc)
         db.execute("INSERT INTO parts(lcsc, category, subcategory, mfr, package, manufacturer, basic, preferred, stock, description, power) VALUES(?,?,?,?,?,?,0,0,100,?,?)",
@@ -162,6 +184,7 @@ def main():
 
         print("[build the circuits]")
         for name, pins in (("BJTX", [("1", "B"), ("2", "E"), ("3", "C")]), ("BJTD", [("1", "E1"), ("2", "B1"), ("3", "C2"), ("4", "E2"), ("5", "B2"), ("6", "C1")]),
+                           ("LEDX", [("1", "K"), ("2", "A")]), ("FUSX", [("1", "1"), ("2", "2")]), ("CHIP", [("1", "IN"), ("2", "OUT"), ("3", "GND"), ("4", "AUX")]),
                            ("BJTN", [("1", "1"), ("2", "2"), ("3", "3")]), ("BJTT", [("1", "B"), ("2", "C"), ("3", "E"), ("4", "C")])):
             err, t = mcp.tool("lib_create_symbol", {"name": name, "value": name, "pins": [{"number": no, "name": nm, "type": "passive"} for no, nm in pins]})
             check(not err, f"symbol {name}")
@@ -198,6 +221,13 @@ def main():
         tab, r6, r7 = part("kicadd:BJTT", "Q"), part("Device:R", "10k"), part("Device:R", "1k")
         nets.update({"T_IN": [f"{r6}.1"], "T_B": [f"{r6}.2", f"{tab}.1"], "T_C": [f"{tab}.4", f"{r7}.2"], "TVCC": [f"{r7}.1"]})
         nets["GND"].append(f"{tab}.3")
+        led, r8 = part("kicadd:LEDX", "LED"), part("Device:R", "330")
+        nets.update({"L_IN": [f"{led}.2"], "L_K": [f"{led}.1", f"{r8}.1"]})
+        fuse, r9 = part("kicadd:FUSX", "1.1A"), part("Device:R", "3.3")
+        nets.update({"F_IN": [f"{fuse}.1"], "F_OUT": [f"{fuse}.2", f"{r9}.1"]})
+        chip, r10 = part("kicadd:CHIP", "CHIP"), part("Device:R", "1k")
+        nets.update({"H_IN": [f"{chip}.1"], "H_OUT": [f"{chip}.2", f"{r10}.1"], "H_AUX": [f"{chip}.4", f"{odd}.3"]})
+        nets["GND"] += [f"{r8}.2", f"{r9}.2", f"{r10}.2", f"{chip}.3"]
         err, t = mcp.tool("sch_connect", {"nets": nets, "power": ["GND"]})
         check(not err, "wired: " + t[:60])
 
@@ -216,6 +246,51 @@ def main():
             block = t[at:t.find("\n  every node", at)]
             miss = [w for w in want if w not in t]
             check(not err and at >= 0 and not miss, f"C{num} {mfr}: " + (" | ".join(x.strip() for x in block.strip().splitlines())[:230] if not miss else f"no {miss} in {block or t[:300]}"))
+
+        print("[LEDs and resettable fuses]")
+        for num, (mfr, sub, desc, want) in MORE.items():
+            x, r = (fuse, r9) if "Fuses" in desc else (led, r8)
+            lcsc(x, num, "1.1A" if x == fuse else "LED")
+            err, t = mcp.tool("simulate", {"refs": [x, r], "sources": {"F_IN" if x == fuse else "L_IN": 5}})
+            line = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith(f"{x} ") and f"(C{num})" in ln), "")
+            if isinstance(want, str):
+                check(want in t and not line, f"C{num} {mfr}: " + next((ln for ln in t.splitlines() if "left out" in ln), t)[:230])
+            else:
+                miss = [w for w in want if w not in line]
+                check(not err and not miss and "model check" not in t, f"C{num} {mfr}: " + (line[:260] if not miss else f"no {miss} in {line or t[:300]}"))
+        # the curve: 3 V parts are 2.7 to 3.3 V from 1 to 20 mA, red ones 1.8 to 2.3 V
+        for num, v5, lo, hi in ((2297, 3.2, 2.65, 2.85), (2297, 9.6, 2.9, 3.25), (965825, 4.95, 3.28, 3.32), (2286, 2.4, 1.75, 1.95), (2286, 8.7, 2.05, 2.2)):
+            lcsc(led, num)
+            err, t = sim({"refs": [led, r8], "sources": {"L_IN": v5}, "probes": ["L_K"]})
+            k = op_v(t, "L_K")
+            check(not err and k is not None and lo < v5 - k < hi, f"C{num} at {k and k / 330 * 1000:.2f} mA: {k is not None and v5 - k:.3f} V")
+        err, t = sim({"refs": [led, r8], "sources": {"L_IN": -5}, "probes": ["L_K"]})
+        k = op_v(t, "L_K")
+        check(not err and k is not None and abs(k) < 1e-3 and "model check" not in t, f"backwards: off ({k} V)")
+        lcsc(led, None)
+        err, t = mcp.tool("simulate", {"refs": [led, r8], "sources": {"L_IN": 5}})
+        check(f"models.{led}.kind names one" in t, "no LCSC number: how to give one")
+        err, t = sim({"refs": [led, r8], "models": {led: {"kind": "led", "vf": 3, "if": "20m"}}, "sources": {"L_IN": 9.6}, "probes": ["L_K"]})
+        k = op_v(t, "L_K")
+        check(not err and abs(9.6 - k - 3) < 0.02 and "LED: Vf 3 V @20 mA" in t, f"kind led with vf, if: {9.6 - k:.3f} V at 20 mA")
+        err, t = mcp.tool("simulate", {"refs": [led, r8], "models": {led: {"kind": "led"}}, "sources": {"L_IN": 5}})
+        check(f"models.{led}.vf" in t, "kind led without vf: asked for")
+        lcsc(fuse, 269119, "1.1A")
+        err, t = sim({"refs": [fuse, r9], "sources": {"F_IN": 5}, "probes": ["F_OUT"]})
+        v = op_v(t, "F_OUT")
+        line = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith(f"{fuse} I hold")), "")
+        check(not err and abs(v - 5 * 3.3 / 3.51) < 1e-3 and "/ 1.1 A" in line and "[over its rating]" in line, f"fuse: {v} V behind it; {line}")
+        err, t = sim({"refs": [fuse, r9], "models": {fuse: {"r": "40m"}}, "sources": {"F_IN": 3}, "probes": ["F_OUT"]})
+        check(not err and abs(op_v(t, "F_OUT") - 3 * 3.3 / 3.34) < 1e-3 and "40 mΩ (models)" in t and "[over its rating]" not in t, "fuse: models r, under its hold current")
+
+        print("[a probe no model reaches]")
+        sub = {chip: {"subckt": "THRU", "lib": ".subckt THRU a b g\nR1 a b 10\nR2 b g 1Meg\n.ends", "pins": ["IN", "OUT", "GND"]}}
+        err, t = mcp.tool("simulate", {"refs": [chip, r10], "models": sub, "sources": {"H_IN": 5}, "probes": ["H_OUT", "H_AUX"]})
+        check(err and "no such vector" not in t and f"probes: H_AUX cannot be measured: its only modelled part is there by a pin the model does not use ({chip}.4)" in t, "by a pin its subckt leaves out: " + t.splitlines()[0][:220])
+        err, t = mcp.tool("simulate", {"refs": [chip, r10], "sources": {"H_OUT": 5}, "probes": ["H_IN"]})
+        check(err and "H_IN cannot be measured: no part on it has a model" in t, "no model at all: " + t.splitlines()[0][:160])
+        err, t = sim({"refs": [chip, r10], "models": sub, "sources": {"H_IN": 5}, "attach": "R9 {H_AUX} 0 1k", "probes": ["H_OUT", "H_AUX"]})
+        check(not err and op_v(t, "H_AUX") is not None, "attach puts something on it: measured")
 
         # ---------------------------------------------------------------- four circuits
         def supply(typ, v):

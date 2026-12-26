@@ -147,6 +147,7 @@ add_executable( kicadd-mcp
     ${KICADD_DIR}/mcp/sch_tools.cpp
     ${KICADD_DIR}/mcp/sim.cpp
     ${KICADD_DIR}/mcp/bjt.cpp
+    ${KICADD_DIR}/mcp/simdata.cpp
     ${KICADD_DIR}/mcp/params.cpp
     ${KICADD_DIR}/mcp/plot.cpp
     ${KICADD_DIR}/mcp/pdn.cpp
@@ -239,20 +240,26 @@ if( NOT KICADD_NO_PDF )
 
     set( KICADD_PDFIUM_DIR ${PDFium_DIR} CACHE INTERNAL "PDFium's folder (library, LICENSE, licenses/), for packaging" )
 endif()
-# the release this is: -DKICADD_VERSION (the tag builds pass the tag), else git describe of the
-# KiCadD tree ("0.1.0-beta.7-3-g1a2b3c4"), else 0.0.0-dev; kicadd-mcp --version and MCP
-# serverInfo.version (with a hash of the tools)
+# the release this is: -DKICADD_VERSION (the tag builds pass the tag), else the tag this very commit
+# has, else the version being worked on (the first heading of CHANGELOG.md) and the commit:
+# "0.1.0-beta.26-dev+1a2b3c4", so a test build says which one it is (CI's checkout has no tags);
+# kicadd-mcp --version and MCP serverInfo.version (with a hash of the tools)
 if( NOT KICADD_VERSION )
-    execute_process( COMMAND git -C "${KICADD_DIR}" describe --tags --dirty
+    execute_process( COMMAND git -C "${KICADD_DIR}" describe --tags --exact-match
                      OUTPUT_VARIABLE KICADD_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _kd_git )
 
     if( NOT _kd_git EQUAL 0 OR NOT KICADD_VERSION )
-        execute_process( COMMAND git -C "${KICADD_DIR}" rev-parse --short HEAD
+        execute_process( COMMAND git -C "${KICADD_DIR}" rev-parse --short=7 HEAD
                          OUTPUT_VARIABLE _kd_sha OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _kd_git )
         set( KICADD_VERSION "0.0.0-dev" )
+        file( STRINGS "${KICADD_DIR}/CHANGELOG.md" _kd_next REGEX "^## (alpha|beta|rc)\\.[0-9]+" LIMIT_COUNT 1 ENCODING UTF-8 )
+
+        if( _kd_next MATCHES "^## ([a-z]+\\.[0-9]+)" )
+            set( KICADD_VERSION "0.1.0-${CMAKE_MATCH_1}-dev" )
+        endif()
 
         if( _kd_git EQUAL 0 AND _kd_sha )
-            set( KICADD_VERSION "0.0.0-dev+${_kd_sha}" )
+            string( APPEND KICADD_VERSION "+${_kd_sha}" )
         endif()
     endif()
 

@@ -21,6 +21,7 @@
 #include "sim.h"
 
 #include "bjt.h"
+#include "simdata.h"
 #include "common/kicadd_names.h"
 #include "plot.h"
 #include "ipc_client.h"
@@ -580,12 +581,34 @@ bool isBjtClass( const std::string& aClass )
            || aClass.find( "TRANSISTORS (NPN/PNP)" ) != std::string::npos;
 }
 
+/// an LED: by the data, or models kind led
+bool isLed( const PART& aP )
+{
+    if( aP.over.contains( "kind" ) && aP.over["kind"].is_string() && upper( aP.over["kind"].get<std::string>() ) == "LED" )
+        return true;
+
+    return aP.hit && simdata::IsLed( aP.hit->subcategory(), aP.hit->described_class() );
+}
+
+/// a resettable fuse, by the data
+bool isPtc( const PART& aP )
+{
+    return aP.hit && simdata::IsPtc( aP.hit->subcategory(), aP.hit->described_class() );
+}
+
 /// what kind of part, from the index's subcategory or else the reference
 std::string classify( const PART& aP )
 {
     const std::string pre = refPrefix( aP.sch->ref() );
     std::string       sub = aP.hit ? upper( aP.hit->subcategory() ) : "";
     std::string       desc = upper( ( aP.hit ? aP.hit->description() + " " : "" ) + aP.sch->description() + " " + aP.sch->lib_id() );
+
+    // (by the class its description ends with too: its numbers are read from there as well)
+    if( isLed( aP ) )
+        return "D";
+
+    if( isPtc( aP ) )
+        return "R";
 
     if( !sub.empty() )
     {
@@ -931,7 +954,24 @@ void passiveValues( PART& aP, std::string& aNote )
 
     if( aP.kind == "R" )
     {
-        if( !over( "r", aP.r ) )
+        if( isPtc( aP ) )
+        {
+            // its resistance only; the value field says its current ("1.1A"), not a resistance
+            const simdata::PTC d = simdata::ReadPtc( h->description() );
+            const bool         given = over( "r", aP.r );
+
+            if( !given )
+                aP.r = d.r;
+
+            if( aP.r > 0 )
+                aP.notes = "resettable fuse as a resistor: " + FormatSI( aP.r, "Ω" )
+                           + ( given ? " (models)"
+                               : d.rLow > 0 ? " (the higher of the data's two, " + FormatSI( d.rLow, "Ω" ) + " and " + FormatSI( d.r, "Ω" )
+                                                      + ": the lower is usually a new one's, the higher after a trip; models r sets it)"
+                                            : " (the data's one)" )
+                           + ( d.hold > 0 ? ", holds " + FormatSI( d.hold, "A" ) : "" ) + "; it never trips in the model";
+        }
+        else if( !over( "r", aP.r ) )
         {
             if( h && h->unit() == "Ω" && h->value() > 0 )
                 aP.r = h->value();
@@ -1383,7 +1423,8 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
 
         if( ( aP.r <= 0 && !jumper ) || !twoPinNodes( aP, aN, a, b ) )
         {
-            aP.why = "no resistance (value \"" + s.value() + "\")";
+            aP.why = isPtc( aP ) && aP.r <= 0 ? "a resettable fuse with no resistance in its data (models." + s.ref() + ".r)"
+                                              : "no resistance (value \"" + s.value() + "\")";
             return false;
         }
 
@@ -1395,6 +1436,9 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         // (its power for the ratings; and the current it drives into a rail, for rail pumping)
         if( !jumper )
             aN.checks.push_back( { s.ref(), "R", { { "v", vx( a, b ) } }, { { "r", aP.r } }, { { "a", a }, { "b", b } } } );
+
+        if( !jumper && isPtc( aP ) )
+            aN.checks.back().num["hold"] = simdata::ReadPtc( aP.hit->description() ).hold;
 
         return true;
     }
@@ -1460,15 +1504,24 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             return false;
         }
 
-        const bool schottky = upper( aP.hit ? aP.hit->subcategory() + aP.hit->description() : s.value() ).find( "SCHOTTKY" ) != std::string::npos;
+        const bool         led = aP.kind == "D" && isLed( aP );
+        const simdata::LED ledData = led && aP.hit ? simdata::ReadLed( aP.hit->description() ) : simdata::LED();
+
+        if( led && ledData.vf <= 0 && !hasParam( aP, "vf" ) && !hasParam( aP, "is" ) )
+        {
+            aP.why = "an LED with no forward voltage in its data (models." + s.ref() + ".vf, .if its test current)";
+            return false;
+        }
+
+        const bool schottky = !led && upper( aP.hit ? aP.hit->subcategory() + aP.hit->description() : s.value() ).find( "SCHOTTKY" ) != std::string::npos;
         // N: a Schottky's 1.3 (beta.24, was 1.05: BAT54's curve, 0.32 V @1 mA to 0.8 V @100 mA, is
         // ~80 mV a decade below its series resistance; 1.05 put it 0.05 V high at a few mA)
-        const double n = hasParam( aP, "n" ) ? std::clamp( param( aP, "n" ), 0.5, 4.0 ) : schottky ? 1.3 : 1.8;
-        double       vf = param( aP, "vf", schottky ? 0.45 : 0.7 );
+        double       n = hasParam( aP, "n" ) ? std::clamp( param( aP, "n" ), 0.5, 4.0 ) : led ? 2.0 : schottky ? 1.3 : 1.8;
+        double       vf = param( aP, "vf", led ? ledData.vf : schottky ? 0.45 : 0.7 );
         double       iff = 0;
 
         if( !ParseSI( cond( aP, "vf" ), iff ) || iff <= 0 )
-            iff = param( aP, "if", 0.01 );
+            iff = param( aP, "if", !led ? 0.01 : ledData.current > 0 ? ledData.current : 0.02 );
 
         // the data's Vf is at its If, often the rated current (2.2 V @ 30 A): the junction's share at
         // most a typical drop there (silicon 0.85 V, Schottky 0.5 V, SiC 1.1 V), the rest in series
@@ -1484,6 +1537,18 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
             rs = std::max( 0.0, param( aP, "rs" ) );
             vj = std::max( 0.05, vf - rs * iff );
         }
+        else if( led )
+        {
+            // nearly all of an LED's Vf is its junction's (its colour's); the rest rises about 0.15 V
+            // to its rated current, 10 Ω at most for a small one
+            rs = std::min( 0.15 / iff, 10.0 );
+            vj = std::max( 0.05, vf - rs * iff );
+        }
+
+        // ngspice takes an IS under 1e-28 as 1e-28 (a 3.3 V LED came out at 3.1 V): a higher N for
+        // those, as blue and white ones have
+        if( led && !hasParam( aP, "n" ) )
+            n = std::max( n, vj / ( 0.02585 * std::log( iff / 1e-27 ) ) );
         else if( vf > vjMax )
         {
             vj = vjMax;
@@ -1554,13 +1619,25 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         // (beta.24) the parameters it became, not "500 mV junction + 3 Ω": read as a drop at any
         // current that came out 0.1 V high at 3 mA; its Vf where it runs is in the ratings
         const std::string spice = "IS=" + fmt( is, 3 ) + ", N=" + fmt( n, 3 ) + ", RS=" + FormatSI( rs, "Ω" );
-        aP.notes = dualNote
+        const std::string ledNote =
+                !led ? std::string()
+                     : "LED: "
+                       + ( hasParam( aP, "vf" ) || given
+                                   ? std::string()
+                                   : ( ledData.vfLow > 0 ? "Vf " + FormatSI( ledData.vfLow, "V" ) + " to " + FormatSI( ledData.vfHigh, "V" ) + " in the data, the middle taken"
+                                                         : std::string( "one Vf in the data (typical or maximum not said)" ) )
+                                             + ( hasParam( aP, "if" )      ? ""
+                                                 : ledData.tested          ? ""
+                                                 : ledData.current > 0     ? ", at the one current there"
+                                                                           : ", its current not in the data (20 mA assumed)" )
+                                             + "; " );
+        aP.notes = dualNote + ledNote
                    + ( given ? spice + " (models)"
-                             : ( hasParam( aP, "vf" ) ? "Vf " + FormatSI( vf, "V" ) + " @" + FormatSI( iff, "A" )
+                             : ( hasParam( aP, "vf" ) || led ? "Vf " + FormatSI( vf, "V" ) + " @" + FormatSI( iff, "A" )
                                                       : "Vf " + FormatSI( vf, "V" ) + " assumed (" + ( schottky ? "Schottky" : "silicon" ) + ")" )
                                        + " -> " + spice
                                        + ( hasParam( aP, "n" ) ? "" : ", N assumed" )
-                                       + ( rs > 0 && !hasParam( aP, "rs" ) ? ", RS from a junction share of " + FormatSI( vj, "V" ) + " assumed" : "" )
+                                       + ( led && !hasParam( aP, "rs" ) ? ", RS assumed" : rs > 0 && !hasParam( aP, "rs" ) ? ", RS from a junction share of " + FormatSI( vj, "V" ) + " assumed" : "" )
                                        + " (models is, n, rs from the datasheet's curve)" )
                    + ( what.empty() ? "" : ", " + what ) + ( hasParam( aP, "trr" ) ? ", trr " + FormatSI( param( aP, "trr" ), "s" ) : "" )
                    + "; Cj not in the data (none)";
@@ -2673,7 +2750,10 @@ std::string SimulateDescription()
            "listed by where it is from: the index, given (models hfe, ic, vceo, vce_sat, ft (Hz), vaf, is), estimated, assumed. The hFE in the data "
            "may be a minimum, typical or maximum (the same MMBT3904 is 40, 100 or 300 by the maker), so when it is not given the operating point is "
            "also run at half and twice of it (or the ends of a range), side by side: a probe that moves a lot says the bias depends on hFE, not that "
-           "the model is wrong. No model without polarity, Ic and hFE; none for built-in resistors, Darlingtons or an NPN with a PNP: subckt." + unmodelledHelp();
+           "the model is wrong. No model without polarity, Ic and hFE; none for built-in resistors, Darlingtons or an NPN with a PNP: subckt. "
+           "LEDs: Vf from the description (the middle of a range) at the current there, else models vf and if; kind led for one with no "
+           "LCSC number. Resettable fuses: a resistor at the higher of the data's two resistances, its current against the hold current in "
+           "the ratings; it never trips." + unmodelledHelp();
 }
 
 
@@ -2693,12 +2773,12 @@ std::vector<params::PARAM> SimulateParams()
         { "ft", "Hz" }, { "vaf", "V" }
     };
     std::vector<PARAM> keys = { Boolean( "exclude", "leave the part out" ),
-                                String( "kind", "a built-in model: ldo, opamp, r, c, l, d, zener, mosfet, npn, pnp, bead" ).Check( []( json& v )
+                                String( "kind", "a built-in model: ldo, opamp, r, c, l, d, led, zener, mosfet, npn, pnp, bead" ).Check( []( json& v )
                                 {
-                                    static const std::set<std::string> ok = { "r", "c", "l", "d", "zener", "z", "mosfet", "m", "bead", "fb", "ldo", "opamp", "npn", "pnp" };
+                                    static const std::set<std::string> ok = { "r", "c", "l", "d", "led", "zener", "z", "mosfet", "m", "bead", "fb", "ldo", "opamp", "npn", "pnp" };
                                     std::string k = v.get<std::string>();
                                     std::transform( k.begin(), k.end(), k.begin(), ::tolower );
-                                    return ok.count( k ) ? std::string() : std::string( "r, c, l, d, zener, mosfet, npn, pnp, bead, ldo or opamp" );
+                                    return ok.count( k ) ? std::string() : std::string( "r, c, l, d, led, zener, mosfet, npn, pnp, bead, ldo or opamp" );
                                 } ),
                                 String( "subckt", "the subckt's name (with lib, pins)" ), String( "lib", ".lib file (to the project), or the .subckt text" ),
                                 Array( "short", Array( "", Any( "", { "string", "integer" } ) ), "pin pairs joined (jumper, solder bridge)" ),
@@ -2895,7 +2975,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         else if( part.over.contains( "kind" ) )
         {
             // the built-in model named, for a part the data does not classify (no LCSC number)
-            static const std::map<std::string, std::string> kinds = { { "r", "R" }, { "c", "C" }, { "l", "L" }, { "d", "D" },
+            static const std::map<std::string, std::string> kinds = { { "r", "R" }, { "c", "C" }, { "l", "L" }, { "d", "D" }, { "led", "D" },
                                                                       { "zener", "Z" }, { "z", "Z" }, { "mosfet", "M" }, { "m", "M" },
                                                                       { "bead", "FB" }, { "fb", "FB" }, { "ldo", "LDO" },
                                                                       { "opamp", "OPAMP" }, { "npn", "Q" }, { "pnp", "Q" } };
@@ -2903,7 +2983,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             std::transform( want.begin(), want.end(), want.begin(), ::tolower );
 
             if( !kinds.count( want ) )
-                return fail( "models." + p.ref() + ".kind: r, c, l, d, zener, mosfet, bead, npn, pnp, ldo or opamp" );
+                return fail( "models." + p.ref() + ".kind: r, c, l, d, led, zener, mosfet, bead, npn, pnp, ldo or opamp" );
 
             part.kind = kinds.at( want );
         }
@@ -2922,7 +3002,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             if( part.kind.empty() )
             {
                 const std::string cls = !part.hit ? "" : part.hit->subcategory().empty() ? part.hit->described_class() : part.hit->subcategory();
-                part.why = p.lcsc().empty() ? "no model (no LCSC part to read its kind from)"
+                part.why = p.lcsc().empty() ? "no model (no LCSC part to read its kind from; models." + p.ref() + ".kind names one)"
                                             : part.hit ? "no model for " + cls : "no model (" + p.lcsc() + " not in the parts index)";
 
                 if( upper( cls ).find( "DIGITAL TRANSISTOR" ) != std::string::npos )
@@ -3815,19 +3895,49 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
     // one: dropped)
     const bool askedProbes = a.contains( "probes" ) && a["probes"].is_array();
 
+    // the nodes of the circuit as it is written: the elements' lines, word by word
+    std::set<std::string> nodes;
+    {
+        std::istringstream in( build( 1.0, vectors, labels ) );
+
+        for( std::string ln; std::getline( in, ln ); )
+        {
+            if( ln.empty() || ln[0] == '*' || ln[0] == '.' )
+                continue;
+
+            std::istringstream words( ln );
+
+            for( std::string w; words >> w; )
+                nodes.insert( w );
+        }
+    }
+
     for( size_t i = 0; i < probes.size(); )
     {
         const std::string pr = probes[i];
-        bool on = std::any_of( parts.begin(), parts.end(), [&]( const PART& p )
-                               { return !p.kind.empty() && std::any_of( p.sch->pins().begin(), p.sch->pins().end(),
-                                                                         [&]( const ks::SchSimPin& pin ) { return pin.net() == pr; } ); } );
+        const bool on = nodes.count( base.spiceOf[pr] ) > 0;
 
-        bool src = std::any_of( srcs.begin(), srcs.end(), [&]( const SRC& x ) { return x.net == pr; } );
+        if( !on && askedProbes )
+        {
+            // a part with a model may be on it all the same, by a pin its model leaves out
+            std::string open;
 
-        if( !on && !src && askedProbes )
-            return runFail( "probes: " + bare( pr ) + " has no modelled part on it" );
+            for( const PART& p : parts )
+            {
+                for( const ks::SchSimPin* pin : pinsByNumber( *p.sch ) )
+                {
+                    if( !p.kind.empty() && pin->net() == pr )
+                        open += ( open.empty() ? "" : ", " ) + p.sch->ref() + "." + pin->number();
+                }
+            }
 
-        if( !on && !src )
+            return runFail( "probes: " + bare( pr ) + " cannot be measured: "
+                            + ( open.empty() ? std::string( "no part on it has a model" )
+                                             : "its only modelled part is there by a pin the model does not use (" + open + ")" )
+                            + "; leave it out of probes, or give a part on it a model (models {ref: {kind / subckt}})" );
+        }
+
+        if( !on )
             probes.erase( probes.begin() + i );
         else
             ++i;
@@ -4855,9 +4965,18 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
                 if( c.kind == "R" )
                 {
-                    const double pr = ratingOf( *p, "power", h ? h->power() : 0 ), r = c.num.at( "r" );
+                    // (a resettable fuse: its hold current; the power in its data is what it takes tripped)
+                    const auto   hold = c.num.find( "hold" );
+                    const double r = c.num.at( "r" );
+                    const double pr = ratingOf( *p, "power", h && hold == c.num.end() ? h->power() : 0 );
 
-                    if( ( any = pr > 0 && r > 0 ) )
+                    if( hold != c.num.end() && hold->second > 0 && r > 0 )
+                    {
+                        any = true;
+                        rate( c.ref, "I hold", steady( [&]( size_t k ) { return std::fabs( val( v, k ) ) / r; } ), hold->second, "A" );
+                    }
+
+                    if( pr > 0 && r > 0 && ( any = true ) )
                         rate( c.ref, "", steady( [&]( size_t k ) { return val( v, k ) * val( v, k ) / r; } ), pr, "W" );
                 }
                 else if( ( any = p->vrated > 0 ) )
@@ -4879,7 +4998,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 }
                 else
                 {
-                    const double ifr = ratingOf( *p, "if", h ? h->current() : 0 ), vr = ratingOf( *p, "vr", h ? h->voltage() : 0 );
+                    const double ifr = ratingOf( *p, "if", h ? h->current() : 0 ), vr = ratingOf( *p, "vr", h && !( isLed( *p ) && h->voltage() <= 4.2 ) ? h->voltage() : 0 );   // (an LED's can be its Vf)
 
                     if( ifr > 0 )
                     {
