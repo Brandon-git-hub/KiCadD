@@ -56,6 +56,9 @@ on:
       - 'client/tracks_e2e.py'
       - 'client/decap_e2e.py'
       - 'client/thermal_e2e.py'
+      - 'client/slot_e2e.py'
+      - 'client/bjt_e2e.py'
+      - 'client/searchsrv_e2e.py'
       - 'client/route_e2e.py'
       - 'client/tiny_board.py'
       - 'client/unicode_e2e.py'
@@ -91,6 +94,9 @@ on:
       - 'client/tracks_e2e.py'
       - 'client/decap_e2e.py'
       - 'client/thermal_e2e.py'
+      - 'client/slot_e2e.py'
+      - 'client/bjt_e2e.py'
+      - 'client/searchsrv_e2e.py'
       - 'client/route_e2e.py'
       - 'client/tiny_board.py'
       - 'client/unicode_e2e.py'
@@ -444,7 +450,7 @@ jobs:
           python -I -X utf8 kicadd/client/unicode_e2e.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/unicode"
           if ($LASTEXITCODE -ne 0) { $fail = 1 }
           exit $fail
-      - name: End-to-end (tools, setup, undo history, edits, tracks, vias, decoupling, thermals through run_all)
+      - name: End-to-end (tools, setup, undo history, edits, tracks, vias, decoupling, thermals, plane slots, transistors, search server through run_all)
         # run_all on the installed folder: tools (flush_ratsnest, open_board), setup (stackup,
         # net classes on a blank board), history (the Jetson baseboard over HTTP: browser and
         # agent undo / redo, save, restart from the saved file)
@@ -455,7 +461,7 @@ jobs:
           python -m pip install --quiet websockets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $py = (Get-Command python).Source
-          python -I -X utf8 kicadd/client/run_all.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/all" --venv $py --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal
+          python -I -X utf8 kicadd/client/run_all.py --build dist/bin --kicad kicad --work "$env:RUNNER_TEMP/all" --venv $py --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal,slot,bjt,searchsrv
           $code = $LASTEXITCODE
           if ($code -ne 0) { Get-ChildItem "$env:RUNNER_TEMP/all/*.log" | ForEach-Object { "==== $($_.Name)"; Get-Content $_ -Tail 40 } }
           exit $code
