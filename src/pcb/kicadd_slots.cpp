@@ -8,6 +8,8 @@
 #include "pcb/kicadd_netnames.h"
 
 #include <board.h>
+#include <board_design_settings.h>
+#include <drc/drc_engine.h>
 #include <footprint.h>
 #include <netinfo.h>
 #include <pad.h>
@@ -33,6 +35,9 @@ namespace
 constexpr double LISTED = 2e6;    // nm: shorter slots are not counted (two vias side by side)
 constexpr double REACH = 5e6;     // how far the plane's copper may be on either side
 constexpr double SLIVER = 0.3e6;  // between two clearance holes that nearly touch: too thin to be filled
+constexpr double THIN = 0.5e6;    // without plane_web: rows with up to this much copper between the holes ...
+constexpr double THIN_ROW = 10e6; // ... and at least this long (three times their width: a row, not a
+                                  // field of vias) are named, not listed
 
 std::string str( const wxString& s )
 {
@@ -70,19 +75,24 @@ struct HOLE
     LSET     layers;
     double   radius;      // of its copper (the hole's, without any)
     double   clearance;   // its own, net class and all
+    const PAD* pad = nullptr;
 };
 
 struct LINK
 {
     int    a, b;      // holes
     double ca, cb;    // the radius each keeps clear of the plane
+    double pitch;     // centre to centre
+    double web;       // the plane's copper left on the line between them
+    bool   solid;     // none at all, and neither hole the plane's own: a slot whatever plane_web is
 };
 
 struct SLOT
 {
     int                net = 0;        // the plane's
     std::vector<int>   layers;
-    std::vector<int>   holes;          // sorted
+    std::vector<int>   holes;          // sorted; those of other nets
+    int                own = 0;        // pads of the plane's own net in the row (their thermal relief)
     std::vector<LINK>  links;
     VECTOR2I           from, to;       // the two holes farthest apart
     double             length = 0, width = 0;
@@ -161,7 +171,7 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
                 const bool   bare = pad->GetAttribute() == PAD_ATTRIB::NPTH;
                 const double r = std::max( { pad->GetDrillSize().x, pad->GetDrillSize().y, bare ? 0 : pad->GetSize( F_Cu ).x,
                                              bare ? 0 : pad->GetSize( F_Cu ).y } ) / 2.0;
-                holes.push_back( { pad->GetPosition(), pad->GetNetCode(), false, LSET::AllCuMask(), r, (double) pad->GetOwnClearance( F_Cu ) } );
+                holes.push_back( { pad->GetPosition(), pad->GetNetCode(), false, LSET::AllCuMask(), r, (double) pad->GetOwnClearance( F_Cu ), pad } );
             }
         }
 
@@ -175,7 +185,26 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
     // by x, so a hole's neighbours are next to it
     std::sort( holes.begin(), holes.end(), []( const HOLE& a, const HOLE& b ) { return a.pos.x != b.pos.x ? a.pos.x < b.pos.x : a.pos.y < b.pos.y; } );
 
-    std::vector<SLOT> slots;
+    // a pad's thermal gap as the zone filler takes it (ZONE::GetThermalReliefGap( pad ) is 0 for a pad
+    // with no gap of its own)
+    auto reliefGap = [&]( const PAD& aPad, const ZONE& aZone, PCB_LAYER_ID aLayer ) -> double
+    {
+        if( const std::shared_ptr<DRC_ENGINE>& engine = aBoard.GetDesignSettings().m_DRCEngine )
+        {
+            const DRC_CONSTRAINT c = engine->EvalRules( THERMAL_RELIEF_GAP_CONSTRAINT, &aPad, &aZone, aLayer );
+
+            if( c.GetValue().HasMin() )
+                return c.GetValue().Min();
+        }
+
+        return aPad.GetLocalThermalGapOverride().value_or( aZone.GetThermalReliefGap() );
+    };
+
+    // how much copper between two holes still makes them one row: what is asked, and what is named
+    const double asked = std::max( 0.0, aReq.plane_web() * 1e6 );
+    const double widestWeb = asked > 0 ? asked : THIN;
+
+    std::vector<SLOT> slots, thin;   // thin: without plane_web, the long rows with thin copper in them
 
     for( const auto& [layer, signals] : under )
     {
@@ -213,7 +242,8 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
 
         for( int net : nets )
         {
-            // each hole of another net in the plane: how far its nearest copper is
+            // each hole of another net in the plane: how far its nearest copper is. The plane's own pads
+            // with a thermal relief are in the row too (a GND pin in a header): a ring with spokes
             std::vector<int>    in;
             std::vector<double> clear;
             double              widest = 0;
@@ -222,11 +252,32 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
             {
                 const HOLE& h = holes[i];
 
-                if( h.net == net || !h.layers.Contains( PCB_LAYER_ID( layer ) ) )
+                if( !h.layers.Contains( PCB_LAYER_ID( layer ) ) || !owner[i] || owner[i]->GetNetCode() != net )
                     continue;
 
-                if( !owner[i] || owner[i]->GetNetCode() != net )
+                if( h.net == net )
+                {
+                    if( !h.pad )
+                        continue;
+
+                    // a relief: bare for a quarter of the way round, or more (else joined solid)
+                    const double gap = reliefGap( *h.pad, *owner[i], PCB_LAYER_ID( layer ) );
+                    int          bare = 0;
+
+                    for( int k = 0; k < 16; k++ )
+                    {
+                        const double turn = ( k + 0.5 ) * M_PI / 8, r = h.radius + gap / 2;
+                        bare += !fills.over( net, h.pos + VECTOR2I( KiROUND( r * std::cos( turn ) ), KiROUND( r * std::sin( turn ) ) ) );
+                    }
+
+                    if( bare < 4 )
+                        continue;
+
+                    in.push_back( i );
+                    clear.push_back( h.radius + gap );
+                    widest = std::max( widest, clear.back() );
                     continue;
+                }
 
                 const double zoneClearance = owner[i]->GetLocalClearance().value_or( 0 );
 
@@ -241,153 +292,233 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
                 widest = std::max( widest, c );
             }
 
-            // ---- the pairs with no copper of the plane between them, and some on both sides
-            std::vector<LINK> links;
-            std::vector<int>  parent( in.size() );
-            std::iota( parent.begin(), parent.end(), 0 );
-
-            auto root = [&]( int i )
-            {
-                while( parent[i] != i )
-                    i = parent[i] = parent[parent[i]];
-
-                return i;
-            };
-
+            // ---- the pairs with no copper of the plane between them, or little, and some on both sides
+            std::vector<LINK>   links;
             std::vector<double> ts;
 
             for( int i = 0; i < (int) in.size(); i++ )
             {
                 for( int j = i + 1; j < (int) in.size(); j++ )
                 {
-                    const VECTOR2I a = holes[in[i]].pos, b = holes[in[j]].pos;
+                    const HOLE& ha = holes[in[i]];
+                    const HOLE& hb = holes[in[j]];
+                    VECTOR2I    a = ha.pos, b = hb.pos;
 
-                    if( b.x - a.x > clear[i] + widest + SLIVER )
+                    if( b.x - a.x > clear[i] + widest + SLIVER + widestWeb )
                         break;
 
                     const double d = ( b - a ).EuclideanNorm();
 
-                    if( d < 1 || d > clear[i] + clear[j] + SLIVER )
+                    if( d < 1 || d > clear[i] + clear[j] + SLIVER + widestWeb )
                         continue;
+
+                    const VECTOR2D along = VECTOR2D( b - a ) / d;
+
+                    // two of the plane's own whose rings run together: nothing between but their spokes
+                    const bool rings = ha.net == net && hb.net == net && d <= clear[i] + clear[j];
+
+                    // up to the ring of the plane's own pad: a spoke in it is no copper between the holes
+                    if( ha.net == net )
+                        a += VECTOR2I( along * clear[i] );
+
+                    if( hb.net == net )
+                        b -= VECTOR2I( along * clear[j] );
 
                     ts.clear();
-                    fills.cuts( a, b, ts, net );
 
-                    if( !ts.empty() )
-                        continue;
+                    if( !rings )
+                        fills.cuts( a, b, ts, net );
+
+                    const VECTOR2I mid = a + ( b - a ) / 2;
+                    const bool     none = ts.empty();
 
                     // (copper of another pour between them, or of this one all along: a fill gone stale)
-                    const VECTOR2I mid = a + ( b - a ) / 2;
-
-                    if( fills.any( mid ) )
+                    if( none && ( d > clear[i] + clear[j] + SLIVER || ( !rings && fills.any( mid ) ) ) )
                         continue;
 
-                    const VECTOR2D across = VECTOR2D( -( b.y - a.y ), b.x - a.x ) * ( REACH / d );
+                    const double web = none ? 0 : fills.copper( net, a, b, ts );
+
+                    if( web > widestWeb )
+                        continue;
+
+                    const double   past = none ? 0 : std::max( clear[i], clear[j] );
+                    const VECTOR2D across = VECTOR2D( -along.y, along.x );
                     bool           both = true;
 
                     for( int side : { 1, -1 } )
                     {
+                        if( !both || past >= REACH )
+                        {
+                            both = false;
+                            break;
+                        }
+
+                        const VECTOR2I from = mid + VECTOR2I( across * ( side * past ) ), to = mid + VECTOR2I( across * ( side * REACH ) );
                         ts.clear();
-                        fills.cuts( mid, mid + VECTOR2I( across * side ), ts, net );
-                        both = both && !ts.empty();
+                        fills.cuts( from, to, ts, net );
+
+                        // the copper between the holes reaches out past them: there it is to be the plane
+                        both = both && ( !ts.empty() || ( !none && fills.over( net, from ) ) );
                     }
 
-                    if( !both )
-                        continue;
-
-                    links.push_back( { i, j, clear[i], clear[j] } );
-                    parent[root( i )] = root( j );
+                    if( both )
+                        links.push_back( { in[i], in[j], clear[i], clear[j], d, web, none && ha.net != net && hb.net != net } );
                 }
             }
 
-            // ---- what is joined, as slots
-            std::map<int, std::vector<LINK>> joined;
-
-            for( const LINK& l : links )
-                joined[root( l.a )].push_back( { in[l.a], in[l.b], l.ca, l.cb } );
-
-            for( auto& [r, list] : joined )
+            // ---- what is joined, as slots: with up to aWeb of copper left between two holes (0: none)
+            auto join = [&]( double aWeb, double aShortest, std::vector<SLOT>& aSlots )
             {
-                std::map<int, double> of;   // hole -> clear
+                std::vector<LINK> use;
 
-                for( const LINK& l : list )
+                for( const LINK& l : links )
                 {
-                    of[l.a] = l.ca;
-                    of[l.b] = l.cb;
+                    if( l.solid || ( aWeb > 0 && l.web <= aWeb ) )
+                        use.push_back( l );
                 }
 
-                SLOT s;
-                s.net = net;
-                s.layers = { layer };
-                s.links = list;
-
-                for( const auto& [h, c] : of )
-                    s.holes.push_back( h );
-
-                for( auto p = of.begin(); p != of.end(); ++p )
+                // a row does not end in the plane's own pads: they are no obstacle of their own
+                for( bool trimmed = true; trimmed; )
                 {
-                    for( auto q = std::next( p ); q != of.end(); ++q )
-                    {
-                        const double len = ( holes[p->first].pos - holes[q->first].pos ).EuclideanNorm() + p->second + q->second;
+                    std::map<int, int> degree;
 
-                        if( len > s.length )
+                    for( const LINK& l : use )
+                    {
+                        degree[l.a]++;
+                        degree[l.b]++;
+                    }
+
+                    auto end = [&]( int h ) { return holes[h].net == net && degree[h] < 2; };
+                    trimmed = std::erase_if( use, [&]( const LINK& l ) { return end( l.a ) || end( l.b ); } ) > 0;
+                }
+
+                std::map<int, int> parent;
+
+                auto root = [&]( int h )
+                {
+                    parent.try_emplace( h, h );
+
+                    while( parent[h] != h )
+                        h = parent[h] = parent[parent[h]];
+
+                    return h;
+                };
+
+                for( const LINK& l : use )
+                    parent[root( l.a )] = root( l.b );
+
+                std::map<int, std::vector<LINK>> joined;
+
+                for( const LINK& l : use )
+                    joined[root( l.a )].push_back( l );
+
+                for( auto& [r, list] : joined )
+                {
+                    std::map<int, double> of;   // hole -> clear
+
+                    for( const LINK& l : list )
+                    {
+                        of[l.a] = l.ca;
+                        of[l.b] = l.cb;
+                    }
+
+                    SLOT s;
+                    s.net = net;
+                    s.layers = { layer };
+                    s.links = list;
+
+                    for( const auto& [h, c] : of )
+                    {
+                        if( holes[h].net == net )
+                            s.own++;
+                        else
+                            s.holes.push_back( h );
+                    }
+
+                    if( s.holes.size() < 2 )
+                        continue;
+
+                    for( auto p = of.begin(); p != of.end(); ++p )
+                    {
+                        for( auto q = std::next( p ); q != of.end(); ++q )
                         {
-                            s.length = len;
-                            s.from = holes[p->first].pos;
-                            s.to = holes[q->first].pos;
+                            const double len = ( holes[p->first].pos - holes[q->first].pos ).EuclideanNorm() + p->second + q->second;
+
+                            if( len > s.length )
+                            {
+                                s.length = len;
+                                s.from = holes[p->first].pos;
+                                s.to = holes[q->first].pos;
+                            }
                         }
                     }
-                }
 
-                if( s.length < shortest )
-                    continue;
-
-                // across: how far the clearance holes reach to either side of the line end to end
-                const VECTOR2D dir = VECTOR2D( s.to - s.from ).Resize( 1.0 );
-                double         left = 0, right = 0;
-
-                for( const auto& [h, c] : of )
-                {
-                    const VECTOR2D v = VECTOR2D( holes[h].pos - s.from );
-                    const double   off = v.x * dir.y - v.y * dir.x;
-                    left = std::max( left, off + c );
-                    right = std::max( right, c - off );
-                }
-
-                s.width = left + right;
-
-                // the same holes on another layer of the same plane net: one slot on both
-                SLOT* same = nullptr;
-
-                for( SLOT& o : slots )
-                {
-                    if( o.net != net )
+                    if( s.length < aShortest )
                         continue;
 
-                    std::vector<int> both;
-                    std::set_intersection( o.holes.begin(), o.holes.end(), s.holes.begin(), s.holes.end(), std::back_inserter( both ) );
+                    // across: how far the clearance holes reach to either side of the line end to end
+                    const VECTOR2D dir = VECTOR2D( s.to - s.from ).Resize( 1.0 );
+                    double         left = 0, right = 0;
 
-                    if( 2 * both.size() > std::max( o.holes.size(), s.holes.size() ) )
-                        same = &o;
-                }
+                    for( const auto& [h, c] : of )
+                    {
+                        const VECTOR2D v = VECTOR2D( holes[h].pos - s.from );
+                        const double   off = v.x * dir.y - v.y * dir.x;
+                        left = std::max( left, off + c );
+                        right = std::max( right, c - off );
+                    }
 
-                if( same )
-                {
-                    s.layers = same->layers;
-                    s.layers.push_back( layer );
+                    s.width = left + right;
 
-                    if( s.length > same->length )
-                        *same = s;
+                    // the same holes on another layer of the same plane net: one slot on both
+                    SLOT* same = nullptr;
+
+                    for( SLOT& o : aSlots )
+                    {
+                        if( o.net != net )
+                            continue;
+
+                        std::vector<int> both;
+                        std::set_intersection( o.holes.begin(), o.holes.end(), s.holes.begin(), s.holes.end(), std::back_inserter( both ) );
+
+                        if( 2 * both.size() > std::max( o.holes.size(), s.holes.size() ) )
+                            same = &o;
+                    }
+
+                    if( same )
+                    {
+                        s.layers = same->layers;
+                        s.layers.push_back( layer );
+
+                        if( s.length > same->length )
+                            *same = s;
+                        else
+                            same->layers = s.layers;
+                    }
                     else
-                        same->layers = s.layers;
+                    {
+                        aSlots.push_back( s );
+                    }
                 }
-                else
-                {
-                    slots.push_back( s );
-                }
-            }
+            };
+
+            join( asked, shortest, slots );
+
+            if( asked <= 0 )
+                join( THIN, THIN_ROW, thin );
         }
     }
+
+    // named only when it is a row, and news: not a slot listed anyway with a hole or two more
+    std::erase_if( thin, [&]( const SLOT& t )
+                   {
+                       return 3 * t.width > t.length || std::any_of( slots.begin(), slots.end(), [&]( const SLOT& o )
+                                           {
+                                               std::vector<int> both;
+                                               std::set_intersection( o.holes.begin(), o.holes.end(), t.holes.begin(), t.holes.end(), std::back_inserter( both ) );
+                                               return o.net == t.net && 2 * both.size() > t.holes.size();
+                                           } );
+                   } );
 
     // ---- where they are: a BGA's field; the signal tracks across them
     std::set<int> zoneNets;
@@ -398,8 +529,18 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
             zoneNets.insert( z->GetNetCode() );
     }
 
-    for( SLOT& s : slots )
+    std::vector<SLOT*> all;
+
+    for( std::vector<SLOT>* list : { &slots, &thin } )
     {
+        for( SLOT& s : *list )
+            all.push_back( &s );
+    }
+
+    for( SLOT* p : all )
+    {
+        SLOT& s = *p;
+
         for( const BGA& b : bgas )
         {
             const size_t inside = std::count_if( s.holes.begin(), s.holes.end(), [&]( int h ) { return b.box.Contains( holes[h].pos ); } );
@@ -411,7 +552,7 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
 
     for( const PCB_TRACK* t : aBoard.Tracks() )
     {
-        if( slots.empty() )
+        if( all.empty() )
             break;
 
         const int net = t->GetNetCode();
@@ -431,8 +572,9 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
             segs = { SEG( t->GetStart(), t->GetEnd() ) };
         }
 
-        for( SLOT& s : slots )
+        for( SLOT* p : all )
         {
+            SLOT&      s = *p;
             const bool over = std::any_of( s.layers.begin(), s.layers.end(), [&]( int l )
                                            { return std::count( under[l].begin(), under[l].end(), (int) t->GetLayer() ) > 0; } );
 
@@ -460,10 +602,13 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
     }
 
     // supply tracks are no signals
-    for( SLOT& s : slots )
-        std::erase_if( s.crossing, [&]( int n ) { return netnames::SupplyName( netName( n ) ); } );
+    for( SLOT* s : all )
+        std::erase_if( s->crossing, [&]( int n ) { return netnames::SupplyName( netName( n ) ); } );
 
-    std::sort( slots.begin(), slots.end(), []( const SLOT& a, const SLOT& b ) { return a.length > b.length; } );
+    // those a signal crosses first (its return current goes round), then by length
+    for( std::vector<SLOT>* list : { &slots, &thin } )
+        std::stable_sort( list->begin(), list->end(), []( const SLOT& a, const SLOT& b )
+                          { return a.crossing.empty() != b.crossing.empty() ? b.crossing.empty() : a.length > b.length; } );
 
     // ---- the answer
     auto line = [&]( const char* aSeverity, const std::string& aMsg, const SLOT* aSlot = nullptr )
@@ -514,16 +659,46 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
         }
 
         const int pads = (int) s.holes.size() - vias;
+        double    least = 1e12, most = 0, webs = 0, pitches = 0;
+
+        for( const LINK& l : s.links )
+        {
+            least = std::min( least, l.web );
+            most = std::max( most, l.web );
+            webs += l.web;
+            pitches += l.pitch;
+        }
+
+        std::string left;   // the copper between the holes, where there is any
+
+        if( most > 0 )
+            left = ", " + ( most - least < 0.02e6 ? mm( most ) : mm( least ) + " to " + mm( most ) ) + " mm of copper left between them ("
+                   + std::to_string( (int) std::lround( 100 * webs / pitches ) ) + "%)";
+
+        if( s.own )
+            left = " (and " + std::to_string( s.own ) + " of " + netName( s.net ) + "'s own, thermal relief)" + left;
+
         return netName( s.net ) + " (" + layers + "): " + mm( s.length ) + " mm long, " + mm( s.width ) + " mm wide, " + at( s.from ) + " to "
                + at( s.to ) + ", " + ( vias ? std::to_string( vias ) + " via(s)" : "" ) + ( vias && pads ? " and " : "" )
-               + ( pads ? std::to_string( pads ) + " pad(s)" : "" ) + " of " + few( nets )
+               + ( pads ? std::to_string( pads ) + " pad(s)" : "" ) + " of " + few( nets ) + left
                + ( s.bga.empty() ? "" : ", in " + s.bga + "'s field" )
                + ( s.crossing.empty() ? "; no signal track across it"
                                       : "; " + std::to_string( s.crossing.size() ) + " signal net(s) across it on " + over + ": " + few( s.crossing ) );
     };
 
     const size_t      rowLimit = aReq.plane_limit() > 0 ? aReq.plane_limit() : 10;
-    const std::string what = "where the clearance holes of a row run together";
+    const std::string what = "where the clearance holes of a row run together"
+                             + ( asked > 0 ? " or leave up to " + mm( asked ) + " mm of copper between them" : std::string() );
+
+    // a row of test points or header pins leaves thin copper between its holes: no slot, but named
+    auto sayThin = [&]()
+    {
+        if( !thin.empty() )
+            line( "info", "not counted: " + std::to_string( thin.size() ) + " row(s) of " + mm( THIN_ROW ) + " mm or more with thin copper left between the holes (up to "
+                                  + mm( THIN ) + " mm). The longest" + ( thin[0].crossing.empty() ? "" : " with a signal across it" ) + ": " + row( thin[0] )
+                                  + ". All: plane_web " + mm( THIN ), &thin[0] );
+    };
+
     const size_t      listed = std::count_if( slots.begin(), slots.end(), []( const SLOT& s ) { return s.length >= LISTED; } );
     aOut.set_plane_slots( (int) listed );
 
@@ -532,17 +707,20 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
         if( slots.empty() )
         {
             line( "info", "no slot of " + mm( LISTED ) + " mm or more in the planes " + what );
+            sayThin();
             return;
         }
 
         const size_t inBga = std::count_if( slots.begin(), slots.end(), []( const SLOT& s ) { return !s.bga.empty(); } );
+        const size_t crossed = std::count_if( slots.begin(), slots.end(), []( const SLOT& s ) { return !s.crossing.empty(); } );
         const bool   rows = aReq.plane_limit() > 0;
         std::string  head = std::to_string( slots.size() ) + " slot(s) of " + mm( LISTED ) + " mm or more in the planes " + what
-                            + ( inBga ? ", " + std::to_string( inBga ) + " in a BGA's field" : "" );
+                            + ( inBga ? ", " + std::to_string( inBga ) + " in a BGA's field" : "" ) + ", "
+                            + ( crossed ? std::to_string( crossed ) : "none" ) + " with a signal track across";
 
         if( !rows )
         {
-            head += ". The longest: " + row( slots[0] );
+            head += std::string( ". The longest" ) + ( crossed ? " of these" : "" ) + ": " + row( slots[0] );
 
             // (a BGA's field often has no way round: the longest elsewhere is the one to look at)
             if( !slots[0].bga.empty() )
@@ -563,6 +741,7 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
         if( rows && slots.size() > rowLimit )
             line( "info", std::to_string( slots.size() - rowLimit ) + " more (plane_limit)" );
 
+        sayThin();
         return;
     }
 
@@ -620,6 +799,8 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
         if( shown < bad.size() )
             line( "warning", std::to_string( bad.size() - shown ) + " more over for " + g->pattern + " (plane_limit)" );
     }
+
+    sayThin();
 }
 
 } // namespace kicadd

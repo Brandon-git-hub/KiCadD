@@ -10,6 +10,8 @@ A small 4-layer board, GND poured on In1.Cu and In2.Cu, rows of eight 0.6 mm hol
   along the board's edge      no copper on the far side: the plane's edge, nothing
   GND's own holes, a row past the plane's outline      nothing
   a row over another net's pour in the plane          nothing (that is a split)
+Rows with thin copper left between the holes (test points 2.54 mm apart, a tester's board: 33 and 41 mm
+rows were missed): named by default, rows with plane_web; a GND pin in the row does not cut it in GND.
 A row taken off takes its slot with it, undo brings it back. plane_slot limits: over and within, a glob that matches no plane.
 A row in a BGA's field says so. Then the demo boards' counts (cm5_minima, vme-wren, video; an
 independent script had the same GND slots by centre distance: 4, 29).
@@ -97,6 +99,10 @@ def main():
         err, r = mcp.tool("add_tracks", {"tracks": [{"net": "SIG", "layer": "F.Cu", "width": 0.15, "points": [[93.15, 92.5], [93.15, 97.5]]},
                                                     {"net": "N1", "layer": "F.Cu", "width": 0.15, "points": [[90, 95], [90, 97.5]]}], "force": True})
         got, t = slots(mcp)
+        crossed = ["no signal track" not in x["rest"] for x in got]
+        check(got[0]["y"] == 95 and got[0]["len"] < max(x["len"] for x in got) and crossed == sorted(crossed, reverse=True)
+              and [x["len"] for x in got[1:]] == sorted((x["len"] for x in got[1:]), reverse=True) and ", 1 with a signal track across" in t,
+              "the crossed one first, though not the longest; the others by length")
         check(not err and len(at(95)) == 1 and "; 1 signal net(s) across it on F.Cu: SIG" in at(95)[0]["rest"], "a track across it: named; one leaving its hole: not")
 
         err, r = mcp.tool("delete_footprints", {"refs": ["A3"]})
@@ -117,7 +123,47 @@ def main():
         check("warning: plane_slot: no plane net matches *3V3*" in t, "a glob that matches no plane: said")
         err, t = mcp.tool("audit")
         sec = re.search(r"\nplane_slot:\n(.*)", t)
-        check(sec and t.count("mm long") == 1 and "The longest: +5V" in sec.group(1) and "plane_limit" in sec.group(1), "by default one line, the longest in it")
+        check(sec and t.count("mm long") == 1 and "The longest of these: GND" in sec.group(1) and "plane_limit" in sec.group(1), "by default one line, the longest crossed one in it")
+    finally:
+        mcp.close()
+        server.stop()
+
+    print("[thin copper between the holes]")
+    # 1.1 mm pads and 0.5 mm clearance, 2.54 mm apart: 0.44 mm of copper left, as on the tester's board
+    def points(ref, y, n, gnd):
+        return (ref, (88, y), "F", [(str(i + 1), (round(i * 2.54, 4), 0), (1.1, 1.1), "GND" if i in gnd else f"{ref}{i + 1}", "", 0.7) for i in range(n)])
+    pcb = os.path.join(work, "thin.kicad_pcb")
+    tiny_board.write(pcb, [points("A", 90, 14, [3]), points("B", 110, 17, [8, 9]), points("C", 100, 8, [7]), points("D", 81.5, 14, []),
+                           ("U1", (90, 127), "F", [("1", (0, 0), (0.6, 0.6), "SIG")])])
+    server, mcp = session(pcb, "thin")
+    try:
+        mcp.tool("board_setup", {"copper_layers": 4, "thickness": 1.6})
+        for layer in ("In1.Cu", "In2.Cu"):
+            mcp.tool("zones", {"create": {"net": "GND", "layers": [layer], "rect": [80, 80, 140, 122]}})
+        mcp.tool("refill_zones")
+        got, t = slots(mcp)
+        named = [ln for ln in t.splitlines() if "not counted: " in ln]
+        print("      ", *named)
+        check(not got and "no slot of 2 mm or more" in t and len(named) == 1 and "not counted: 3 row(s) of 10 mm or more" in named[0]
+              and "42.74 mm" in named[0] and "plane_web 0.5" in named[0], "no slot by default, but the long rows are named, with the way to list them")
+        got, t = slots(mcp, plane_web=0.5)
+        at = lambda y: [x for x in got if x["y"] == y]  # noqa: E731
+        print("\n".join(f"       {x}" for x in got))
+        check(len(got) == 3 and "not counted" not in t, "plane_web 0.5: the three rows")
+        check(len(at(90)) == 1 and abs(at(90)[0]["len"] - (13 * 2.54 + 2.1)) < 0.05 and at(90)[0]["layers"] == ["In1.Cu", "In2.Cu"], "14 points: 33 mm between the end ones, both layers")
+        check(len(at(110)) == 1 and abs(at(110)[0]["len"] - (16 * 2.54 + 2.1)) < 0.05, "17 points: 41 mm")
+        check("(and 1 of GND's own, thermal relief), 0.44 mm of copper left between them (17%)" in at(90)[0]["rest"]
+              and "15 pad(s)" in at(110)[0]["rest"] and "(and 2 of GND's own" in at(110)[0]["rest"], "through a GND point, through two side by side; the copper left said")
+        check(len(at(100)) == 1 and abs(at(100)[0]["len"] - (6 * 2.54 + 2.1)) < 0.05 and "own" not in at(100)[0]["rest"], "a GND point at the end: the row ends before it")
+        check(not at(81.5), "along the board's edge: not a slot")
+        got, t = slots(mcp, plane_web=0.4)
+        check(not got and "not counted" not in t, "0.4 mm: less than is left, none")
+        got, t = slots(mcp, plane_web=0.5, plane_slot={"GND": 20})
+        check(len(got) == 2 and "warning: GND (max 20 mm): 1 plane net(s) judged, 2 slot(s) over" in t, "a limit judges them too")
+        got, t = slots(mcp, plane_slot={"GND": 20})
+        check(not got and "all within" in t and "not counted: 3 row(s)" in t, "a limit without plane_web: still named")
+        err, t = mcp.tool("audit", {"plane_web": -1})
+        check(err and "plane_web" in t, "a negative plane_web: refused")
     finally:
         mcp.close()
         server.stop()
@@ -134,8 +180,11 @@ def main():
             got, t = slots(mcp)
             took = time.time() - t0
             head = next((ln for ln in t.splitlines() if "slot(s) of 2 mm or more" in ln), "")
-            check(f"info: {count} slot(s) of 2 mm or more" in head and len(got) == count and got[0]["len"] == longest,
-                  f"{demo}: {len(got)} slots, the longest {got[0]['len'] if got else 0} mm ({took:.1f} s for the audit)")
+            check(f"info: {count} slot(s) of 2 mm or more" in head and len(got) == count and max(x["len"] for x in got) == longest,
+                  f"{demo}: {len(got)} slots, the longest {max(x['len'] for x in got) if got else 0} mm ({took:.1f} s for the audit)")
+            crossed = ["no signal track" not in x["rest"] for x in got]
+            check(crossed == sorted(crossed, reverse=True) and (any(crossed) or demo != "video"), f"{demo}: the {sum(crossed)} crossed ones first")
+            print("      ", next((ln.strip()[:260] for ln in t.splitlines() if "not counted: " in ln), "no long rows with thin copper"))
             if gnd:
                 # the independent script's measure: 2 mm between the centres farthest apart, plated holes
                 def far(x):

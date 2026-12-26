@@ -125,8 +125,13 @@ jobs.
    or make the pour the plane.
    `plane_slot` lists slots in the planes themselves, where the clearance holes of vias or pads
    in a row run together (2 mm and longer): length, width, holes, the layers, and the signal
-   nets across it. One line by default with the longest; `plane_limit 20` for rows, or a limit
-   by the plane's net: `plane_slot {"GND": 5}`. A slot with a fast net across it matters most;
+   nets across it. Those a signal crosses come first, then by length. One line by default with
+   the first; `plane_limit 20` for rows, or a limit by the plane's net: `plane_slot {"GND": 5}`.
+   A row can also leave a thin web of copper between its holes (test points or header pins
+   2.54 mm apart, like a stamp's edge): not a slot, but the return current is squeezed all the
+   same. Rows of 10 mm and more with up to 0.5 mm left are named in a line of their own ("not
+   counted: ..."); `plane_web 0.5` (mm) lists them with the rest, with the copper left and its
+   share. A pad of the plane's own net in the row does not end it. A slot with a fast net across it matters most;
    one in a BGA's field (said) or under a through-hole connector often has no way round. The
    fix is to space the vias so copper runs between them; look at the place with `board_render`
    (`layers ["In1.Cu"]`, `marks [[x, y, "slot"]]`).

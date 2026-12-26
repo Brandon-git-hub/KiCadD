@@ -1470,6 +1470,8 @@ message BoardAudit
                                                // plane_nets / pairs_only); with limits, rows per rule (10), 3x in all
   map<string, double> plane_slot        = 41;  // plane net glob -> mm: longer slots made by holes in a row are warnings
                                                // (without: an overview, rows with plane_limit)
+  double              plane_web         = 42;  // mm: holes with up to this much of the plane's copper between them are one
+                                               // slot too (default 0: none; the header then names long rows under 0.5 mm)
   bool                pairs_only        = 10;  // only diff pair members (X+ / X-, X_P / X_N with the partner on the board)
   // Diff pairs and lengths (lengths as KiCad's net inspector: tracks, via spans, pad-to-die).
   // Without limits: an overview, no verdicts. Same globs as above.

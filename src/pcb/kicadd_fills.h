@@ -168,6 +168,40 @@ struct LAYER_FILLS
         }
     }
 
+    /// A fill of aNet over p.
+    bool over( int aNet, const VECTOR2I& p ) const
+    {
+        for( const FILL& f : fills )
+        {
+            if( f.net == aNet && f.box.Contains( p ) && f.poly->Contains( p, -1, 0, true ) )
+                return true;
+        }
+
+        return false;
+    }
+
+    /// How much of a→b is over aNet's copper, nm (aT: the crossings cuts() found, sorted here).
+    double copper( int aNet, const VECTOR2I& a, const VECTOR2I& b, std::vector<double>& aT ) const
+    {
+        std::sort( aT.begin(), aT.end() );
+
+        const VECTOR2D v = VECTOR2D( b - a );
+        const double   len = v.EuclideanNorm();
+        double         from = 0, sum = 0;
+
+        for( size_t i = 0; i <= aT.size(); i++ )
+        {
+            const double to = i < aT.size() ? aT[i] : 1.0;
+
+            if( ( to - from ) * len > 100 && over( aNet, a + VECTOR2I( v * ( ( from + to ) / 2 ) ) ) )
+                sum += ( to - from ) * len;
+
+            from = to;
+        }
+
+        return sum;
+    }
+
     /// Any fill over p.
     bool any( const VECTOR2I& p ) const
     {

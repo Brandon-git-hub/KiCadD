@@ -2530,8 +2530,9 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "plane under it (plane); at each via that changes planes, the nearest return via of the "
             "plane net, the nearest on the other side, BGA fields, or the capacitor between different "
             "plane nets (return_via); slots in the planes where the clearance holes of vias / pads in a row run "
-            "together (plane_slot: 2 mm or more; length, width, holes, layers, the signal nets across it; plane_limit rows, "
-            "limit plane_slot {plane net glob: mm}, e.g. {\"GND\": 5}; board_render marks show the place). Without limits: an overview, no verdicts (by default one line "
+            "together (plane_slot: 2 mm or more; length, width, holes, layers, the signal nets across it, those crossed first; plane_limit rows, "
+            "limit plane_slot {plane net glob: mm}, e.g. {\"GND\": 5}; plane_web 0.5: rows with thin copper left between the holes too, "
+            "as a row of test points; board_render marks show the place). Without limits: an overview, no verdicts (by default one line "
             "each with the worst net; plane_limit n, plane_nets [globs] or pairs_only true list nets "
             "and pairs, worst first). You set the limits by net glob in mm (a count line per rule, "
             "passing or not, the tightest first, then its worst), e.g. "
@@ -2651,6 +2652,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 boardReq.set_xtalk_limit( a.value( "xtalk_limit", 0 ) );
                 boardReq.set_z_limit( a.value( "z_limit", 0 ) );
                 boardReq.set_plane_limit( a.value( "plane_limit", 0 ) );
+                boardReq.set_plane_web( a.value( "plane_web", 0.0 ) );
 
                 ks::SchAudit           req;
                 ks::SchAuditResponse   r;
@@ -2916,6 +2918,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Map( "plane_gap", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Integer( "plane_limit" ).Range( 0 ).Advanced(),
                               params::Map( "plane_slot", params::Number( "", "", "mm" ).Range( 0 ), "plane net glob -> mm" ).Advanced(),
+                              params::Number( "plane_web", "plane_slot: up to this much copper between the holes still joins them" ).Unit( "mm" ).Range( 0, 5 ).Advanced(),
                               params::Strings( "plane_nets" ),
                               params::Map( "return_via", params::Number( "", "", "mm" ).Range( 0 ), "net glob -> mm" ),
                               params::Strings( "sections", "only these, e.g. [\"drc\", \"unrouted\"]" ),
