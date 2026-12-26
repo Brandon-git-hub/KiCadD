@@ -3977,10 +3977,10 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
             req.set_value( std::string( buf ) + p + ( h.unit() == "Ω" ? "" : h.unit() ) );
             took( "value " + req.value() );
         }
-        else if( req.category().empty() && !h.subcategory().empty() )
+        else if( const std::string cls = h.subcategory().empty() ? h.described_class() : h.subcategory(); req.category().empty() && !cls.empty() )
         {
-            req.set_category( h.subcategory() );
-            took( "category \"" + h.subcategory() + "\"" );
+            req.set_category( cls );
+            took( "category \"" + cls + "\"" + ( h.subcategory().empty() ? " (by its description)" : "" ) );
         }
 
         if( req.package().empty() && !h.package().empty() )
@@ -4233,6 +4233,10 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
     if( r.total() > r.hits_size() )
         out += "; the first " + std::to_string( r.hits_size() ) + ": " + ( req.where_known_size() ? "those with data for every compared parameter, then " : "" )
                + "basic, preferred, then by stock";
+
+    if( r.no_params() > 0 )
+        out += "\n  where: " + std::to_string( r.no_params() ) + " more of this category have no parameters in the index (uncategorised there), "
+               "not compared: search without where to see them";
 
     if( !r.note().empty() )
         out += "\n  " + r.note();
@@ -5819,7 +5823,9 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "slew, DCR, Isat, Vf, trr ...; the datasheet's single test condition after @). Filter "
                        "on them with where {\"rds_on\": \"<=20m\", \"vds\": \">=30\", \"vgs_th\": \"1..2.5\"}: "
                        "SI units, prefixes allowed; a part without the parameter does not match (a bad name "
-                       "lists them). Inductor Isat is in the data for about half the inductors and for no "
+                       "lists them); psrr and cmrr compare by size (a few are negative in the data). A quarter of the "
+                       "parts have no category in the data: category matches the class their description ends in; they have "
+                       "no parameters, so where leaves them out (counted). Inductor Isat is in the data for about half the inductors and for no "
                        "basic / preferred one: with where i_sat leave basic_only off (or filter on i_rated). "
                        "like \"C85973\": that part's spec as the conditions you do not give (its value, "
                        "package, dielectric, a voltage rating at least its, a tolerance at most its; else its "

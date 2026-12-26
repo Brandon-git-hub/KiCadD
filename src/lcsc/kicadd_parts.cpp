@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace kicadd::lcsc
@@ -195,6 +196,103 @@ std::string lower( std::string s )
 {
     std::transform( s.begin(), s.end(), s.begin(), []( unsigned char c ) { return (char) std::tolower( c ); } );
     return s;
+}
+
+// ---------------------------------------------------------------------------- the class of a part
+
+/// The index's subcategories in lower case (read once per index date).
+const std::set<std::string>& subcategories( sqlite3* aDb )
+{
+    static std::set<std::string> names;
+    static std::string           of;
+    const std::string            date = meta( aDb, "date" );
+
+    if( of == date && !names.empty() )
+        return names;
+
+    names.clear();
+    of = date;
+    STMT s;
+
+    if( sqlite3_prepare_v2( aDb, "SELECT DISTINCT subcategory FROM parts WHERE subcategory <> ''", -1, &s.st, nullptr ) == SQLITE_OK )
+    {
+        while( sqlite3_step( s.st ) == SQLITE_ROW )
+            names.insert( lower( text( s.st, 0 ) ) );
+    }
+
+    return names;
+}
+
+/// The class a part's description ends in, for the quarter of the index that has no category:
+/// "... 300mA SOT-23 MOSFETs ROHS" -> "MOSFETs". What follows the package, or (no package in the
+/// text, or it is cut short: "Aluminum Electrolytic Capacitors - SMD") the longest known
+/// subcategory it ends with. Only the end: a gate driver's text says MOSFET too. "" none.
+std::string classOf( const std::string& aDescription, const std::string& aPackage, const std::set<std::string>& aKnown )
+{
+    std::string d = aDescription;
+    auto        trim = []( std::string& t )
+    {
+        while( !t.empty() && std::isspace( static_cast<unsigned char>( t.back() ) ) )
+            t.pop_back();
+    };
+
+    trim( d );
+
+    if( d.size() >= 4 && lower( d.substr( d.size() - 4 ) ) == "rohs" && ( d.size() == 4 || d[d.size() - 5] == ' ' ) )
+    {
+        d.resize( d.size() - 4 );
+        trim( d );
+    }
+
+    std::string after;
+
+    if( !aPackage.empty() )
+    {
+        for( size_t at = d.rfind( aPackage ); at != std::string::npos; at = at ? d.rfind( aPackage, at - 1 ) : std::string::npos )
+        {
+            const size_t e = at + aPackage.size();
+
+            if( ( at == 0 || d[at - 1] == ' ' ) && e + 1 < d.size() && d[e] == ' ' )
+            {
+                after = d.substr( e + 1 );
+                break;
+            }
+        }
+    }
+
+    const std::string low = lower( d );
+
+    for( size_t at = 0; at < d.size() && d.size() - at > after.size(); )
+    {
+        if( aKnown.count( low.substr( at ) ) )
+            return d.substr( at );
+
+        at = low.find( ' ', at );
+
+        if( at == std::string::npos )
+            break;
+
+        ++at;
+    }
+
+    return after;
+}
+
+/// SQL: kd_class_has(description, package, word): the class at the description's end holds word
+void sqlClassHas( sqlite3_context* aCtx, int, sqlite3_value** aArgs )
+{
+    auto arg = [&]( int i )
+    {
+        const unsigned char* t = sqlite3_value_text( aArgs[i] );
+        return t ? std::string( reinterpret_cast<const char*>( t ) ) : std::string();
+    };
+
+    const std::string d = arg( 0 ), word = arg( 2 );
+    const auto&       known = *static_cast<const std::set<std::string>*>( sqlite3_user_data( aCtx ) );
+
+    // (most do not have the word at all)
+    const bool has = lower( d ).find( word ) != std::string::npos && lower( classOf( d, arg( 1 ), known ) ).find( word ) != std::string::npos;
+    sqlite3_result_int( aCtx, has ? 1 : 0 );
 }
 
 // ---------------------------------------------------------------------------- part parameters
@@ -378,6 +476,42 @@ bool parseCondition( const std::string& aCond, const std::string& aUnit, std::st
 
         if( aLo == 0 && aHi == 0 )
             aHi = 1e-30;
+    }
+
+    return true;
+}
+
+/// The value column to compare for a parameter: a rejection (PSRR, CMRR) by its size, since a few
+/// parts have it as a negative gain (-72 dB); every other parameter as it is.
+bool isRejection( const std::string& aName )
+{
+    return aName == "psrr" || aName == "cmrr";
+}
+
+/// A condition on the params table's value ("BETWEEN ? AND ?" / "<= ?"), its numbers bound in order.
+/// false with aWhy: a rejection asked for as a negative number.
+template <typename BIND_NUM>
+bool valueCondition( const std::string& aName, const std::string& aOp, double aLo, double aHi, BIND_NUM aBind, std::string& aSql,
+                     std::string& aWhy )
+{
+    const bool rejection = isRejection( aName );
+
+    if( rejection && ( aLo < 0 || ( aOp == ".." && aHi < 0 ) ) )
+    {
+        aWhy = "is negative; " + aName + " is compared by its size (the index has both signs): e.g. \">=60\"";
+        return false;
+    }
+
+    aSql = rejection ? "abs(value) " : "value ";
+
+    if( aOp == ".." )
+    {
+        aSql += "BETWEEN " + aBind( aLo ) + " AND ";
+        aSql += aBind( aHi );
+    }
+    else
+    {
+        aSql += aOp + " " + aBind( aLo );
     }
 
     return true;
@@ -730,6 +864,10 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
             h->set_price( sqlite3_column_type( one.st, 8 ) == SQLITE_NULL ? -1 : sqlite3_column_double( one.st, 8 ) );
             h->set_live_stock( -1 );
             h->set_subcategory( text( one.st, 9 ) );
+
+            if( h->subcategory().empty() )
+                h->set_described_class( classOf( h->description(), h->package(), subcategories( db->db ) ) );
+
             h->set_value( sqlite3_column_double( one.st, 10 ) );
             h->set_unit( text( one.st, 11 ) );
             h->set_voltage( sqlite3_column_double( one.st, 12 ) );
@@ -772,6 +910,7 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
     };
 
     std::vector<BIND> binds;
+    std::string       described;   // the category's word, where the parts without one are matched too
     auto bindText = [&]( const std::string& s ) { binds.push_back( { true, s, 0 } ); return std::string( "?" ); };
     auto bindNum = [&]( double d ) { binds.push_back( { false, {}, d } ); return std::string( "?" ); };
 
@@ -789,7 +928,19 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
         // (one bind per statement: the operands of + are evaluated in no fixed order)
         std::string a = bindText( "%" + cat + "%" );
         std::string b = bindText( "%" + cat + "%" );
-        where.push_back( "(lower(p.category) LIKE " + a + " OR lower(p.subcategory) LIKE " + b + ")" );
+        // a quarter of the parts have no category in the data: theirs is what the description ends in
+        std::string c = bindText( cat );
+        described = cat;
+        where.push_back( "(lower(p.category) LIKE " + a + " OR lower(p.subcategory) LIKE " + b
+                         + " OR (p.subcategory = '' AND kd_class_has(p.description, p.package, " + c + ")))" );
+
+        if( sqlite3_create_function( db->db, "kd_class_has", 3, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                     const_cast<std::set<std::string>*>( &subcategories( db->db ) ), sqlClassHas, nullptr, nullptr )
+            != SQLITE_OK )
+        {
+            aError = std::string( "parts index query: " ) + sqlite3_errmsg( db->db );
+            return false;
+        }
     }
 
     const std::string catUnit = unit;   // the category's (an inductor's H), kept for a value in A
@@ -952,21 +1103,21 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
 
         const std::string n = bindText( name );
         std::string       sub = "(p.lcsc NOT IN (SELECT lcsc FROM params WHERE name = " + n + ") OR p.lcsc IN (SELECT lcsc FROM params WHERE name = ";
-        sub += bindText( name ) + " AND value ";
+        std::string       cmp;
+        sub += bindText( name ) + " AND ";
 
-        if( op == ".." )
+        if( !valueCondition( name, op, lo, hi, bindNum, cmp, why ) )
         {
-            sub += "BETWEEN " + bindNum( lo ) + " AND ";
-            sub += bindNum( hi );
-        }
-        else
-        {
-            sub += op + " " + bindNum( lo );
+            aError = name + ": \"" + condition + "\" " + why;
+            return false;
         }
 
-        where.push_back( sub + "))" );
+        where.push_back( sub + cmp + "))" );
         knownNames.push_back( name );   // one of the index's own names (checked above)
     }
+
+    // (which conditions and values are where's: the parts they leave out for want of data are counted)
+    const size_t paramCond = where.size(), paramBind = binds.size();
 
     for( const auto& [name, condition] : aReq.where() )
     {
@@ -988,20 +1139,19 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
             return false;
         }
 
-        std::string sub = "p.lcsc IN (SELECT lcsc FROM params WHERE name = " + bindText( name ) + " AND value ";
+        std::string sub = "p.lcsc IN (SELECT lcsc FROM params WHERE name = " + bindText( name ) + " AND ";
+        std::string cmp;
 
-        if( op == ".." )
+        if( !valueCondition( name, op, lo, hi, bindNum, cmp, why ) )
         {
-            sub += "BETWEEN " + bindNum( lo ) + " AND ";
-            sub += bindNum( hi );
-        }
-        else
-        {
-            sub += op + " " + bindNum( lo );
+            aError = "where " + name + ": \"" + condition + "\" " + why;
+            return false;
         }
 
-        where.push_back( sub + ")" );
+        where.push_back( sub + cmp + ")" );
     }
+
+    const size_t paramCondEnd = where.size(), paramBindEnd = binds.size();
 
     // a keyword of LCSC part numbers only ("C14289 C25804"): those parts, looked up by number
     // (the full-text index has no part numbers), in stock or not
@@ -1104,6 +1254,32 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
 
         if( sqlite3_step( s.st ) == SQLITE_ROW )
             aOut.set_total( sqlite3_column_int64( s.st, 0 ) );
+    }
+
+    // where: the category's parts with no parameters at all (no category in the data), left out
+    if( !described.empty() && paramCondEnd > paramCond )
+    {
+        std::string rest = " WHERE p.subcategory = ''";
+
+        for( size_t i = 0; i < where.size(); ++i )
+        {
+            if( i < paramCond || i >= paramCondEnd )
+                rest += " AND " + where[i];
+        }
+
+        std::vector<BIND> all = binds;
+        binds.erase( binds.begin() + paramBind, binds.begin() + paramBindEnd );
+        STMT s;
+
+        if( sqlite3_prepare_v2( db->db, ( "SELECT count(*) FROM " + from + rest ).c_str(), -1, &s.st, nullptr ) == SQLITE_OK )
+        {
+            bindAll( s.st );
+
+            if( sqlite3_step( s.st ) == SQLITE_ROW )
+                aOut.set_no_params( sqlite3_column_int64( s.st, 0 ) );
+        }
+
+        binds = all;
     }
 
     const int limit = numbers.empty() ? ( aReq.limit() > 0 ? std::min( aReq.limit(), 50 ) : 8 )

@@ -789,6 +789,7 @@ message LcscSearch
 {
   string keyword     = 1;   // words in the description / part number / package ("AMS1117 3.3")
   string category    = 2;   // resistor, capacitor, inductor, or a JLCPCB category / subcategory word
+                            // (a part with no category in the data: the class its description ends in)
   string value       = 3;   // "100nF", "10k", "4k7", "2.2uH"
   string package     = 4;   // "0402", "SOT-23"
   double tolerance   = 5;   // %, at most
@@ -839,6 +840,9 @@ message LcscHit
   double power        = 23;  // rating, W; 0 none (resistors, Zeners: Pd)
   double current      = 24;  // rating, A; 0 none (inductors, fuses, MOSFETs' Id)
   repeated string unknown = 25;   // where_known's parameters this part has no value for
+  // no subcategory in the index (a quarter of the parts): the class its description ends in
+  // ("MOSFETs", "Bipolar (BJT)"); such a part has no params either
+  string described_class = 26;
 }
 
 message LcscSearchResponse
@@ -847,6 +851,8 @@ message LcscSearchResponse
   int64  total      = 2;     // matches before limit
   string index_date = 3;
   string note       = 4;
+  int64  no_params  = 5;     // where given with a category: parts of it that have no params at all
+                             // (no category in the data: known by their description), left out
 }
 
 // ---------------------------------------------------------------------------------------------

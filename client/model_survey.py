@@ -200,19 +200,21 @@ def run_fet(s, refs, p, pch):
     vdd = min(abs(vds) * 0.5, 12)
     vg = min(10.0, max(abs(p["params"].get("vgs_th", 2)) * 3, 4.5))
     rds = p["params"].get("rds_on", 0.1)
+    # the load: at most half the rated Id (C22366936, 100 mA, was given 1.2 A: out of its ohmic
+    # region at a 4.5 V gate, the circuit's doing and not the model's)
+    i = min(vdd / 10, abs(p["params"].get("id", 0)) / 2 or vdd / 10)
     trips = []
     if pch:
         args = {"refs": [q, r], "sources": {"S_PVIN": vdd, "S_PG": f"pulse({vdd:.4g} {vdd - vg:.4g} 20u 1u 1u 1 2)"}, "probes": ["S_POUT"]}
     else:
         args = {"refs": [q, r], "sources": {"S_MVDD": vdd, "S_MG": f"pulse(0 {vg:.4g} 20u 1u 1u 1 2)"}, "probes": ["S_MD"]}
-    err, t = s.sim(dict(args, tran={"stop": "60u", "step": "0.1u", "window": "20u"}))
+    err, t = s.sim(dict(args, models={r: {"r": round(vdd / i, 4)}}, tran={"stop": "60u", "step": "0.1u", "window": "20u"}))
     if err:
         return "error: " + t.splitlines()[0][:100], trips
     if f"\n  {q} " not in t:
         return "no model: " + left_out(t)[:100], trips
     model_checks(t, "switch", trips)
     o = tran(t, "S_POUT" if pch else "S_MD")
-    i = vdd / 10
     if o and not pch:
         judge(trips, "switch", o["max"] > vdd * 0.99 and o["max"] < vdd * 1.01 + 0.05, "off: the drain at Vdd (the gate edge's kick through Crss aside)")
         judge(trips, "switch", 0 <= o["avg"] < max(4 * i * rds, 0.02), "on: Vds under 4 x I x Rds(on)")

@@ -259,6 +259,8 @@ jobs.
    "dropout": "<=300m", "iout": ">=500m"}`. A part that lacks a parameter does not match
    (inductor Isat is given for about half, SRF for a quarter; diode Cj and MLCC ESR / DC bias
    never), so drop a condition rather than conclude no part exists. A wrong name lists them.
+   A quarter of the index has no category and no parameters: `category` finds those by the class
+   their description ends in, `where` leaves them out and says how many.
    **Isat is given for no basic / preferred inductor**: with `where {"i_sat": ...}` leave
    `basic_only` off (or filter on `i_rated`, given for most, and check Isat on the hits).
    Keywords are word prefixes in the part number, description and package. When no part has
@@ -345,7 +347,8 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
 - `dc {source: "VIN", from: 0, to: 5, step: "10m"}` sweeps one of `sources` (volts) or `loads`
   (amps): the source's current against its voltage is an I-V curve (a diode, a MOSFET's Id with
   a gate source fixed).
-- An LDO's PSRR has one number in the data (usually at 100 Hz - 1 kHz). Over frequency it is
+- An LDO's PSRR has one number in the data (usually at 100 Hz - 1 kHz). A few parts have it
+  negative there: its size is used, and the line says so (`the index has -72: sign dropped`). Over frequency it is
   assumed: flat to `psrr_f` (loop_bw / 10), then 20 dB/dec worse to `psrr_hf` (20 dB). For ripple
   from a switcher (100 kHz - 2 MHz), read the datasheet's PSRR curve and set those two.
 - `model check:` lines (after op / tran / dc) flag a result physics does not allow: a

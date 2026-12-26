@@ -9,7 +9,7 @@ and on one with nothing open.
 usage: python3 -I search_e2e.py --build BUILD --demos DEMOS_DIR --work DIR --index PARTS_DB_GZ [--no-live]
 
 PARTS_DB_GZ: ci/build_parts_index.py's parts.db.gz. """
-import argparse, functools, http.server, os, re, shutil, sys, threading
+import argparse, functools, gzip, http.server, os, re, shutil, sqlite3, sys, threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from m5_e2e import Mcp, Server
 ap = argparse.ArgumentParser(); ap.add_argument("--build", required=True); ap.add_argument("--demos", required=True)
@@ -96,6 +96,32 @@ try:
     err, t = m.tool("lcsc_search", {"keyword": "STM32", "package": "LQFP-48", "live": 0, "limit": 2})
     check(not err and "LQFP-48(7x7)" in t, "package LQFP-48 finds LQFP-48(7x7)")
 
+    # (beta.26) a quarter of the parts have no category in the data: a category matches the class
+    # their description ends in, and only that (a gate driver's text says MOSFET too)
+    print("[category: parts with none in the data]")
+    with gzip.open(a.index) as src, open(os.path.join(work, "parts.db"), "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    db = sqlite3.connect(os.path.join(work, "parts.db"))
+    cls = lambda w: db.execute("SELECT count(*) FROM parts WHERE stock > 0 AND (lower(category) LIKE ? OR lower(subcategory) LIKE ?)",
+                               (f"%{w}%", f"%{w}%")).fetchone()[0]
+    for word, ends in (("mosfet", ("MOSFETs", "(MOSFET)")), ("bipolar", ("Bipolar (BJT)",))):
+        free = sum(db.execute("SELECT count(*) FROM parts WHERE stock > 0 AND subcategory = '' AND (description LIKE ? OR description LIKE ?)",
+                              ("% " + e, "% " + e + " ROHS")).fetchone()[0] for e in ends)
+        g = total({"category": word})
+        check(free > 0 and g == cls(word) + free, f"{word}: {g} = {cls(word)} with a category + {free} by the end of their description")
+    one = db.execute("SELECT lcsc, mfr FROM parts WHERE stock > 0 AND subcategory = '' AND description LIKE '% MOSFETs ROHS' AND length(mfr) > 6 "
+                     "ORDER BY stock DESC LIMIT 1").fetchone()
+    err, t = m.tool("lcsc_search", {"category": "MOSFET", "keyword": one[1], "live": 0})
+    check(not err and f"C{one[0]}" in dict(hits(t)), f"C{one[0]} {one[1]}, no category in the data: found as a MOSFET")
+    drv = db.execute("SELECT lcsc, mfr FROM parts WHERE stock > 0 AND subcategory = '' AND description LIKE '%MOSFET%' AND description LIKE '% Gate Drivers ROHS' "
+                     "ORDER BY stock DESC LIMIT 1").fetchone()
+    err, t = m.tool("lcsc_search", {"category": "MOSFET", "keyword": drv[1], "live": 0})
+    check(f"C{drv[0]}" not in dict(hits(t)), f"C{drv[0]} {drv[1]}, a gate driver whose text says MOSFET: not a MOSFET")
+    err, t = m.tool("lcsc_search", {"category": "Gate Driver", "keyword": drv[1], "live": 0})
+    check(f"C{drv[0]}" in dict(hits(t)), "found as a gate driver")
+    err, t = m.tool("lcsc_search", {"like": f"C{one[0]}", "live": 0})
+    check(not err and '(by its description)' in t.splitlines()[0], "like one of them: its class by the description: " + t.splitlines()[0][:120])
+
     print("[part parameters: where]")
     q = {"category": "MOSFET", "where": {"rds_on": "<=20m", "vds": ">=30", "vgs_th": "1..2.5"}, "limit": 10, "live": 0}
     err, t = m.tool("lcsc_search", q)
@@ -117,9 +143,18 @@ try:
         _, t2 = m.tool("lcsc_search", dict(q, where={"rds_on": "<=20m", "vds": ">=30"}))
         n2 = int(re.match(r"(\d+) match", t2).group(1)) if re.match(r"(\d+) match", t2) else 0
         check(0 < n < n2, f"each condition narrows: {n2} -> {n}")
+        check(re.search(r"\n  where: \d+ more of this category have no parameters in the index", t2) is not None,
+              "where: the parts without parameters are counted")
         err, t = m.tool("lcsc_search", {"category": "LDO", "where": {"vout": "3.3", "dropout": "<=300mV", "iout": ">=500m"}, "live": 0})
         rows = re.findall(r"^    (Vin max .*)$", t, re.M)
         check(not err and rows and all("Vout 3.3 V" in r for r in rows), f"LDOs Vout 3.3 V (= within 0.1%), dropout <= 300 mV: {len(rows)}")
+        # (beta.26) a few rejections are negative in the data: compared by their size
+        n_neg = db.execute("SELECT count(*) FROM params q JOIN parts p ON p.lcsc = q.lcsc WHERE q.name = 'psrr' AND q.value <= -60 AND p.stock > 0").fetchone()[0]
+        n_all = db.execute("SELECT count(*) FROM params q JOIN parts p ON p.lcsc = q.lcsc WHERE q.name = 'psrr' AND abs(q.value) >= 60 AND p.stock > 0").fetchone()[0]
+        g = total({"where": {"psrr": ">=60"}})
+        check(n_neg > 0 and g == n_all, f"psrr >= 60: {g} parts, the {n_neg} written as a negative number too")
+        err, t = m.tool("lcsc_search", {"where": {"psrr": "<=-60"}, "live": 0})
+        check(err and "compared by its size" in t, "a negative psrr condition: refused, with why")
         err, t = m.tool("lcsc_search", {"category": "MOSFET", "where": {"rdson": "<1"}, "live": 0})
         check(err and "no parameter rdson" in t and "mosfet: vds (V), id (A), rds_on (Ω)" in t, "a bad name lists the parameters")
         err, t = m.tool("lcsc_search", {"category": "MOSFET", "where": {"vds": "<=lots"}, "live": 0})

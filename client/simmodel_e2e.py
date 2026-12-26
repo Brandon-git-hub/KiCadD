@@ -18,6 +18,7 @@ import gzip
 import os
 import re
 import shutil
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -248,6 +249,29 @@ def main():
                       "tran": {"stop": "3m", "step": "1u", "window": "0.5m"}})
         o = tran(t, "L_OUT")
         check(not err and o and abs(o["avg"] - 8) < 0.03 and o["max"] < 8 * 1.03, f"8 V, PSRR 30 dB, from 0 V: settles at {o and o['avg']} V, max {o and o['max']} V")
+
+        # (beta.26) C160916 (BL9198-18BAPRN): the index has its PSRR as -72 dB; taken as it stands the
+        # 1.8 V output came out at 13.5 V. The size counts, and the number as it was is said
+        print("[LDO: a PSRR given as a negative number]")
+        bl = {"kind": "ldo", "vout": 1.8, "dropout": 0.3, "iq": "70u", "iout": 0.3}
+        for psrr, said in ((-72, "PSRR 72 dB (given as -72: sign dropped)"), (72, "PSRR 72 dB (the data's one number)")):
+            err, t = sim({"refs": [u1, c1], "models": {u1: dict(bl, psrr=psrr), c1: LDO[c1]}, "sources": {"L_VIN": 3.1, "L_EN": 3.1}, "loads": {"L_OUT": 0.1}})
+            v = op_v(t, "L_OUT")
+            check(not err and v is not None and abs(v - 1.8) < 0.03 * 1.8, f"psrr {psrr}: 1.8 V out of 3.1 V: {v} V")
+            check(said in t and ("sign dropped" in t) == (psrr < 0), f"psrr {psrr}: says '{said}'")
+
+        # (beta.26) the operating point of a low-voltage LDO with a current load: ngspice stopped at a
+        # few 100 mV, the regulator "at its current limit", with 2 - 200 mA drawn
+        print("[LDO: the operating point, low setpoints and a current load]")
+        for vin, vout, iout, load in ((3.1, 1.2, 0.15, 0.002), (3.3, 1.2, 0.5, 0.35), (3.3, 1.8, 0.3, 0.1), (5, 1.8, 1.0, 0.7), (5, 3.3, 0.5, 0.01)):
+            m = {u1: {"kind": "ldo", "vout": vout, "dropout": 0.3, "iq": "50u", "iout": iout}, c1: LDO[c1]}
+            err, t = sim({"refs": [u1, c1], "models": m, "sources": {"L_VIN": vin, "L_EN": vin}, "loads": {"L_OUT": load}})
+            v = op_v(t, "L_OUT")
+            check(not err and v is not None and abs(v - vout) < 0.01 * vout and "at its current limit" not in t, f"{vout} V from {vin} V, {load} A: {v} V")
+        m = {u1: {"kind": "ldo", "vout": 1.2, "dropout": 0.3, "iq": "50u", "iout": 0.3}, c1: LDO[c1]}
+        err, t = sim({"refs": [u1, c1], "models": m, "sources": {"L_VIN": 3.3, "L_EN": 3.3}, "loads": {"L_OUT": "0.5 ohm"}})
+        v = op_v(t, "L_OUT")
+        check(not err and v is not None and abs(v - 0.225) < 0.01 and "at its current limit" in t, f"0.5 Ω on 1.2 V: held at its limit, 0.45 A: {v} V")
 
         # ---------------------------------------------------------------- op-amp
         OPA = {u2: {"kind": "opamp", "gbw": "1Meg", "slew": 0.5, "vos": 0, "rr_out": 0}}
@@ -497,6 +521,17 @@ def main():
             err, t = sim({"refs": [u3, c5], "sources": {"X_VIN": 0, "X_OUT": 3.3}}, expect="output over its input")
             i, _ = src_i(t, "X_OUT")
             check(not err and i is not None and abs(i) < 1e-4, f"C6186 reverse: {i} A")
+            # (beta.26) one whose PSRR is negative in the index: said as the index's
+            db = sqlite3.connect(a.index)
+            neg = db.execute("SELECT q.lcsc, q.value, o.value FROM params q JOIN params o ON o.lcsc = q.lcsc AND o.name = 'vout' "
+                             "WHERE q.name = 'psrr' AND q.value < 0 AND o.value BETWEEN 1 AND 4 ORDER BY q.lcsc LIMIT 1").fetchone()
+            db.close()
+            if neg:
+                mcp.tool("sch_set_fields", {"parts": {u3: {"LCSC": f"C{neg[0]}", "Value": "NEG"}}})
+                err, t = sim({"refs": [u3, c5], "sources": {"X_VIN": neg[2] + 1.5}, "loads": {"X_OUT": 0.05}})
+                v = op_v(t, "X_OUT")
+                check(not err and v is not None and abs(v - neg[2]) < 0.03 * neg[2] and f"(the index has {neg[1]:.3g}: sign dropped)" in t,
+                      f"C{neg[0]}, PSRR {neg[1]} dB in the index: {v} V of {neg[2]} V, the sign said")
             err, t = sim({"refs": [u4], "sources": {"XA_VCC": "pulse(0 5 10u 50u 50u 1 2)", "XA_IN": 2.5}, "loads": {"XA_OUT": "1k ohm"},
                           "tran": {"stop": "300u", "step": "0.1u", "window": "50u"}})
             o = tran(t, "XA_OUT")

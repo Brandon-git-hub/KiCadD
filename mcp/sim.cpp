@@ -1385,10 +1385,13 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
 
         const double drop = param( aP, "dropout", 0.3 );
         const double iq = param( aP, "iq", 50e-6 );
-        const double psrr = param( aP, "psrr", 60 );
+        // (a rejection in dB: a few parts have it as a gain, -72 dB; its size is what counts. As it
+        // stands the input came out amplified: 13.5 V from a 1.8 V LDO)
+        const double psrrRaw = param( aP, "psrr", 60 );
+        const double psrr = std::fabs( psrrRaw );
         const double fbw = param( aP, "loop_bw", 100e3 );
         const double psrrF = param( aP, "psrr_f", fbw / 10 );
-        const double psrrHf = std::min( psrr, param( aP, "psrr_hf", 20 ) );
+        const double psrrHf = std::min( psrr, std::fabs( param( aP, "psrr_hf", 20 ) ) );
         const double rout = param( aP, "rout", 0.01 );
         const double gain = 1e4;   // 0.01% off Vref at DC
         const std::string nfb = adjustable ? aN.node( *fb, s.ref() ) : "kd_" + id + "_o";
@@ -1485,6 +1488,14 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
         add( "B" + id + "_in " + nin + " " + ng + " I=max(I(V" + id + "_i),0)+" + fmt( iq ) );
         add( "R" + id + "_gmin " + k + "p " + ng + " 1G" );
 
+        // where the operating point's search starts: at the setpoint (an adjustable one's reference,
+        // near enough). The limit and the anti-windup follow the output, so in the limit nothing
+        // tells the search which way the output goes: from 0 V, a current load and a setpoint under
+        // ~2 V it stopped at a few 100 mV "at its current limit" with a light load. Only a start:
+        // overloaded, in dropout or off it still ends where it should
+        if( nout != "0" )
+            add( ".nodeset v(" + nout + ")=" + fmt( vref, 6 ) + " v(" + k + "p)=" + fmt( vref, 6 ) );
+
         aN.driven.insert( out->net() );
         aN.currents.push_back( { s.ref() + " out", "i(v" + id + "_i)" } );
         aN.checks.push_back( { s.ref(), "LDO", { { "in", vx( nin, ng ) }, { "out", vx( nout, ng ) }, { "i", "i(v" + id + "_i)" } },
@@ -1493,6 +1504,17 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
                                { { "out", nout } } } );
 
         auto src = [&]( const char* aId ) { return hasParam( aP, aId ) ? "" : " assumed"; };
+
+        // a sign dropped is said, with the number as it was and whose it is
+        auto signNote = [&]( const char* aId ) -> std::string
+        {
+            const double raw = param( aP, aId );
+
+            if( !hasParam( aP, aId ) || raw >= 0 )
+                return {};
+
+            return std::string( " (" ) + ( aP.over.contains( aId ) ? "given as " : "the index has " ) + fmt( raw, 3 ) + ": sign dropped)";
+        };
 
         // the data says the part has a soft start but not its time: said, with where to give it
         const std::string desc = upper( ( aP.hit ? aP.hit->description() + " " : "" ) + s.description() );
@@ -1510,8 +1532,9 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
 
         aP.notes = std::string( adjustable ? "Vref " : "Vout " ) + FormatSI( vref, "V" ) + ( adjustable ? " on " + bare( fb->net() ) : "" )
                    + ", dropout " + FormatSI( drop, "V" ) + src( "dropout" ) + ", Iq " + FormatSI( iq, "A" ) + src( "iq" ) + ", PSRR "
-                   + fmt( psrr, 3 ) + " dB" + ( hasParam( aP, "psrr" ) ? " (the data's one number)" : " assumed" ) + " to " + FormatSI( psrrF, "Hz" )
-                   + src( "psrr_f" ) + ", then -20 dB/dec to " + fmt( psrrHf, 3 ) + " dB" + src( "psrr_hf" ) + "; loop "
+                   + fmt( psrr, 3 ) + " dB" + ( psrrRaw < 0 ? signNote( "psrr" ) : hasParam( aP, "psrr" ) ? std::string( " (the data's one number)" ) : std::string( " assumed" ) )
+                   + " to " + FormatSI( psrrF, "Hz" )
+                   + src( "psrr_f" ) + ", then -20 dB/dec to " + fmt( psrrHf, 3 ) + " dB" + src( "psrr_hf" ) + signNote( "psrr_hf" ) + "; loop "
                    + FormatSI( fbw, "Hz" ) + src( "loop_bw" ) + ", Rout " + FormatSI( rout, "Ω" ) + src( "rout" )
                    + ( ilim > 0 ? "; current limit " + FormatSI( ilim, "A" ) + ( hasParam( aP, "ilim" ) ? "" : " (1.5 x Iout, assumed)" )
                                 : std::string( "; no current limit (no Iout in the data: models." ) + s.ref() + ".ilim)" )
