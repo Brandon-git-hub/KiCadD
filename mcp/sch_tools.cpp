@@ -1950,7 +1950,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                          + num( r.decap_after_mm() ) + " mm from it on average"
                          + ( r.decap_before_mm() > 0 ? " (before " + num( r.decap_before_mm() ) + ")" : "" );
 
-                if( r.on_back() > 0 || r.flipped() > 0 )
+                if( !r.kept_current() && ( r.on_back() > 0 || r.flipped() > 0 ) )
                     t += "; " + std::to_string( r.on_back() ) + " on the bottom side ("
                          + std::to_string( r.flipped() ) + " changed side)";
 

@@ -2854,10 +2854,11 @@ RESULT Place( std::vector<PART>& aParts, int aNetCount, const SHAPE_POLY_SET& aO
         return res;      // aParts as they were
     }
 
-    // The parts were all placed already: the new placement has to be better than that.
+    // The parts were all placed already: the new placement has to be better than that. Not when
+    // decoupling caps may go under their pins now and some did: that is what was asked for.
     const RESULT& r = results[best];
 
-    if( aOptions.keepBetterStart && r.startUsable
+    if( aOptions.keepBetterStart && r.startUsable && !( aOptions.backSatellites && r.flipped > 0 )
         && ( !r.unplaced.empty() || r.score >= r.scoreBefore ) )
     {
         RESULT kept = r;

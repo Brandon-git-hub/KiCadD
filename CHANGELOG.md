@@ -20,6 +20,7 @@
   - 挑選擺法時先看 `rules` 的 `near` 守住幾條，再比線長和交叉數；以前只比總分。
   - 找放得下的位置時先查剛才擋路的零件，結果相同，零件多的板子時間約減半，所以預設的 10 秒內能改善得更多。
   - 同一次量測也發現：先把連接器放好並固定，幫助最大；加大 `spacing` 或 `escape_room` 在密集的板子上反而更難布線。skill 已照這個結果更新。
+- **測試：** 新增 `switch_e2e`，也在 Windows、macOS、Linux 的 CI 上跑；`bjt_e2e` 加上指定導通腳位的類比開關；模型抽測（`model_survey`）加入類比開關一類；`autoplace_bench` 加 `--route`，量擺好的板子有多少連線接得通。
 
 ## beta.26
 - **`simulate` 支援三極體（NPN / PNP）：** 用 ngspice 內建的 Gummel-Poon 模型，參數從零件索引的描述讀出（Ic、Vceo、Vce(sat)、fT、hFE），含兩顆同型的雙電晶體。

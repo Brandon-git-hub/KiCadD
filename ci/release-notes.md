@@ -3,7 +3,7 @@
      appended, and the SHA-256 table when the last platform publishes. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon、Linux x86_64），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；63 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史、編輯、過孔、批次走線、去耦、散熱、平面缺口、三極體、搜尋伺服器測試；macOS 與 Linux（AppImage）CI 跑 smoke test 與同一組 headless 測試，AppImage 另在乾淨的 Debian 13 上跑 smoke test；桌面版在 Windows、macOS、Linux AppImage 上只有人工試用。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；64 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史、編輯、過孔、批次走線、去耦、散熱、平面缺口、三極體、類比開關、搜尋伺服器測試；macOS 與 Linux（AppImage）CI 跑 smoke test 與同一組 headless 測試，AppImage 另在乾淨的 Debian 13 上跑 smoke test；桌面版在 Windows、macOS、Linux AppImage 上只有人工試用。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)（English: [docs/GUIDE.en.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.en.md)）。
@@ -14,32 +14,25 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.26）
-- **`simulate` 支援三極體（NPN / PNP）：** 用 ngspice 內建的 Gummel-Poon 模型，參數從零件索引的描述讀出（Ic、Vceo、Vce(sat)、fT、hFE），含兩顆同型的雙電晶體。
-  - 模型說明分開列出索引值、你給的值、估計值和假設值。
-  - 索引裡的 hFE 沒有標明是最小、典型還是最大（同樣叫 MMBT3904，有 40、100、300），所以沒有自己給 hFE 時，會另外用低、高兩個 hFE 各算一次工作點並列出來，例如 `NB_C 5.898 V [hFE 50: 8.839 V, hFE 200: 569.2 mV]`。差很多代表偏壓點取決於 hFE，不是模型壞了。
-  - `models` 可以給 `hfe`、`ic`、`vceo`、`vce_sat`、`ft`、`vaf`、`is`；沒有 LCSC 編號的零件用 `kind: npn` / `pnp` 加 `hfe`。
-  - 極性、Ic、hFE 缺一就不建模型，並說明缺哪個。內建電阻的數位電晶體、達靈頓、NPN 加 PNP 的組合也不建模型，請用 `subckt`。
-- **`simulate` 支援 LED 和自恢復保險絲：** 參數一樣從描述讀出，索引裡 LED 約六成、保險絲約七成五讀得到。
-  - LED 用描述裡的順向電壓和電流；電壓是範圍時取中間值並註明。沒有電壓的不建模型，請給 `vf`、`if`；沒有 LCSC 編號的用 `kind: led`。
-  - 自恢復保險絲當成電阻，取描述裡兩個阻值中較高的一個。模型不會跳脫，但電流超過保持電流時會列在額定值檢查裡。
-- **`simulate` 量不到的網路會說明原因：** `probes` 指定的網路沒有接到任何模型時，不再直接丟出 ngspice 的 `no such vector`。
-- **`simulate` 的 LDO 修正兩個算錯的情況：**
-  - 索引裡有 27 顆零件的 PSRR 寫成負值（例如 −72 dB），之前直接套用，1.8 V 的 LDO 會算出 13.5 V。現在取絕對值，並在模型那行寫出索引原值（`the index has -72: sign dropped`）；`models` 給負值時也一樣。
-  - 輸出 2 V 以下、負載是定電流時，`op` 有時會停在幾百 mV，並誤報「到達限流」。現在會算到正確的工作點。
-- **`lcsc_search` 找得到沒有分類的零件：** 索引裡約四分之一的零件沒有分類，之前用 `category` 搜尋會漏掉，例如約 9,400 顆 MOSFET。現在改看描述結尾寫的類別，只看結尾，所以描述提到 MOSFET 的閘極驅動 IC 不會混進來。這些零件沒有電氣參數，用 `where` 篩選時不會出現，回覆會寫出少了幾顆。
-- **`audit` 列出成排通孔在平面上造成的缺口（`plane_slot`）：** 過孔或焊盤排得太近時，它們在平面上的間隙會連成一條縫，回流電流得繞過去。
-  - 每條缺口列出長度、寬度、孔數、網路、位置、所在的層，以及跨過它的訊號；相同的孔在好幾層造成的缺口合併成一列。在 BGA 範圍內的會註明。
-  - 有訊號跨過、而且 5 mm 以上的排在前面，其餘照長度排；訊號從自己的過孔或接腳旁邊出去的不算跨過，另外註明。同一排孔在不同網路的平面上（例如 GND 和 +3V3）合併成一列，各平面的長度和剩餘的銅分開寫。預設只有一行（2 mm 以上的總數、有訊號跨過的數量，以及排第一的那條），`plane_limit` 展開列表，`plane_slot {"GND": 5}` 超過 5 mm 的列為警告。以實際鋪銅量測，不下結論，也不會移動過孔。
-  - 孔之間還留著細銅的一整排（例如間距 2.54 mm 的測試點，像郵票孔）：預設用一行提示 10 mm 以上、細銅 0.5 mm 以下的有幾排、最長的是哪一排；`plane_web 0.5` 把它們一起列出，並寫出剩下的銅寬和比例。夾在中間、同網路的散熱焊盤不會把一排切斷。
-- **`stitch_vias` 指定座標放不下時說清楚原因：** 之前只說「would break 4 rule(s)」，現在和 `route` 一樣列出擋住的物件、實際和要求的間距，以及最近的可用位置。
-- **`add_tracks` 不再重複列同一條線：** 外部佈線器把一條線分成好幾段時，同一個過孔碰到它會每段列一行。現在只列最嚴重的一行，並註明還有幾段；違規總數不變。
-- **`lcsc_search` 不必先開 KiCad：** 沒有 KiCad 在執行時，會自動啟動一個只供搜尋用的背景程式（約 86 MB 記憶體，Linux 上第一次搜尋約 0.1–0.2 秒）。
-  - 閒置 10 分鐘、之後開了 KiCad，或 kicadd-mcp 結束（包括被強制結束）時，它會自己關掉（Windows 上被強制結束時會留下一個記錄檔，下次搜尋時清掉）。每個 kicadd-mcp 最多一個，不開網路埠。
-  - 其他工具仍然需要先開 KiCad。HTTP 模式要加 `--allow-launch` 才會啟動。
-  - 兩個程式同時下載零件索引時，不會再互相覆蓋。
-- **`where` 的 `psrr`、`cmrr` 比對絕對值**，寫成負值的零件不再漏掉。
-- **測試：** 新增 `bjt_e2e`、`searchsrv_e2e`、`slot_e2e`，也在 Windows、macOS、Linux 的 CI 上跑；`search_e2e`、`simmodel_e2e` 加上這版修正的情況。模型抽測（`model_survey`）加入 NPN、PNP、LED、自恢復保險絲四類。
+## 這一版（beta.27）
+- **`simulate` 支援類比開關，含 CH446Q 這類矩陣開關：** 在 `models` 指定導通的腳就能模擬，不必自己寫 `subckt`，例如 `models {"U3": {"on": [["Y0", "X3"], ["Y5", "X3"]]}}`。
+  - `on` 是導通的腳位對，寫名稱或編號都可以，沒列到的腳就是斷開，`[]` 表示全部斷開。腳位寫錯時整次拒絕，並列出相近的名稱。
+  - 導通電阻和電容從零件索引的描述讀出（索引裡八成有電阻、五成有電容），也可以用 `ron`、`con` 指定。描述沒寫測試條件時會註明。電容兩端各半是假設，另外列一行。
+  - 沒給 `on` 時不建模型，也不會當成全部斷開；回覆會附上可以直接照抄的寫法，用的是這顆零件自己的腳位名稱。
+  - 導通的腳超過電源腳的電壓 0.3 V 以上時，用 `model check` 提醒實際零件會箝位。模型沒有關斷時的漏電和饋通電容，不能拿來看隔離度。
+  - 沒有 LCSC 編號的零件用 `kind: switch` 加 `ron`。
+- **常見的類比開關會自己跟著控制腳切換：** 4066、1G66 / 2G66、3157、4051 / 4052 / 4053 不必給 `on`，`tran` 裡用脈波推控制腳就會切換。
+  - 用型號認家族、用腳位名稱認腳位，TI、Nexperia、onsemi 的不同命名都對照過原廠真值表。名稱對不上時不猜，說明原因並退回 `on` 的寫法。
+  - 回覆會列出哪幾個開關導通；`tran` 列出開頭、結尾和切換次數。
+  - 控制腳以電源的一半當高低電位分界（假設）。停在 30% 到 70% 之間時用 `model check` 提醒。
+  - 控制腳或電源在這次模擬的範圍內沒有東西驅動時（例如 MCU 沒圈進來），不當成高或低，不建模型並說明要給哪個 `sources`。
+- **修正超過 60 秒的呼叫會重複執行：** 傳輸層預設 60 秒沒收到回覆就重送同一個請求，KiCad 會把同一件事再做一次（例如在密集的板子上跑 `route_short`）。現在一個請求只送一次。
+- **`auto_place` 擺出來的板子比較好布線，而且更快：** 改善擺件時除了線長，也把連線互相交叉的數量算進去（每個交叉當成 6 mm 線長），去耦電容仍然只管靠近自己的電源腳。
+  - 在四塊示範板上用 `route_short` 全板試布，接通的比例：固定連接器時從 74% 升到 77%，不給規則時從 71% 升到約 73%，人工擺件是 81%。平均線長沒有變長。
+  - 挑選擺法時先看 `rules` 的 `near` 守住幾條，再比線長和交叉數；以前只比總分。
+  - 找放得下的位置時先查剛才擋路的零件，結果相同，零件多的板子時間約減半，所以預設的 10 秒內能改善得更多。
+  - 同一次量測也發現：先把連接器放好並固定，幫助最大；加大 `spacing` 或 `escape_room` 在密集的板子上反而更難布線。skill 已照這個結果更新。
+- **測試：** 新增 `switch_e2e`，也在 Windows、macOS、Linux 的 CI 上跑；`bjt_e2e` 加上指定導通腳位的類比開關；模型抽測（`model_survey`）加入類比開關一類；`autoplace_bench` 加 `--route`，量擺好的板子有多少連線接得通。
 
 ## 安裝與接上 Agent
 詳細步驟見 [docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md) 的第 1–3 節。
