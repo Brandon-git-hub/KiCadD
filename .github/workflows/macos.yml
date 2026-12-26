@@ -270,6 +270,7 @@ jobs:
             exit $code
           }
       - name: Disk image (KiCadD.app, Applications link, demos, the kicadd skill)
+        id: dmg
         if: always() && steps.configure.outcome == 'success'
         run: |
           [ -d dist/KiCad.app ] || exit 0
@@ -284,8 +285,10 @@ jobs:
           codesign --verify --deep --strict "$stage/KiCadD.app"
           hdiutil create -volname KiCadD -srcfolder "$stage" -fs APFS -format UDZO -ov kicadd-macos-arm64.dmg
           ls -lh kicadd-macos-arm64.dmg
+          # not hashFiles() in the steps below: it took over 120 s once and failed the job (2026-12-26)
+          echo "made=true" >> "$GITHUB_OUTPUT"
       - name: The disk image, mounted (signature, smoke test from it)
-        if: hashFiles('kicadd-macos-arm64.dmg') != ''
+        if: steps.dmg.outputs.made == 'true'
         run: |
           mnt="$RUNNER_TEMP/mnt"
           mkdir -p "$mnt"
@@ -296,7 +299,7 @@ jobs:
           codesign --verify --deep --strict "$mnt/KiCadD.app" && echo "signature ok on the image"
           python3 -I kicadd/client/smoke.py --bin "$mnt/KiCadD.app/Contents/MacOS" --demos "$mnt/demos" --work "$RUNNER_TEMP/smoke-dmg"
       - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('kicadd-macos-arm64.dmg') != ''
+        if: always() && steps.dmg.outputs.made == 'true'
         with:
           name: kicadd-macos-arm64
           path: kicadd-macos-arm64.dmg

@@ -98,7 +98,10 @@ def main():
         check(not err and part_at(m, "U1") == p1, f"redo: moved again ({part_at(m, 'U1')}): " + t.strip()[:300])
         m.tool("undo", {})
         err, t = m.tool("run_drc", {"limit": 0})
-        check(t.splitlines()[0] == drc_moved, f"same DRC counts moved and not: {drc_moved} / {t.splitlines()[0]}")
+        drc_back = t.splitlines()[0] if t else ""
+        # the counts only: the line starts with the time it took ("full DRC 0.2 s: 0 errors, ...")
+        counts = [d.partition(" s: ")[2] for d in (drc_moved, drc_back)]
+        check(counts[0] and counts[0] == counts[1], f"same DRC counts moved and not: {counts[0]} / {counts[1]}")
 
         err, t = m.tool("board_transform", {"center_on_sheet": True})
         g = re.search(r"-> \[([-\d.]+), ([-\d.]+), ([-\d.]+), ([-\d.]+)\]", t)
