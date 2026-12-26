@@ -308,7 +308,7 @@ jobs.
 `simulate` runs a region of the schematic headless: `around ["U1"]` (an LDO with its input and
 output capacitors: a hop passes a supply only to two-pin parts), `refs`, or `sheet`; `hops` to
 go further along signal nets. Models come from the parts' data (their LCSC field: put LCSC
-numbers on first): R, C, L, diodes, MOSFETs, LDOs and op-amps (behavioural), or a part's own
+numbers on first): R, C, L, diodes, MOSFETs, bipolar transistors, LDOs and op-amps (behavioural), or a part's own
 Sim.* model. Read the `models:` lines before the results: every value not from the data is
 marked **est.** / **assumed** (MLCC C_eff from DC bias, ESR / ESL, an LDO's loop bandwidth, an
 op-amp's GBW when missing), and parts without a model are listed as left out, their nets open.
@@ -351,6 +351,15 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
   negative there: its size is used, and the line says so (`the index has -72: sign dropped`). Over frequency it is
   assumed: flat to `psrr_f` (loop_bw / 10), then 20 dB/dec worse to `psrr_hf` (20 dB). For ripple
   from a switcher (100 kHz - 2 MHz), read the datasheet's PSRR curve and set those two.
+- Bipolar transistors: the index has only a description for them, with one hFE that may be the
+  minimum, typical or maximum. The model line lists what is `from the index`, `given`, `estimated`
+  and `assumed`. When the hFE is an estimate, the answer also has the operating point at a low and
+  a high one: `S_OUT 6.4 V [hFE 50: 9.2 V, hFE 200: 1.8 V]`. A probe that moves that much means the
+  bias point depends on hFE (a base resistor alone does; an emitter resistor or a saturated switch
+  does not): report that about the circuit, it is not a model error. Set the datasheet's values with
+  `models {"Q1": {"hfe": 180, "vaf": 74}}`; a part with no LCSC number takes `{"kind": "npn", "hfe":
+  100, "ic": 0.2}`. Transistors with built-in resistors, Darlingtons and NPN + PNP pairs have no
+  model: `subckt`.
 - `model check:` lines (after op / tran / dc) flag a result physics does not allow: a
   regulator's output over its input or stuck at Vin - dropout, current backwards through a pass
   element / an off MOSFET / a diode, an op-amp past its rails or driving unpowered, a source
@@ -359,12 +368,12 @@ op-amp's GBW when missing), and parts without a model are listed as left out, th
   circuit": check the stimulus you gave (a source holding a regulator's output, two sources on
   one net) and the part's data before you report it as a design finding.
 - `ratings (...)`: each part's stress against its rating from the data (resistor power,
-  capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout), e.g.
+  capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, transistor Vce / Ic / Pd, LDO Vin / Iout), e.g.
   `R4 67 mW / 125 mW (54%)`; op-amp inputs past a rail are listed too. Pass your derating policy
   as `derating: {"R*": 50, "C*": 80}` (% of the rating, longest glob wins) and only the parts over
   it are listed; without it you get the highest 5 and anything over 100%. `no rating in the data`
   means not checked, not fine: give the rating with `models {ref: {power | voltage | if, vr | pd |
-  vds, id | vin_max}}` from the datasheet, or report it as unchecked.
+  vds, id | vceo, ic | vin_max}}` from the datasheet, or report it as unchecked.
 - A `model check:` that says `rail pumping` is the circuit, not the model: an LDO cannot sink, so
   current driven into its output (a clamp diode, a pull-up from a higher rail, an op-amp output)
   that the rail's loads do not take pushes the rail up. Report it as a design finding with the

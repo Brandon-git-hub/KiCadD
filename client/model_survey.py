@@ -16,7 +16,7 @@ description, scenario, check). With --compare (or the latest earlier survey in <
 set against that one: a rate that went up is listed first. A part that trips a check, once fixed,
 belongs in simmodel_e2e as a regression with its parameters written out.
 
-Classes: ldo, opamp, nmos, pmos, diode, schottky, zener, mlcc, alu, tantalum, polymer, inductor, bead,
+Classes: ldo, opamp, nmos, pmos, npn, pnp, diode, schottky, zener, mlcc, alu, tantalum, polymer, inductor, bead,
 resistor.
 """
 
@@ -37,6 +37,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from m5_e2e import Mcp, Server, binaries, make_project  # noqa: E402
 from simmodel_e2e import op_v, out_i, si, src_i, tran  # noqa: E402
 
+BJT = ("subcategory IN ('Bipolar (BJT)', 'Bipolar Transistors - BJT', 'Transistors (NPN/PNP)') "
+       "OR (subcategory = '' AND description LIKE '%Bipolar (BJT)%')")
 # class -> (subcategory SQL condition, extra condition)
 CLASSES = {
     "ldo": ("(subcategory LIKE '%LDO%' OR subcategory LIKE 'Linear Voltage Regulators%' OR subcategory LIKE '%Dropout Regulators%')",
@@ -45,6 +47,9 @@ CLASSES = {
               "OR subcategory LIKE 'FET Input%' OR subcategory LIKE 'General Purpose Amplifiers')", ""),
     "nmos": ("subcategory LIKE '%MOSFET%'", "(description LIKE '%N-Channel%' OR description LIKE '%N Channel%') AND description NOT LIKE '%P-Channel%'"),
     "pmos": ("subcategory LIKE '%MOSFET%'", "(description LIKE '%P-Channel%' OR description LIKE '%P Channel%') AND description NOT LIKE '%N-Channel%'"),
+    # (1665 of 7689 say nothing in their description: no model, not sampled)
+    "npn": (f"({BJT})", "description LIKE '%NPN%' AND description NOT LIKE '%PNP%'"),
+    "pnp": (f"({BJT})", "description LIKE '%PNP%' AND description NOT LIKE '%NPN%'"),
     "diode": ("(subcategory LIKE 'Switching Diode%' OR subcategory LIKE 'Diodes - General Purpose' OR subcategory LIKE 'Fast Recovery%' "
               "OR subcategory LIKE 'Diodes - Fast Recovery%')", ""),
     "schottky": ("(subcategory LIKE 'Schottky%')", ""),
@@ -224,6 +229,45 @@ def run_fet(s, refs, p, pch):
     return "", trips
 
 
+def run_bjt(s, refs, p, pnp):
+    q, rb, rc = refs
+    trips = []
+    sg = -1 if pnp else 1
+    err, t = s.sim({"refs": [q, rb, rc], "sources": {"S_QVCC": sg, "S_QIN": 0}, "probes": ["S_QC"]})
+    if err or f"\n  {q} " not in t:
+        return ("no model: " + left_out(t)[:100]) if left_out(t) else "error: " + t.splitlines()[0][:100], trips
+    # its own numbers, as the model line has them
+    num = lambda what, unit: next((si(m.group(1)) for m in [re.search(re.escape(what) + r" (\d[\d.]* ?[GMkmµnpf]?)" + unit, t)] if m), 0)  # noqa: E731
+    ic, vceo, sat, hfe = num("Ic", "A"), num("Vceo", "V") or 20, num("Vce(sat)", "V") or 0.5, num("hFE", "")
+    vcc = min(vceo / 2, 12)
+    # (no further than where its Vce(sat) is given)
+    at = re.search(r"Vce\(sat\) [\d.]+ m?V @" + r"(\d[\d.]* ?[mµ]?)A", t)
+    i = min(ic / 4, si(at.group(1)) if at else ic)
+    beta = min(10, hfe / 4)
+    m = {rc: {"r": round(vcc / i, 4)}, rb: {"r": round((vcc - 0.8) / (i / beta), 4) if vcc > 1 else 10}}
+    err, t = s.sim({"refs": [q, rb, rc], "models": m, "sources": {"S_QVCC": sg * vcc, "S_QIN": f"pulse(0 {sg * vcc:.4g} 20u 1u 1u 1 2)"},
+                    "tran": {"stop": "100u", "step": "0.1u", "window": "10u"}, "probes": ["S_QC"]})
+    if err:
+        return "error: " + t.splitlines()[0][:100], trips
+    model_checks(t, "switch", trips)
+    o = tran(t, "S_QC")
+    if o:
+        off, on = (o["max"], o["avg"]) if not pnp else (-o["min"], -o["avg"])
+        judge(trips, "switch", vcc * 0.99 < off < vcc * 1.15 + 0.1, "off: the collector at Vcc (the base edge's kick aside)")
+        judge(trips, "switch", 0 < on < max(1.5 * sat, 0.3), "on: Vce near its Vce(sat)")
+    # forward active: a tenth of that current through the base resistor alone
+    ib = i / 10 / hfe
+    m[rb] = {"r": round((vcc - 0.7) / ib, 1)}
+    err, t = s.sim({"refs": [q, rb, rc], "models": m, "sources": {"S_QVCC": sg * vcc, "S_QIN": sg * vcc}, "probes": ["S_QC"]})
+    if not err:
+        model_checks(t, "active", trips)
+        v = op_v(t, "S_QC")
+        got = (vcc - abs(v)) / (vcc / i) if v is not None else 0
+        judge(trips, "active", 0.6 < got / (ib * hfe) < 1.5, "Ic about hFE x Ib")
+        judge(trips, "active", "hFE an estimate" in t, "the low / high hFE runs")
+    return "", trips
+
+
 def run_diode(s, refs, p):
     d, r = refs
     vr = p["params"].get("vr", 50)
@@ -376,6 +420,7 @@ def main():
         sym("SV_LDO", [("1", "VIN", "power_in"), ("2", "GND", "power_in"), ("3", "VOUT", "power_out")])
         sym("SV_OPA", [("1", "OUT", "output"), ("2", "-IN", "input"), ("3", "+IN", "input"), ("4", "V-", "power_in"), ("8", "V+", "power_in")])
         sym("SV_FET", [("1", "G", "input"), ("2", "S", "passive"), ("3", "D", "passive")])
+        sym("SV_BJT", [("1", "B", "input"), ("2", "E", "passive"), ("3", "C", "passive")])
         sym("SV_DIO", [("1", "K", "passive"), ("2", "A", "passive")])
         # one standard circuit per class; each sampled part goes into it through its LCSC field
         C = {}
@@ -387,6 +432,8 @@ def main():
         nets.update({"S_MVDD": [f"{r}.1"], "S_MD": [f"{r}.2", f"{q}.3"], "S_MG": [f"{q}.1"]}); nets["GND"].append(f"{q}.2")
         q = s.part("kicadd:SV_FET", "PMOS"); r = s.part("Device:R", "10"); C["pmos"] = (q, r)
         nets.update({"S_PVIN": [f"{q}.2"], "S_PG": [f"{q}.1"], "S_POUT": [f"{q}.3", f"{r}.1"]}); nets["GND"].append(f"{r}.2")
+        q = s.part("kicadd:SV_BJT", "Q"); r = s.part("Device:R", "10k"); r2 = s.part("Device:R", "1k"); C["npn"] = C["pnp"] = (q, r, r2)
+        nets.update({"S_QIN": [f"{r}.1"], "S_QB": [f"{r}.2", f"{q}.1"], "S_QC": [f"{q}.3", f"{r2}.2"], "S_QVCC": [f"{r2}.1"]}); nets["GND"].append(f"{q}.2")
         d = s.part("kicadd:SV_DIO", "D"); r = s.part("Device:R", "1k"); C["diode"] = C["schottky"] = (d, r)
         nets.update({"S_DIN": [f"{d}.2"], "S_DOUT": [f"{d}.1", f"{r}.1"]}); nets["GND"].append(f"{r}.2")
         d = s.part("kicadd:SV_DIO", "Z"); r = s.part("Device:R", "1k"); C["zener"] = (d, r)
@@ -419,6 +466,8 @@ def main():
                     why, trips = run_opamp(s, refs, p)
                 elif cls in ("nmos", "pmos"):
                     why, trips = run_fet(s, refs, p, cls == "pmos")
+                elif cls in ("npn", "pnp"):
+                    why, trips = run_bjt(s, refs, p, cls == "pnp")
                 elif cls in ("diode", "schottky"):
                     why, trips = run_diode(s, refs, p)
                 elif cls == "zener":

@@ -201,6 +201,7 @@ def tests(a):
         ("report", "headless", ["lcsc_cache"], lambda w: py + [c("report_e2e.py")] + b + d + ["--cache", a.lcsc_cache, "--work", w]),
         ("simmodel", "headless", ["index_gz", "ngspice"],
          lambda w: py + [c("simmodel_e2e.py")] + b + k + ["--work", w, "--index", a.index_gz, "--ngspice", a.ngspice]),
+        ("bjt", "headless", ["ngspice"], lambda w: py + [c("bjt_e2e.py")] + b + k + ["--work", w, "--ngspice", a.ngspice]),
         ("si", "headless", ["ngspice"], lambda w: py + [c("si_e2e.py")] + b + d + ["--work", w, "--ngspice", a.ngspice]),
         ("project", "headless", [], lambda w: py + [c("project_e2e.py")] + b + k + ["--work", w]),
         ("launch", "headless", [], lambda w: py + [c("launch_e2e.py")] + b + k + ["--work", w]),

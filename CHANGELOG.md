@@ -3,6 +3,11 @@
 每一版 release 說明裡「這一版」的內容，最新的在上面。安裝與使用說明請看 [docs/GUIDE.md](docs/GUIDE.md)。
 
 ## beta.26
+- **`simulate` 支援三極體（NPN / PNP）：** 用 ngspice 內建的 Gummel-Poon 模型，參數從零件索引的描述讀出（Ic、Vceo、Vce(sat)、fT、hFE），含兩顆同型的雙電晶體。
+  - 模型說明分開列出索引值、你給的值、估計值和假設值。
+  - 索引裡的 hFE 沒有標明是最小、典型還是最大（同樣叫 MMBT3904，有 40、100、300），所以沒有自己給 hFE 時，會另外用低、高兩個 hFE 各算一次工作點並列出來，例如 `NB_C 5.898 V [hFE 50: 8.839 V, hFE 200: 569.2 mV]`。差很多代表偏壓點取決於 hFE，不是模型壞了。
+  - `models` 可以給 `hfe`、`ic`、`vceo`、`vce_sat`、`ft`、`vaf`、`is`；沒有 LCSC 編號的零件用 `kind: npn` / `pnp` 加 `hfe`。
+  - 極性、Ic、hFE 缺一就不建模型，並說明缺哪個。內建電阻的數位電晶體、達靈頓、NPN 加 PNP 的組合也不建模型，請用 `subckt`。
 - **`simulate` 的 LDO 修正兩個算錯的情況：**
   - 索引裡有 27 顆零件的 PSRR 寫成負值（例如 −72 dB），之前直接套用，1.8 V 的 LDO 會算出 13.5 V。現在取絕對值，並在模型那行寫出索引原值（`the index has -72: sign dropped`）；`models` 給負值時也一樣。
   - 輸出 2 V 以下、負載是定電流時，`op` 有時會停在幾百 mV，並誤報「到達限流」。現在會算到正確的工作點。

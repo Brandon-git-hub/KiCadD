@@ -9,6 +9,7 @@
  *       voltage across it; aluminium / tantalum / polymer: typical ESR / ESL); L with DCR (and
  *       SRF's parallel C when known); diodes and Zeners (Vf @ If, trr, Vz, Zzt); MOSFETs (level 1
  *       from Vgs(th) and Rds(on) @ Vgs, Ciss / Coss / Crss as fixed capacitances, a body diode);
+ *       bipolar transistors (Gummel-Poon from the description's Ic, hFE, Vce(sat), fT: bjt.h);
  *       LDOs (Vout or a reference on FB, dropout, Iq, PSRR as one flat number, a 100 kHz loop
  *       and 10 mΩ out, assumed); op-amps (GBW as one pole after 100 dB, slew, Vos, Ib, rails)
  *   - else left out: its nets are cut there (said).
@@ -19,6 +20,7 @@
 
 #include "sim.h"
 
+#include "bjt.h"
 #include "common/kicadd_names.h"
 #include "plot.h"
 #include "ipc_client.h"
@@ -468,7 +470,7 @@ struct PART
     const kb::LcscHit*    hit = nullptr;   // the parts index's row, when it has one
     json                  over;            // models[ref] from the agent
 
-    std::string kind;    // R C L D Z M LDO OPAMP KICAD SUBCKT, "" no model
+    std::string kind;    // R C L D Z M Q LDO OPAMP KICAD SUBCKT, "" no model
     std::string why;     // left out: why
     std::string notes;   // what the model is made of (for the answer)
 
@@ -482,6 +484,12 @@ struct PART
     bool        tolAssumed = false;
 
     double ilim = 0;   // a regulator's current limit as modelled (0: none)
+
+    // a bipolar transistor's hFE: the one modelled, the two the operating point is run at as well
+    // when it is an estimate (hfeSaid: where it is from; "": given), and which of them this run has
+    double      hfe = 0, hfeLow = 0, hfeHigh = 0;
+    std::string hfeSaid;
+    int         hfeSide = 0;   // -1 low, 0 as modelled, 1 high
 };
 
 double param( const PART& aP, const std::string& aId, double aDefault = 0 )
@@ -565,6 +573,13 @@ std::string pinName( const ks::SchSimPin& aPin )
     return out;
 }
 
+/// a JLCPCB class that is plain bipolar transistors
+bool isBjtClass( const std::string& aClass )
+{
+    return aClass.find( "BIPOLAR (BJT)" ) != std::string::npos || aClass.find( "BIPOLAR TRANSISTORS" ) != std::string::npos
+           || aClass.find( "TRANSISTORS (NPN/PNP)" ) != std::string::npos;
+}
+
 /// what kind of part, from the index's subcategory or else the reference
 std::string classify( const PART& aP )
 {
@@ -601,6 +616,15 @@ std::string classify( const PART& aP )
 
         if( sub.find( "RESISTOR" ) != std::string::npos && sub.find( "NETWORK" ) == std::string::npos && sub.find( "ARRAY" ) == std::string::npos )
             return "R";
+
+        if( isBjtClass( sub ) )
+            return "Q";
+    }
+    else if( aP.hit && isBjtClass( upper( aP.hit->described_class() ) ) )
+    {
+        // (a part with no category in the index: only this class is read from its description, as a
+        // transistor's numbers are in there too; the others would be all assumed values)
+        return "Q";
     }
 
     const size_t pins = pinsByNumber( *aP.sch ).size();
@@ -692,6 +716,12 @@ const std::vector<MODEL_DEF>& modelDefs()
             { "temperature", "Rds(on) at 25 °C (it rises about 1.5-2 x hot)", "" },
             { "avalanche", "no breakdown at Vds(max)", "" },
             { "capacitance vs voltage", "Ciss / Coss / Crss fixed", "" } }, { "vgs_th", "rds_on", "ciss", "coss", "crss", "vds", "id" } },
+        { "Q", "bipolar transistor",
+          { { "temperature", "Vbe, hFE and leakage at 25 °C", "" },
+            { "hFE vs current", "flat at low currents, falling by half at Ic(max) / 2 (assumed): the data has one number", "hfe" },
+            { "breakdown", "none at Vceo / Vebo", "" },
+            { "storage time", "turn-off out of saturation is faster than the part's", "" },
+            { "base resistance", "", "" } }, { "hfe", "ic", "vceo", "vce_sat", "ft", "vaf", "is", "pd" } },
         { "LDO", "LDO",
           { { "thermal shutdown", "an overload stays at the current limit indefinitely", "" },
             { "output discharge", "off, the output decays through the load only", "" },
@@ -755,6 +785,7 @@ struct NETLIST
     std::set<std::string>              includes;
     std::set<std::string>              driven;    // nets a model drives (an LDO's output)
     std::vector<std::pair<std::string, std::string>> currents;   // (label, vector) to read
+    std::vector<std::pair<std::string, std::string>> collectors; // a transistor's current: the hFE runs only
     int                                nc = 0;
 
     /// what the model checks after a run read (1c): the part, its kind, vectors by role, numbers
@@ -957,6 +988,273 @@ void passiveValues( PART& aP, std::string& aNote )
             aP.tolAssumed = true;
         }
     }
+}
+
+/// a bipolar transistor (or a dual of two alike): Gummel-Poon from its description or models.
+/// Its notes are lines of their own by where each value is from: index, given, estimated, assumed
+bool emitBjt( PART& aP, NETLIST& aN )
+{
+    const ks::SchSimPart& s = *aP.sch;
+    const std::string     id = safe( s.ref() );
+    const std::string     key = "models." + s.ref();
+    bjt::DATA             d = aP.hit ? bjt::Read( aP.hit->mfr(), aP.hit->description() ) : bjt::DATA();
+    std::string           kind = aP.over.contains( "kind" ) && aP.over["kind"].is_string() ? upper( aP.over["kind"].get<std::string>() ) : "";
+    const bool            hfeGiven = aP.over.contains( "hfe" ) && param( aP, "hfe" ) > 0;
+
+    // --- which type
+    if( kind != "NPN" && kind != "PNP" )
+    {
+        const std::string say = " (" + key + " {kind: npn | pnp, hfe, ic} says it)";
+
+        if( d.digital )
+            aP.why = "a transistor with built-in resistors: the data has one resistor at most, not both (" + key + ".subckt)";
+        else if( d.conflict )
+            aP.why = "its data says both NPN and PNP of one transistor" + say;
+        else if( d.npn && d.pnp )
+            aP.why = "an NPN with a PNP: which pins are which is not in the data (" + key + ".subckt)";
+        else if( d.npn + d.pnp == 0 )
+            aP.why = "no polarity in its data" + say;
+        else if( d.darlington && !hfeGiven )
+            aP.why = "a Darlington by its data (" + ( d.hfe > 0 ? "hFE " + std::to_string( std::lround( d.hfe ) ) : std::string( "its description" ) ) + ( d.vceSat > 0 ? ", Vce(sat) " + FormatSI( d.vceSat, "V" ) : std::string() )
+                     + "): two junctions, not modelled (" + key + ".subckt, or .hfe for a single transistor)";
+
+        if( !aP.why.empty() )
+            return false;
+
+        kind = d.npn ? "NPN" : "PNP";
+    }
+
+    // --- the numbers: the data's, or models'
+    bool icAssumed = false;
+
+    if( aP.over.contains( "ic" ) )
+        d.ic = std::fabs( param( aP, "ic" ) );
+
+    if( d.ic <= 0 && !aP.hit )
+    {
+        d.ic = 0.2;
+        icAssumed = true;
+    }
+
+    if( d.ic <= 0 )
+    {
+        aP.why = "no collector current rating in its data (" + key + ".ic)";
+        return false;
+    }
+
+    if( aP.over.contains( "vceo" ) )
+        d.vceo = std::fabs( param( aP, "vceo" ) );
+
+    if( aP.over.contains( "vce_sat" ) )
+    {
+        d.vceSat = std::fabs( param( aP, "vce_sat" ) );
+        d.satIc = d.satIb = 0;
+    }
+
+    if( aP.over.contains( "ft" ) )
+        d.ft = std::fabs( param( aP, "ft" ) );
+
+    if( hfeGiven )
+    {
+        d.hfeFrom = bjt::HFE::GIVEN;
+        d.hfe = param( aP, "hfe" );
+        d.hfeIc = d.hfeVce = 0;
+    }
+
+    if( d.hfe <= 0 )
+    {
+        aP.why = "no hFE in its data (" + key + ".hfe)";
+        return false;
+    }
+
+    // --- the pins: B / C / E by name, a dual's by B1 / C1 / E1 or by unit; one without a number is shared
+    std::map<std::string, std::map<char, std::vector<const ks::SchSimPin*>>> groups;
+
+    for( const ks::SchSimPin& p : s.pins() )
+    {
+        std::string n = pinName( p ), no;
+
+        while( !n.empty() && std::isdigit( static_cast<unsigned char>( n.back() ) ) )
+        {
+            no = n.back() + no;
+            n.pop_back();
+        }
+
+        if( no.empty() && n.size() == 2 && std::isdigit( static_cast<unsigned char>( n[0] ) ) )
+        {
+            no = n.substr( 0, 1 );
+            n = n.substr( 1 );
+        }
+
+        const char role = n == "B" || n == "BASE" ? 'B' : n == "C" || n == "COLLECTOR" ? 'C' : n == "E" || n == "EMITTER" ? 'E' : 0;
+
+        if( role )
+            groups[no.empty() ? "" : no][role].push_back( &p );
+    }
+
+    // (no numbers in the names and more than one unit: the units are the transistors)
+    if( groups.size() == 1 && groups.begin()->first.empty() )
+    {
+        std::map<std::string, std::map<char, std::vector<const ks::SchSimPin*>>> byUnit;
+
+        for( const auto& [role, list] : groups.begin()->second )
+        {
+            for( const ks::SchSimPin* p : list )
+                byUnit[p->unit()][role].push_back( p );
+        }
+
+        if( byUnit.size() > 1 && std::all_of( byUnit.begin(), byUnit.end(), []( const auto& u ) { return u.second.size() == 3; } ) )
+            groups = byUnit;
+    }
+    else if( groups.count( "" ) )
+    {
+        const auto shared = groups[""];
+        groups.erase( "" );
+
+        for( auto& [no, g] : groups )
+        {
+            for( const auto& [role, list] : shared )
+            {
+                if( !g.count( role ) )
+                    g[role] = list;
+            }
+        }
+    }
+
+    if( groups.empty() || std::any_of( groups.begin(), groups.end(), []( const auto& g ) { return g.second.size() != 3; } ) )
+    {
+        aP.why = "transistor pins not named B / C / E (a dual: B1 / C1 / E1, or a unit each)";
+        return false;
+    }
+
+    // --- the model
+    const bool        isGiven = aP.over.contains( "is" ) && param( aP, "is" ) > 0;
+    const double      vaf = aP.over.contains( "vaf" ) && param( aP, "vaf" ) > 0 ? param( aP, "vaf" ) : 100;
+    const double      hfe = aP.hfeSide < 0 ? d.hfeLow : aP.hfeSide > 0 ? d.hfeHigh : d.hfe;
+    const bjt::MODEL  m = bjt::Model( d, d.hfe, isGiven ? param( aP, "is" ) : 0, vaf );
+    const std::string name = "kd_q_" + id;
+
+    // (another hFE changes BF only: RC stays the one made from the data's Vce(sat))
+    aN.models.push_back( ".model " + name + " " + kind + "(IS=" + fmt( m.is ) + " BF=" + fmt( m.bf * hfe / d.hfe ) + " BR=" + fmt( m.br ) + " VAF="
+                         + fmt( vaf ) + " IKF=" + fmt( m.ikf ) + ( m.rc > 0 ? " RC=" + fmt( m.rc ) : "" )
+                         + ( m.tf > 0 ? " TF=" + fmt( m.tf ) : "" ) + ")" );
+
+    int k = 0;
+
+    for( const auto& [no, g] : groups )
+    {
+        const std::string q = id + ( k ? "_" + std::to_string( k + 1 ) : std::string() );
+        std::map<char, std::string> nd;
+
+        // a role on several pins (a tab): the first that is connected, the others joined to it
+        for( const auto& [role, list] : g )
+        {
+            std::string net;
+
+            for( const ks::SchSimPin* p : list )
+            {
+                if( !p->net().empty() && nd[role].empty() )
+                {
+                    nd[role] = aN.node( *p, s.ref() );
+                    net = p->net();
+                }
+                else if( !p->net().empty() && p->net() != net )
+                {
+                    aN.lines.push_back( "R" + q + "_" + role + p->number() + " " + nd[role] + " " + aN.node( *p, s.ref() ) + " 1m" );
+                }
+            }
+
+            if( nd[role].empty() )
+                nd[role] = aN.node( *list[0], s.ref() );
+        }
+
+        // the collector's current through a 0 V source; the junctions' capacitances on the pins, fixed
+        // (what the model checks read is then the transistor's own current)
+        aN.lines.push_back( "V" + q + "_ci " + nd['C'] + " kd_" + q + "_c 0" );
+        aN.lines.push_back( "Q" + q + " kd_" + q + "_c " + nd['B'] + " " + nd['E'] + " " + name );
+        aN.lines.push_back( "C" + q + "_be " + nd['B'] + " " + nd['E'] + " " + fmt( m.cje ) );
+        aN.lines.push_back( "C" + q + "_bc " + nd['B'] + " " + nd['C'] + " " + fmt( m.cjc ) );
+        aN.collectors.push_back( { s.ref(), "i(v" + q + "_ci)" } );
+        aN.checks.push_back( { s.ref(), "Q", { { "i", "i(v" + q + "_ci)" }, { "vbe", vx( nd['B'], nd['E'] ) }, { "vce", vx( nd['C'], nd['E'] ) } },
+                               { { "pnp", kind == "PNP" ? 1.0 : 0.0 }, { "is", m.is } }, { { "c", nd['C'] }, { "e", nd['E'] } } } );
+        k++;
+    }
+
+    // --- what it is made of, by where each value is from
+    std::string index, given, est, assumed;
+    auto        put = []( std::string& aLine, const std::string& aText ) { aLine += ( aLine.empty() ? "" : ", " ) + aText; };
+    auto        from = [&]( const char* aKey ) -> std::string& { return aP.over.contains( aKey ) ? given : index; };
+    const std::string at = " at " + FormatSI( m.hfeAt, "A" );
+
+    if( !icAssumed )
+        put( from( "ic" ), "Ic " + FormatSI( d.ic, "A" ) );
+
+    if( d.vceo > 0 )
+        put( from( "vceo" ), "Vceo " + FormatSI( d.vceo, "V" ) );
+
+    if( d.vceSat > 0 )
+        put( from( "vce_sat" ), "Vce(sat) " + FormatSI( d.vceSat, "V" )
+                                        + ( d.satIc > 0 ? " @" + FormatSI( d.satIc, "A" ) + ( d.satIb > 0 ? " / " + FormatSI( d.satIb, "A" ) : "" ) : "" ) );
+
+    if( d.ft > 0 )
+        put( from( "ft" ), "fT " + FormatSI( d.ft, "Hz" ) );
+
+    const std::string range = fmt( d.hfeLow ) + "-" + fmt( d.hfeHigh );
+    aP.hfe = d.hfe;
+    aP.hfeLow = d.hfeLow;
+    aP.hfeHigh = d.hfeHigh;
+
+    switch( d.hfeFrom )
+    {
+    case bjt::HFE::TESTED:
+        aP.hfeSaid = "one test point in the data";
+        put( index, "hFE " + fmt( d.hfe ) + " @" + FormatSI( d.hfeIc, "A" ) + ( d.hfeVce > 0 ? " / " + FormatSI( d.hfeVce, "V" ) : "" ) );
+        break;
+    case bjt::HFE::RANGE:
+        aP.hfeSaid = "the part number's range " + range;
+        put( est, "hFE " + fmt( d.hfe, 3 ) + at + " (" + aP.hfeSaid + ")" );
+        break;
+    case bjt::HFE::LIST:
+        aP.hfeSaid = "the data's numbers " + range + ", unlabelled";
+        put( est, "hFE " + fmt( d.hfe, 3 ) + at + " (" + aP.hfeSaid + ")" );
+        break;
+    case bjt::HFE::NUMBER:
+        aP.hfeSaid = "unlabelled in the data";
+        put( est, "hFE " + fmt( d.hfe ) + at + " (one number in the data: minimum, typical or maximum not said)" );
+        break;
+    default:
+        aP.hfeSaid.clear();
+        put( given, "hFE " + fmt( d.hfe ) + at );
+    }
+
+    if( d.vceSat > 0 )
+        put( est, "RC " + FormatSI( m.rc, "Ω", 2 ) + ( m.rc <= 0 ? " (the junctions alone drop its Vce(sat))" : d.satIc > 0 ? " (from Vce(sat))" : " (Vce(sat) taken at " + FormatSI( m.satAt, "A" ) + ")" ) );
+
+    if( icAssumed )
+        put( assumed, "Ic(max) " + FormatSI( d.ic, "A" ) );
+
+    if( isGiven )
+        put( given, "Is " + FormatSI( m.is, "A" ) );
+    else
+        put( assumed, "Is " + FormatSI( m.is, "A" ) + " (Vbe 0.7 V at " + FormatSI( d.ic / 20, "A" ) + ")" );
+
+    put( aP.over.contains( "vaf" ) ? given : assumed, "Early voltage " + FormatSI( vaf, "V" ) );
+    put( assumed, "hFE halved at " + FormatSI( m.ikf, "A" ) );
+    put( assumed, "junction C " + fmt( m.cje * 1e12, 2 ) + " / " + fmt( m.cjc * 1e12, 2 ) + " pF" );
+
+    std::string none;
+
+    if( d.vceSat <= 0 )
+        none += "no Vce(sat): no collector resistance";
+
+    if( d.ft <= 0 )
+        none += std::string( none.empty() ? "" : "; " ) + "no fT: no speed limit but the junctions' capacitance";
+
+    aP.notes = kind + " Gummel-Poon" + ( groups.size() > 1 ? ", " + std::to_string( groups.size() ) + " alike" : "" )
+               + ( index.empty() ? "" : "\n    from the index: " + index ) + ( given.empty() ? "" : "\n    given: " + given )
+               + ( est.empty() ? "" : "\n    estimated: " + est ) + "\n    assumed (typical, not in the data): " + assumed
+               + ( none.empty() ? "" : "\n    " + none );
+    return true;
 }
 
 /// the model lines of one part; false: no model (aP.why says why)
@@ -1342,6 +1640,9 @@ bool emit( PART& aP, NETLIST& aN, double aScale )
                                 : ", no capacitances in the data" );
         return true;
     }
+
+    if( aP.kind == "Q" )
+        return emitBjt( aP, aN );
 
     if( aP.kind == "LDO" )
     {
@@ -2323,7 +2624,7 @@ std::string SimulateDescription()
            "through hops (a hop does not pass ground, and through a supply only to its two-pin parts: an LDO with "
            "around [\"U1\"] gets its input and output capacitors). Models come from the parts' data (LCSC field -> the "
            "parts index): R, C (MLCC with DC bias estimated from dielectric, size, C and the DC voltage across it, "
-           "and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), LDOs and op-amps "
+           "and typical ESR / ESL), L (DCR, SRF), diodes, Zeners, MOSFETs (level 1), bipolar transistors (Gummel-Poon), LDOs and op-amps "
            "(behavioural), or the part's own Sim.* model; every estimated or assumed value is said. Parts without a "
            "model are left out and their nets cut there (said). sources {net: volts or a SPICE source: \"dc 5 ac 1\", "
            "\"pulse(0 5 0 1u 1u 5m 10m)\", \"sin(5 0.05 100k)\"} to ground, or null / \"none\": no source there; supplies not "
@@ -2344,7 +2645,7 @@ std::string SimulateDescription()
            "circuits; a switching converter or an AC-coupled node is not at its DC point there. dc_bias false: MLCCs at their nominal C. models {ref: {c, esr, esl, r, "
            "l, dcr, tol (%), dc_bias, vout, vref, dropout, iq, psrr, psrr_f, psrr_hf, loop_bw, rout, gbw, slew, vos, rds_on, vgs_th, "
            "vf, rs (a diode's series resistance), vz, zzt, izt, ilim, soft_start (s: the reference ramps from EN on), uvlo, input_clamp, iin_clamp (an op-amp input's current limit past a rail, A) ... (any parameter, SI; keys its model does not use are said), kind (a built-in model for a part "
-           "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
+           "with no LCSC number: ldo, opamp, r, c, l, d, zener, mosfet, npn, pnp (these with hfe), bead), exclude: true, short: [[\"1\", \"2\"], ...] (a jumper or "
            "header with a shunt: those pins joined, 1 mΩ each, the rest open), or subckt + lib (a .lib / .cir path, relative "
            "to the project, or the \".subckt ... .ends\" text itself) + pins (the subckt's pin order as pin numbers or names)}} "
            "override what the data gives. attach: your own SPICE lines for what is outside the region (an ideal "
@@ -2364,9 +2665,15 @@ std::string SimulateDescription()
            "current into the rail (an LDO does not sink). Ratings: after op / tran / dc, each part's stress against its rating "
            "(resistor power, capacitor voltage, diode If / Vr, Zener Pd, MOSFET Vds / Id, LDO Vin / Iout; an op-amp input past "
            "a rail: its pin, net, the rail and the current into it, against iin_clamp when given, else no verdict): from the data, "
-           "models {ref: {power, voltage, if, vr, pd, vds, id, vin_max, iin_clamp}} override; power and current "
+           "models {ref: {power, voltage, if, vr, pd, vds, id, vceo, ic, vin_max, iin_clamp}} override; power and current "
            "steady (tran: the window's average), voltage the peak. derating {glob: %} lists the parts over their limit; "
-           "without it the highest 5 and any over 100%. A part with no rating in the data is said, not passed." + unmodelledHelp();
+           "without it the highest 5 and any over 100%. A part with no rating in the data is said, not passed. "
+           "Bipolar transistors: the index has only a description, its numbers sorted as text and unnamed (\"1 NPN 100 100nA 200mA 300MHz 300mV 40V 6V\"), "
+           "told by unit and size: the largest V is Vceo, 2 V and under Vce(sat), the largest A (5 mA up) Ic, a bare number the hFE. Each value is "
+           "listed by where it is from: the index, given (models hfe, ic, vceo, vce_sat, ft (Hz), vaf, is), estimated, assumed. The hFE in the data "
+           "may be a minimum, typical or maximum (the same MMBT3904 is 40, 100 or 300 by the maker), so when it is not given the operating point is "
+           "also run at half and twice of it (or the ends of a range), side by side: a probe that moves a lot says the bias depends on hFE, not that "
+           "the model is wrong. No model without polarity, Ic and hFE; none for built-in resistors, Darlingtons or an NPN with a PNP: subckt." + unmodelledHelp();
 }
 
 
@@ -2382,15 +2689,16 @@ std::vector<params::PARAM> SimulateParams()
         { "dropout", "V" }, { "iq", "A" }, { "iout", "A" }, { "psrr", "dB" }, { "psrr_f", "Hz" }, { "psrr_hf", "dB" }, { "loop_bw", "Hz" },
         { "rout", "Ω" }, { "ilim", "A" }, { "soft_start", "s" }, { "uvlo", "V" }, { "gbw", "Hz" }, { "slew", "V/µs" }, { "vos", "V" },
         { "ib", "A" }, { "rr_out", "1 / 0" }, { "input_clamp", "1 / 0" }, { "iin_clamp", "A" }, { "power", "W" }, { "voltage", "V" }, { "vr", "V" },
-        { "pd", "W" }, { "vds", "V" }, { "id", "A" }, { "vin_max", "V" }
+        { "pd", "W" }, { "vds", "V" }, { "id", "A" }, { "vin_max", "V" }, { "hfe", "" }, { "ic", "A" }, { "vceo", "V" }, { "vce_sat", "V" },
+        { "ft", "Hz" }, { "vaf", "V" }
     };
     std::vector<PARAM> keys = { Boolean( "exclude", "leave the part out" ),
-                                String( "kind", "a built-in model: ldo, opamp, r, c, l, d, zener, mosfet, bead" ).Check( []( json& v )
+                                String( "kind", "a built-in model: ldo, opamp, r, c, l, d, zener, mosfet, npn, pnp, bead" ).Check( []( json& v )
                                 {
-                                    static const std::set<std::string> ok = { "r", "c", "l", "d", "zener", "z", "mosfet", "m", "bead", "fb", "ldo", "opamp" };
+                                    static const std::set<std::string> ok = { "r", "c", "l", "d", "zener", "z", "mosfet", "m", "bead", "fb", "ldo", "opamp", "npn", "pnp" };
                                     std::string k = v.get<std::string>();
                                     std::transform( k.begin(), k.end(), k.begin(), ::tolower );
-                                    return ok.count( k ) ? std::string() : std::string( "r, c, l, d, zener, mosfet, bead, ldo or opamp" );
+                                    return ok.count( k ) ? std::string() : std::string( "r, c, l, d, zener, mosfet, npn, pnp, bead, ldo or opamp" );
                                 } ),
                                 String( "subckt", "the subckt's name (with lib, pins)" ), String( "lib", ".lib file (to the project), or the .subckt text" ),
                                 Array( "short", Array( "", Any( "", { "string", "integer" } ) ), "pin pairs joined (jumper, solder bridge)" ),
@@ -2590,12 +2898,12 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             static const std::map<std::string, std::string> kinds = { { "r", "R" }, { "c", "C" }, { "l", "L" }, { "d", "D" },
                                                                       { "zener", "Z" }, { "z", "Z" }, { "mosfet", "M" }, { "m", "M" },
                                                                       { "bead", "FB" }, { "fb", "FB" }, { "ldo", "LDO" },
-                                                                      { "opamp", "OPAMP" } };
+                                                                      { "opamp", "OPAMP" }, { "npn", "Q" }, { "pnp", "Q" } };
             std::string want = part.over["kind"].is_string() ? part.over["kind"].get<std::string>() : "";
             std::transform( want.begin(), want.end(), want.begin(), ::tolower );
 
             if( !kinds.count( want ) )
-                return fail( "models." + p.ref() + ".kind: r, c, l, d, zener, mosfet, bead, ldo or opamp" );
+                return fail( "models." + p.ref() + ".kind: r, c, l, d, zener, mosfet, bead, npn, pnp, ldo or opamp" );
 
             part.kind = kinds.at( want );
         }
@@ -2612,8 +2920,14 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             part.kind = classify( part );
 
             if( part.kind.empty() )
+            {
+                const std::string cls = !part.hit ? "" : part.hit->subcategory().empty() ? part.hit->described_class() : part.hit->subcategory();
                 part.why = p.lcsc().empty() ? "no model (no LCSC part to read its kind from)"
-                                            : part.hit ? "no model for " + part.hit->subcategory() : "no model (" + p.lcsc() + " not in the parts index)";
+                                            : part.hit ? "no model for " + cls : "no model (" + p.lcsc() + " not in the parts index)";
+
+                if( upper( cls ).find( "DIGITAL TRANSISTOR" ) != std::string::npos )
+                    part.why += ": the data has one built-in resistor at most, not both (models." + p.ref() + ".subckt)";
+            }
         }
 
         parts.push_back( std::move( part ) );
@@ -3357,6 +3671,15 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 aLabels.push_back( "i:" + label );
             }
 
+            if( biasPass )
+            {
+                for( const auto& [label, vec] : n.collectors )
+                {
+                    aVectors.push_back( vec );
+                    aLabels.push_back( "ic:" + label );
+                }
+            }
+
             // the model checks' vectors (the nominal run; not ac): each check's, the sources' voltages,
             // the resistive loads' nets. A large region would make the line too long for wrdata:
             // then no checks, said
@@ -3573,6 +3896,129 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
         runs.push_back( std::move( r ) );
         runLabels.push_back( labels );
+    }
+
+    // --- a transistor's hFE when it is an estimate: the operating point at a low and a high one too
+    // (all low together, then all high), next to the one modelled. Numbers side by side, no verdict
+    std::string hfeText;
+    {
+        std::vector<PART*> qs;
+
+        for( PART& p : parts )
+        {
+            if( p.kind == "Q" && !p.hfeSaid.empty() )
+                qs.push_back( &p );
+        }
+
+        std::vector<std::map<std::string, double>> at;   // low, as modelled, high: label -> value
+        std::string                                failed;
+
+        for( int side : { -1, 0, 1 } )
+        {
+            if( qs.empty() || !failed.empty() )
+                break;
+
+            for( PART* p : qs )
+                p->hfeSide = side;
+
+            biasPass = true;
+            std::vector<std::string> v, l;
+            const std::string        c = build( 1.0, v, l );
+            biasPass = false;
+            const RUN r = runSpice( exe, c, "op", v, timeout, nullptr );
+            spent += r.seconds;
+
+            if( !r.ok )
+                failed = r.error;
+
+            at.emplace_back();
+
+            for( const std::string& label : l )
+            {
+                if( const std::vector<double>* y = column( r, l, label ); y && !y->empty() )
+                    at.back()[label] = std::fabs( y->back() ) > std::fabs( at.back()[label] ) ? y->back() : at.back()[label];
+            }
+        }
+
+        for( PART* p : qs )
+            p->hfeSide = 0;
+
+        if( !qs.empty() )
+        {
+            std::string who, low, high;
+
+            for( const PART* p : qs )
+            {
+                who += ( who.empty() ? "" : ", " ) + p->sch->ref() + " (" + fmt( p->hfe, 3 ) + ", " + p->hfeSaid + ")";
+                low = low.empty() ? "hFE " + fmt( p->hfeLow, 3 ) : low;
+                high = high.empty() ? "hFE " + fmt( p->hfeHigh, 3 ) : high;
+            }
+
+            if( qs.size() > 1 )
+            {
+                low = "low";
+                high = "high";
+                who += ", all low together (" + [&] { std::string t; for( const PART* p : qs ) t += ( t.empty() ? "" : ", " ) + fmt( p->hfeLow, 3 ); return t; }()
+                       + "), all high together (" + [&] { std::string t; for( const PART* p : qs ) t += ( t.empty() ? "" : ", " ) + fmt( p->hfeHigh, 3 ); return t; }()
+                       + "), not a worst case";
+            }
+
+            hfeText = "\n  hFE an estimate: " + who + "; the operating point" + ( analysis == "tran" ? " before t = 0" : "" ) + ": ";
+
+            const bool off = failed.empty() && std::all_of( qs.begin(), qs.end(), [&]( const PART* p )
+                                                            {
+                                                                const std::string k = "ic:" + p->sch->ref();
+                                                                return std::all_of( at.begin(), at.end(), [&]( const auto& m )
+                                                                                    { return !m.count( k ) || std::fabs( m.at( k ) ) < 1e-6; } );
+                                                            } );
+
+            if( !failed.empty() )
+            {
+                hfeText += "not compared (" + failed + ")";
+            }
+            else if( off )
+            {
+                hfeText += "off there at every hFE"
+                           + std::string( analysis == "op" ? "" : ", nothing to compare (an op with the sources where it conducts would show it)" );
+            }
+            else
+            {
+                std::string moved;
+                double      most = 0;
+                std::string mostAt;
+                int         still = 0;
+
+                for( const std::string& pr : probes )
+                {
+                    const std::string k = "v:" + pr;
+
+                    if( !at[0].count( k ) || !at[1].count( k ) || !at[2].count( k ) )
+                        continue;
+
+                    const double lo = at[0][k], mid = at[1][k], hi = at[2][k];
+                    const double by = std::max( std::fabs( lo - mid ), std::fabs( hi - mid ) );
+
+                    if( by > std::max( 0.02, 0.02 * std::fabs( mid ) ) )
+                    {
+                        moved += ( moved.empty() ? "" : "; " ) + bare( pr ) + " " + mv( mid ) + " [" + low + ": " + mv( lo ) + ", " + high + ": " + mv( hi ) + "]";
+                        continue;
+                    }
+
+                    still++;
+
+                    if( by >= most )
+                    {
+                        most = by;
+                        mostAt = bare( pr );
+                    }
+                }
+
+                if( moved.empty() )
+                    hfeText += "the probes move by " + FormatSI( most, "V" ) + " at most (" + mostAt + ") between " + low + " and " + high;
+                else
+                    hfeText += moved + ( still ? "; " + std::to_string( still ) + " more within " + FormatSI( std::max( most, 1e-6 ), "V" ) : "" );
+            }
+        }
     }
 
     // --- the answer
@@ -3893,6 +4339,8 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
         out += line;
     }
 
+    out += hfeText;
+
     if( analysis != "ac" )
     {
         auto avgOf = [&]( const std::vector<double>& y )
@@ -4185,6 +4633,22 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                     mc.push_back( c.ref + "'s channel conducts up to " + FormatSI( worst, "A" ) + " forward with its gate off (|Vgs| under Vth "
                                   + mv( vth ) + " - 0.2 V) " + howLong( f, false ) + " (limit 100 µA for 1%; a model error)" );
             }
+            else if( c.kind == "Q" )
+            {
+                const auto *io = v( "i" ), *vbe = v( "vbe" ), *vce = v( "vce" );
+                const double sign = c.num.at( "pnp" ) > 0 ? -1 : 1;
+
+                // (well under turn-on: 0.4 V, or 0.1 V under where the given Is makes 10 µA)
+                const double off = std::min( 0.4, 0.02585 * std::log( 1e-5 / c.num.at( "is" ) ) - 0.1 );
+
+                f = share( [&]( size_t i )
+                           { return sign * val( vbe, i ) < off && sign * val( vce, i ) > 0.1 && std::fabs( val( io, i ) ) > 1e-4; },
+                           [&]( size_t i ) { return std::fabs( val( io, i ) ); }, false, worst );
+
+                if( f > 0.01 )
+                    mc.push_back( c.ref + "'s collector conducts up to " + FormatSI( worst, "A" ) + " with its base off (|Vbe| under " + mv( off ) + ") "
+                                  + howLong( f, false ) + " (limit 100 µA for 1%; a model error)" );
+            }
             else if( c.kind == "D" )
             {
                 const auto *io = v( "i" ), *vak = v( "v" );
@@ -4469,6 +4933,23 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
 
                 any = vm > 0 || im > 0;
             }
+            else if( c.kind == "Q" )
+            {
+                const auto *      i = vecOf( ci, "i" ), *vce = vecOf( ci, "vce" );
+                const bjt::DATA   d = h ? bjt::Read( h->mfr(), h->description() ) : bjt::DATA();
+                const double      vm = ratingOf( *p, "vceo", d.vceo ), im = ratingOf( *p, "ic", d.ic ), pd = ratingOf( *p, "pd", h ? h->power() : 0 );
+
+                if( vm > 0 )
+                    rate( c.ref, "Vce", peak( [&]( size_t k ) { return std::fabs( val( vce, k ) ); } ), vm, "V" );
+
+                if( im > 0 )
+                    rate( c.ref, "Ic", steady( [&]( size_t k ) { return std::fabs( val( i, k ) ); } ), im, "A" );
+
+                if( pd > 0 )
+                    rate( c.ref, "Pd", steady( [&]( size_t k ) { return std::fabs( val( vce, k ) * val( i, k ) ); } ), pd, "W" );
+
+                any = vm > 0 || im > 0 || pd > 0;
+            }
             else if( c.kind == "LDO" )
             {
                 const auto * vin = vecOf( ci, "in" ), *i = vecOf( ci, "i" );
@@ -4607,7 +5088,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
                 l += ( l.empty() ? "" : " " ) + noData[k];
 
             rt += "\n  no rating in the data (not checked): " + l + ( noData.size() > 12 ? " +" + std::to_string( noData.size() - 12 ) : "" )
-                  + " -- models {ref: {power | voltage | if, vr | pd | vds, id | vin_max}}";
+                  + " -- models {ref: {power | voltage | if, vr | pd | vds, id | vceo, ic | vin_max}}";
         }
 
         if( !ratingsSkipped.empty() )
@@ -4658,7 +5139,7 @@ TOOL_RESULT Simulate( IPC_CLIENT& aIpc, const json& a )
             // through a resistor, inductor, diode, MOSFET or a part's own model on its net
             const bool bounded = std::none_of( parts.begin(), parts.end(), [&]( const PART& p )
                                                {
-                                                   static const std::set<std::string> dcPath = { "R", "L", "FB", "D", "Z", "M", "KICAD", "SUBCKT" };
+                                                   static const std::set<std::string> dcPath = { "R", "L", "FB", "D", "Z", "M", "Q", "KICAD", "SUBCKT" };
                                                    return dcPath.count( p.kind ) && std::any_of( p.sch->pins().begin(), p.sch->pins().end(),
                                                                                                  [&]( const ks::SchSimPin& pin ) { return pin.net() == sr.net; } );
                                                } );
