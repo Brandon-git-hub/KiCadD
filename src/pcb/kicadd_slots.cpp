@@ -33,6 +33,7 @@ namespace
 {
 
 constexpr double LISTED = 2e6;    // nm: shorter slots are not counted (two vias side by side)
+constexpr double CROSSED = 5e6;   // a slot a signal crosses comes first from this length on
 constexpr double REACH = 5e6;     // how far the plane's copper may be on either side
 constexpr double SLIVER = 0.3e6;  // between two clearance holes that nearly touch: too thin to be filled
 constexpr double THIN = 0.5e6;    // without plane_web: rows with up to this much copper between the holes ...
@@ -99,6 +100,11 @@ struct SLOT
     std::string        bga;
     std::set<int>      crossing;       // signal nets
     std::set<int>      crossingLayers;
+    std::set<int>      beside;         // signal nets that cross it next to a hole of their own
+    std::vector<SLOT>  others;         // the same holes in planes of other nets
+
+    /// a signal's return current goes round a slot worth the name: these come first
+    bool first() const { return !crossing.empty() && length >= CROSSED; }
 };
 
 struct BGA
@@ -594,6 +600,13 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
                     if( !x || ( a.net == net && ( *x - a.pos ).EuclideanNorm() < l.ca ) || ( b.net == net && ( *x - b.pos ).EuclideanNorm() < l.cb ) )
                         continue;
 
+                    // between its own via or pin and the next hole: that is where it goes in, not over
+                    if( a.net == net || b.net == net )
+                    {
+                        s.beside.insert( net );
+                        continue;
+                    }
+
                     s.crossing.insert( net );
                     s.crossingLayers.insert( t->GetLayer() );
                 }
@@ -603,12 +616,48 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
 
     // supply tracks are no signals
     for( SLOT* s : all )
+    {
         std::erase_if( s->crossing, [&]( int n ) { return netnames::SupplyName( netName( n ) ); } );
+        std::erase_if( s->beside, [&]( int n ) { return s->crossing.count( n ) || netnames::SupplyName( netName( n ) ); } );
+    }
 
-    // those a signal crosses first (its return current goes round), then by length
     for( std::vector<SLOT>* list : { &slots, &thin } )
+    {
+        // the same holes in the planes of several nets (GND and +3V3): one row, the longest says it
+        std::stable_sort( list->begin(), list->end(), []( const SLOT& a, const SLOT& b ) { return a.length > b.length; } );
+        std::vector<SLOT> rows;
+
+        for( SLOT& s : *list )
+        {
+            auto same = std::find_if( rows.begin(), rows.end(), [&]( const SLOT& o )
+                                      {
+                                          if( o.net == s.net || std::any_of( o.others.begin(), o.others.end(), [&]( const SLOT& x ) { return x.net == s.net; } ) )
+                                              return false;
+
+                                          std::vector<int> both;
+                                          std::set_intersection( o.holes.begin(), o.holes.end(), s.holes.begin(), s.holes.end(), std::back_inserter( both ) );
+                                          return 2 * both.size() > std::max( o.holes.size(), s.holes.size() );
+                                      } );
+
+            if( same == rows.end() )
+            {
+                rows.push_back( std::move( s ) );
+                continue;
+            }
+
+            same->crossing.insert( s.crossing.begin(), s.crossing.end() );
+            same->crossingLayers.insert( s.crossingLayers.begin(), s.crossingLayers.end() );
+            same->beside.insert( s.beside.begin(), s.beside.end() );
+            std::erase_if( same->beside, [&]( int n ) { return same->crossing.count( n ) > 0; } );
+            same->others.push_back( std::move( s ) );
+        }
+
+        *list = std::move( rows );
+
+        // those a signal crosses first, then by length
         std::stable_sort( list->begin(), list->end(), []( const SLOT& a, const SLOT& b )
-                          { return a.crossing.empty() != b.crossing.empty() ? b.crossing.empty() : a.length > b.length; } );
+                          { return a.first() != b.first() ? a.first() : a.length > b.length; } );
+    }
 
     // ---- the answer
     auto line = [&]( const char* aSeverity, const std::string& aMsg, const SLOT* aSlot = nullptr )
@@ -640,14 +689,41 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
         return s + ( n > 3 ? " +" + std::to_string( n - 3 ) : "" );
     };
 
-    auto row = [&]( const SLOT& s )
+    auto layersOf = [&]( const SLOT& s )
     {
-        std::string   layers, over;
-        std::set<int> nets;
-        int           vias = 0;
+        std::string layers;
 
         for( int l : s.layers )
             layers += ( layers.empty() ? "" : ", " ) + layerName( l );
+
+        return netName( s.net ) + " (" + layers + ")";
+    };
+
+    // the copper between the holes, where there is any
+    auto left = [&]( const SLOT& s )
+    {
+        double least = 1e12, most = 0, webs = 0, pitches = 0;
+
+        for( const LINK& l : s.links )
+        {
+            least = std::min( least, l.web );
+            most = std::max( most, l.web );
+            webs += l.web;
+            pitches += l.pitch;
+        }
+
+        if( most <= 0 )
+            return std::string();
+
+        return ", " + ( most - least < 0.02e6 ? mm( most ) : mm( least ) + " to " + mm( most ) ) + " mm of copper left between them ("
+               + std::to_string( (int) std::lround( 100 * webs / pitches ) ) + "%)";
+    };
+
+    auto row = [&]( const SLOT& s )
+    {
+        std::string   over;
+        std::set<int> nets;
+        int           vias = 0;
 
         for( int l : s.crossingLayers )
             over += ( over.empty() ? "" : ", " ) + layerName( l );
@@ -658,32 +734,20 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
             vias += holes[h].via;
         }
 
-        const int pads = (int) s.holes.size() - vias;
-        double    least = 1e12, most = 0, webs = 0, pitches = 0;
+        const int   pads = (int) s.holes.size() - vias;
+        std::string text = layersOf( s ) + ": " + mm( s.length ) + " mm long, " + mm( s.width ) + " mm wide, " + at( s.from ) + " to "
+                           + at( s.to ) + ", " + ( vias ? std::to_string( vias ) + " via(s)" : "" ) + ( vias && pads ? " and " : "" )
+                           + ( pads ? std::to_string( pads ) + " pad(s)" : "" ) + " of " + few( nets )
+                           + ( s.own ? " (and " + std::to_string( s.own ) + " of " + netName( s.net ) + "'s own, thermal relief)" : "" ) + left( s )
+                           + ( s.bga.empty() ? "" : ", in " + s.bga + "'s field" )
+                           + ( s.crossing.empty() ? "; no signal track across it"
+                                                  : "; " + std::to_string( s.crossing.size() ) + " signal net(s) across it on " + over + ": " + few( s.crossing ) )
+                           + ( s.beside.empty() ? "" : "; next to a hole of their own: " + few( s.beside ) );
 
-        for( const LINK& l : s.links )
-        {
-            least = std::min( least, l.web );
-            most = std::max( most, l.web );
-            webs += l.web;
-            pitches += l.pitch;
-        }
+        for( const SLOT& o : s.others )
+            text += "; the same holes in " + layersOf( o ) + ": " + mm( o.length ) + " mm" + left( o );
 
-        std::string left;   // the copper between the holes, where there is any
-
-        if( most > 0 )
-            left = ", " + ( most - least < 0.02e6 ? mm( most ) : mm( least ) + " to " + mm( most ) ) + " mm of copper left between them ("
-                   + std::to_string( (int) std::lround( 100 * webs / pitches ) ) + "%)";
-
-        if( s.own )
-            left = " (and " + std::to_string( s.own ) + " of " + netName( s.net ) + "'s own, thermal relief)" + left;
-
-        return netName( s.net ) + " (" + layers + "): " + mm( s.length ) + " mm long, " + mm( s.width ) + " mm wide, " + at( s.from ) + " to "
-               + at( s.to ) + ", " + ( vias ? std::to_string( vias ) + " via(s)" : "" ) + ( vias && pads ? " and " : "" )
-               + ( pads ? std::to_string( pads ) + " pad(s)" : "" ) + " of " + few( nets ) + left
-               + ( s.bga.empty() ? "" : ", in " + s.bga + "'s field" )
-               + ( s.crossing.empty() ? "; no signal track across it"
-                                      : "; " + std::to_string( s.crossing.size() ) + " signal net(s) across it on " + over + ": " + few( s.crossing ) );
+        return text;
     };
 
     const size_t      rowLimit = aReq.plane_limit() > 0 ? aReq.plane_limit() : 10;
@@ -695,7 +759,7 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
     {
         if( !thin.empty() )
             line( "info", "not counted: " + std::to_string( thin.size() ) + " row(s) of " + mm( THIN_ROW ) + " mm or more with thin copper left between the holes (up to "
-                                  + mm( THIN ) + " mm). The longest" + ( thin[0].crossing.empty() ? "" : " with a signal across it" ) + ": " + row( thin[0] )
+                                  + mm( THIN ) + " mm). The longest" + ( thin[0].first() ? " with a signal across it" : "" ) + ": " + row( thin[0] )
                                   + ". All: plane_web " + mm( THIN ), &thin[0] );
     };
 
@@ -713,14 +777,16 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
 
         const size_t inBga = std::count_if( slots.begin(), slots.end(), []( const SLOT& s ) { return !s.bga.empty(); } );
         const size_t crossed = std::count_if( slots.begin(), slots.end(), []( const SLOT& s ) { return !s.crossing.empty(); } );
+        const size_t first = std::count_if( slots.begin(), slots.end(), []( const SLOT& s ) { return s.first(); } );
         const bool   rows = aReq.plane_limit() > 0;
         std::string  head = std::to_string( slots.size() ) + " slot(s) of " + mm( LISTED ) + " mm or more in the planes " + what
                             + ( inBga ? ", " + std::to_string( inBga ) + " in a BGA's field" : "" ) + ", "
-                            + ( crossed ? std::to_string( crossed ) : "none" ) + " with a signal track across";
+                            + ( crossed ? std::to_string( crossed ) : "none" ) + " with a signal track across"
+                            + ( crossed ? " (" + ( first ? std::to_string( first ) : std::string( "none" ) ) + " of them " + mm( CROSSED ) + " mm or longer)" : "" );
 
         if( !rows )
         {
-            head += std::string( ". The longest" ) + ( crossed ? " of these" : "" ) + ": " + row( slots[0] );
+            head += std::string( ". The longest" ) + ( first ? " of these" : "" ) + ": " + row( slots[0] );
 
             // (a BGA's field often has no way round: the longest elsewhere is the one to look at)
             if( !slots[0].bga.empty() )
@@ -763,8 +829,18 @@ void CheckPlaneSlots( const BOARD& aBoard, const BoardAudit& aReq, const std::ma
 
     for( const SLOT& s : slots )
     {
-        if( const auto* g = limits.match( netName( s.net ) ); g && s.length > g->value * 1e6 )
-            over[g].push_back( &s );
+        std::set<const netnames::GLOBS::GLOB*> by;   // once per rule, whichever of its planes is over it
+
+        auto judge = [&]( const SLOT& o )
+        {
+            if( const auto* g = limits.match( netName( o.net ) ); g && o.length > g->value * 1e6 && by.insert( g ).second )
+                over[g].push_back( &s );
+        };
+
+        judge( s );
+
+        for( const SLOT& o : s.others )
+            judge( o );
     }
 
     std::vector<const netnames::GLOBS::GLOB*> rules;
