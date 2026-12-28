@@ -357,9 +357,21 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
 
         // the Gerbers' frame: absolute, Y up
         const VECTOR2I pos = fp->GetPosition();
-        double         rot = fp->GetOrientation().Normalize().AsDegrees();
-        char           r[16];
-        std::snprintf( r, sizeof( r ), "%g", std::round( rot * 100 ) / 100 );
+        double         rot = fp->GetOrientation().AsDegrees();
+
+        // JLCPCB turns a bottom part from its mirror image left to right, KiCad from the one top to
+        // bottom (FOOTPRINT::Flip): half a turn and the sense apart. As it is, a part at 0 or 180
+        // would be soldered on backwards
+        if( fp->IsFlipped() )
+            rot = 180.0 - rot;
+
+        rot = std::fmod( std::round( rot * 100 ) / 100, 360.0 );
+
+        if( rot < 0 )
+            rot += 360.0;
+
+        char r[16];
+        std::snprintf( r, sizeof( r ), "%g", rot == 0 ? 0.0 : rot );   // (no "-0")
 
         cpl.emplace_back( ref, csv( ref ) + "," + csv( mm( pos.x ) ) + "," + csv( mm( -pos.y ) ) + ","
                                        + csv( fp->IsFlipped() ? "Bottom" : "Top" ) + "," + csv( r ) );
@@ -610,8 +622,9 @@ bool ExportFab( BOARD* aBoard, const wxString& aDir, bool aZip, kicadd::board::E
                         + ( dnp.size() > 8 ? " ..." : "" ) );
     }
 
-    aOut.add_notes( "CPL: footprint origins and KiCad rotations; JLCPCB's preview may turn some packages "
-                    "(check it before ordering)" );
+    aOut.add_notes( "CPL: footprint origins, rotations as JLCPCB counts them (a bottom part: 180 - KiCad's). "
+                    "Footprints from LCSC / EasyEDA usually start from JLCPCB's angle, other libraries' often do not: "
+                    "compare pin 1 in JLCPCB's preview before ordering" );
 
     // --- the upload: Gerbers + job file + drill in one zip
     if( aZip )

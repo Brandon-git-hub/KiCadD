@@ -88,6 +88,17 @@ try:
     check(not err and "\nDRC: no errors" in t, "U1 back: strict writes the files")
     m.tool("undo", {"redo": True})
 
+    print("[CPL rotations: JLCPCB's on the bottom]")
+    # KiCad flips a part top to bottom, JLCPCB left to right: 180 - KiCad's angle there
+    for kicad, bottom in ((0, 180), (90, 90), (180, 0), (270, 270), (30, 150)):
+        for side, want in (("top", kicad), ("bottom", bottom)):
+            err, t = m.tool("move_footprints", {"parts": {"U1": {"rotation": kicad, "side": side}}})
+            assert not err, t
+            err, t = m.tool("export", {"fab": {"drc": False, "refill": False, "zip": False}})
+            row = {r[0]: r for r in csv.reader(open(cplf, encoding="utf-8"))}["U1"]
+            check(not err and row[3:] == [side.capitalize(), str(want)], f"U1 at {kicad} on the {side}: {row[3:]}")
+            m.tool("undo")
+
     print("[board_render]")
     import base64
     def shot(args):
