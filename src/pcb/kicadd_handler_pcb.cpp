@@ -8766,10 +8766,11 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
             if( m.marked )
                 std::snprintf( buf, sizeof( buf ), "%.2f mm over it (the footprint's PCB Edge line)", over );
             else if( given )
-                std::snprintf( buf, sizeof( buf ), "%.2f mm over it (overhang given)", over );
+                std::snprintf( buf, sizeof( buf ), "%.2f mm over it (overhang given)%s", over,
+                               m.byPads ? "; the way it opens is a guess from its pads: look at it in 3D" : "" );
             else if( m.byPads )
-                std::snprintf( buf, sizeof( buf ), "its courtyard flush with it (the mouth taken from its pads: signal "
-                                                   "pins at the back, mounting pads at the front; check the datasheet; "
+                std::snprintf( buf, sizeof( buf ), "its courtyard flush with it (the way it opens is a guess from its pads, "
+                                                   "mounting pads at the front: look at it in 3D and at its silkscreen; "
                                                    "overhang=<mm> to go further)" );
             else if( m.byModel )
                 std::snprintf( buf, sizeof( buf ), "its courtyard flush with it (the mouth taken from its 3D model: "
@@ -9129,7 +9130,7 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
             if( zone->GetIsRuleArea() && zone->GetDoNotAllowFootprints() )
             {
                 int m = sides( zone->GetLayerSet() );
-                add( zone->GetBoundingBox(), m ? m : ( ap::OBST_FRONT | ap::OBST_BACK | ap::OBST_INNER ) );
+                add( zone->GetBoundingBox(), ( m ? m : ( ap::OBST_FRONT | ap::OBST_BACK | ap::OBST_INNER ) ) | ap::OBST_AREA );
             }
         }
     }
@@ -9498,6 +9499,9 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::finishAutoPlace( AUTOPLACE
 
     for( const std::string& r : res.unplaced )
         out.add_unplaced( r );
+
+    for( const std::string& b : res.blocked )
+        out.add_blocked( b );
 
     // why there was no room: the board's area against what the parts take, parts too big for it
     if( !res.unplaced.empty() )

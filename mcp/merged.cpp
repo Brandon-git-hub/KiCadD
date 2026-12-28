@@ -18,6 +18,7 @@
 #include "tools.h"
 
 #include <algorithm>
+#include <sstream>
 #include <stdexcept>
 
 using json = nlohmann::json;
@@ -60,6 +61,34 @@ std::string joined( const std::vector<std::string>& aList )
         s += ( s.empty() ? "" : ", " ) + v;
 
     return s;
+}
+
+
+/// audit's warnings for the head of export {fab}: a line each, "" when it could not run
+std::string auditLines( const TOOL_RESULT& aAudit )
+{
+    if( aAudit.isError )
+        return "audit: not run (" + aAudit.text + ")\n";
+
+    constexpr int MAX = 12;
+    static const std::string MARK = "  warning: ";
+    std::string              out;
+    int                      n = 0;
+    std::istringstream       lines( aAudit.text );
+
+    for( std::string line; std::getline( lines, line ); )
+    {
+        if( line.rfind( MARK, 0 ) == 0 && ++n <= MAX )
+            out += "  " + line.substr( MARK.size() ) + "\n";
+    }
+
+    if( n == 0 )
+        return "audit: no warnings with its default limits\n";
+
+    if( n > MAX )
+        out += "  +" + std::to_string( n - MAX ) + " more (audit lists them)\n";
+
+    return "warning: audit: " + std::to_string( n ) + " warning(s) with its default limits:\n" + out;
 }
 
 
@@ -304,6 +333,7 @@ void MergeTools( std::vector<TOOL>& aTools )
 
     // --- export {fab, assembly, schematic_pdf}
     {
+        RUN audit = m.get( "audit" ).run;
         RUN fab = m.get( "export_fab" ).run, assembly = m.get( "export_assembly" ).run, pdf = m.get( "sch_export_pdf" ).run;
 
         auto part = [&]( const std::string& aKey, const std::string& aName ) { return params::Object( aKey, m.params( aName ) ); };
@@ -315,11 +345,11 @@ void MergeTools( std::vector<TOOL>& aTools )
             "extensions, X2, job file) and Excellon drill (mm) zipped for the upload, BOM (Comment, Designator, "
             "Footprint, LCSC Part #) and CPL (Designator, Mid X, Mid Y, Layer, Rotation) as CSV; refills the zones "
             "first (refill=false skips it; a board with no unsaved edits is left unmodified), then runs the full DRC and puts its error count first (drc=false skips "
-            "it); strict=true writes nothing when DRC has errors, a reference is on two footprints or a part is "
+            "it), and lists audit's warnings (with its default limits); strict=true writes nothing when DRC has errors, a reference is on two footprints or a part is "
             "outside the outline; dir defaults to <project>/fab. assembly: the assembly drawing (PDF), a page for the "
             "top and, when parts are on the bottom, one seen from below, each with the title block and scaled to the "
             "page: KiCad's plot of the Fab layer and the outline; parts with no Fab drawing (LCSC / EasyEDA "
-            "footprints) get their outline, pin 1 and reference from the courtyard; DNP parts crossed out; "
+            "footprints) get their outline and reference from the courtyard; pin 1 dotted on parts with three pins or more; DNP parts crossed out; "
             "values=true adds the values; dir defaults to <project>/fab (<board>-assembly.pdf), path names the "
             "file. schematic_pdf: the whole schematic as one PDF, every sheet in page order with its frame and "
             "title block, sheets linked; path default <project>/<schematic name>.pdf (relative: the project "
@@ -344,6 +374,14 @@ void MergeTools( std::vector<TOOL>& aTools )
                         return fail( std::string( key ) + ": an object ({} for the defaults)" );
 
                     TOOL_RESULT r = run( args );
+
+                    // the audit's warnings with the DRC's count: files written are not a board reviewed
+                    if( key == std::string( "fab" ) && !r.isError )
+                    {
+                        const size_t files = r.text.find( "fabrication files in " );   // after the refill and the DRC
+                        r.text.insert( files == std::string::npos ? 0 : files, auditLines( audit( json::object() ) ) );
+                    }
+
                     n++;
                     failed |= r.isError;
 

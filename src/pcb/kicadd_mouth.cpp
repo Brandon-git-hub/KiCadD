@@ -62,12 +62,12 @@ int along( const BOX2I& aBox, int aSide )
 }
 
 /// The footprint's 3D models seen from above, in its own frame at rotation 0 (nm, y down), or
-/// nothing (no model, not loadable, a part on the back)
+/// nothing (no model, not loadable)
 std::optional<BOX2I> modelOutline( const FOOTPRINT& aFp )
 {
     const BOARD* board = aFp.GetBoard();
 
-    if( aFp.IsFlipped() || !board || !board->GetProject() || aFp.Models().empty() )
+    if( !board || !board->GetProject() || aFp.Models().empty() )
         return std::nullopt;
 
     PROJECT*   project = board->GetProject();
@@ -116,8 +116,9 @@ std::optional<BOX2I> modelOutline( const FOOTPRINT& aFp )
                 if( !std::isfinite( v.x ) || !std::isfinite( v.y ) )
                     continue;
 
-                // the model's mm, y up -> the footprint's nm, y down
-                const VECTOR2I p( KiROUND( v.x * 1e6 ), KiROUND( -v.y * 1e6 ) );
+                // the model's mm, y up -> the footprint's nm, y down (a part on the back: its frame is
+                // mirrored top to bottom, FOOTPRINT::Flip)
+                const VECTOR2I p( KiROUND( v.x * 1e6 ), KiROUND( ( aFp.IsFlipped() ? v.y : -v.y ) * 1e6 ) );
 
                 if( box )
                     box->Merge( p );

@@ -1976,6 +1976,12 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                     t += r.kept_current() ? " (in the new one)" : " (left where they were; the others keep clear of them)";
 
+                    for( int k = 0; k < r.blocked_size() && k < 8; ++k )
+                        t += "\n    " + r.blocked( k );
+
+                    if( r.blocked_size() > 8 )
+                        t += "\n    +" + std::to_string( r.blocked_size() - 8 ) + " more";
+
                     if( !r.room_note().empty() )
                         t += "\n  why: " + r.room_note();
 
@@ -2522,8 +2528,10 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             "voltages {\"VPP\": 13} (V; nets named like +12V or 3V3 are read from the name, others "
             "count as 0 V) checks the closest copper of other nets per layer against IPC-2221B table 6-1; "
             "silkscreen text over pads and overlapping references; nets without a test point; "
+            "track corners under 90 degrees outside pads and vias (track_angle: places, no verdict); "
             "connector openings (mouth: J* P* CN* USB*, or mouth_refs globs): which way each opens, its "
             "front's distance to the board edge it faces, the parts in front of it (before the edge), "
+            "a guess from the pads alone is said to be one and not measured, "
             "\"opening unknown\" when the footprint does not tell; mouth_edge_mm / mouth_clear_mm make "
             "warnings. Reference "
             "planes (refill zones first): along each signal track, plane splits and stretches with no "
@@ -2791,7 +2799,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     t += "; no board (" + boardErr + "): schematic checks only";
 
                 static const std::vector<std::string> CATS = { "decoupling", "power", "esd", "net", "current", "voltage",
-                                                               "silk", "testpoint", "mouth", "plane", "plane_slot", "return_via", "diff_pair",
+                                                               "silk", "testpoint", "track_angle", "mouth", "plane", "plane_slot", "return_via", "diff_pair",
                                                                "length", "ir_drop", "crosstalk", "impedance" };
 
                 for( const std::string& s : only )

@@ -394,7 +394,7 @@ def main():
             err, text = m.tool("auto_place", {"refs": ["J99"], "rules": {"edge": {"J99": "left"}}, "force": True,
                                               "silk_room": False})
             edge = next((ln for ln in text.splitlines() if "edge: J99" in ln), "")
-            check("opens over the board's left edge" in edge and "taken from its pads" in edge,
+            check("opens over the board's left edge" in edge and "a guess from its pads" in edge,
                   "JST SH (C160404) with an edge rule: its mouth from its pads, over the left edge: " + edge.strip()[:100])
             m.tool("undo", {})
             m.tool("undo", {})

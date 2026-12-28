@@ -9,6 +9,7 @@
  * - silk: silkscreen text over exposed pads (unreadable, and the fab clips it) and references
  *   overlapping each other; silkscreen lines over pads, per footprint;
  * - testpoint: nets with no test point (TP* footprints or TestPoint library parts);
+ * - track_angle: corners under 90 degrees between tracks, outside pads and vias: places only, no verdict;
  * - plane, return_via: reference planes under signal tracks and at their vias (kicadd_refplane);
  * - diff_pair, length: diff pair skew / coupling and net lengths (kicadd_lengths);
  * - ir_drop: DC IR drop per supply rail, via and track currents (kicadd_irdrop);
@@ -890,6 +891,131 @@ void checkTestPoints( BOARD& aBoard, BoardAuditResponse& aOut )
              std::to_string( without.size() ) + " of " + std::to_string( nets ) + " nets have no test point: " + list );
 }
 
+/// Corners sharper than 90 degrees between two tracks of a net on one layer, where the copper shows
+/// one: not in a pad or via, and not where a leg ends before the tracks' width is past the corner
+/// (KiCad's track_angle rule counts those too, and each corner twice).
+void checkTrackAngles( BOARD& aBoard, BoardAuditResponse& aOut )
+{
+    struct CORNER
+    {
+        double      deg;
+        VECTOR2I    at;
+        std::string net, layer;
+    };
+
+    std::map<std::pair<int, PCB_LAYER_ID>, std::vector<PCB_TRACK*>> tracks;
+    std::map<int, std::vector<PCB_TRACK*>>                          vias;
+    std::map<int, std::vector<PAD*>>                                pads;
+
+    for( PCB_TRACK* t : aBoard.Tracks() )
+    {
+        if( t->Type() == PCB_VIA_T )
+            vias[t->GetNetCode()].push_back( t );
+        else if( t->Type() == PCB_TRACE_T && t->GetStart() != t->GetEnd() )
+            tracks[{ t->GetNetCode(), t->GetLayer() }].push_back( t );
+    }
+
+    for( FOOTPRINT* fp : aBoard.Footprints() )
+        for( PAD* pad : fp->Pads() )
+            pads[pad->GetNetCode()].push_back( pad );
+
+    std::vector<CORNER> corners;
+
+    for( auto& [key, list] : tracks )
+    {
+        const int          net = key.first;
+        const PCB_LAYER_ID layer = key.second;
+        const size_t       before = corners.size();
+
+        // by the left end, so a track is held against those it can meet only
+        std::sort( list.begin(), list.end(), []( PCB_TRACK* a, PCB_TRACK* b )
+                   { return std::min( a->GetStart().x, a->GetEnd().x ) < std::min( b->GetStart().x, b->GetEnd().x ); } );
+
+        for( size_t i = 0; i < list.size(); ++i )
+        {
+            const SEG a( list[i]->GetStart(), list[i]->GetEnd() );
+            const int right = std::max( a.A.x, a.B.x );
+
+            for( size_t j = i + 1; j < list.size(); ++j )
+            {
+                const SEG b( list[j]->GetStart(), list[j]->GetEnd() );
+
+                if( std::min( b.A.x, b.B.x ) > right )
+                    break;
+
+                const OPT_VECTOR2I p = a.Intersect( b );
+
+                if( !p )
+                    continue;
+
+                // the way each leg leaves the corner; one going through it leaves both ways
+                const double  half = std::max( list[i]->GetWidth(), list[j]->GetWidth() ) / 2.0;
+                double        sharpest = 180;
+
+                for( const VECTOR2I& ea : { a.A, a.B } )
+                {
+                    for( const VECTOR2I& eb : { b.A, b.B } )
+                    {
+                        const VECTOR2D u( ea - *p ), v( eb - *p );
+                        const double   lu = u.EuclideanNorm(), lv = v.EuclideanNorm();
+
+                        if( lu < 1 || lv < 1 )
+                            continue;
+
+                        const double rad = std::acos( std::clamp( ( u.x * v.x + u.y * v.y ) / ( lu * lv ), -1.0, 1.0 ) );
+
+                        // the two edges meet half / tan( rad / 2 ) out: a shorter leg shows no corner
+                        if( std::min( lu, lv ) * std::tan( rad / 2 ) <= half )
+                            continue;
+
+                        sharpest = std::min( sharpest, rad * 180.0 / M_PI );
+                    }
+                }
+
+                if( sharpest >= 89.0 )
+                    continue;
+
+                const auto inside = [&]( const auto& aItems )
+                {
+                    return std::any_of( aItems.begin(), aItems.end(),
+                                        [&]( auto* aItem ) { return aItem->IsOnLayer( layer ) && aItem->HitTest( *p ); } );
+                };
+
+                if( inside( vias[net] ) || inside( pads[net] ) )
+                    continue;
+
+                // three tracks at one point: one corner, its sharpest angle
+                auto same = std::find_if( corners.begin() + before, corners.end(), [&]( const CORNER& c ) { return c.at == *p; } );
+
+                if( same != corners.end() )
+                    same->deg = std::min( same->deg, sharpest );
+                else
+                    corners.push_back( { sharpest, *p, str( list[i]->GetNetname() ), str( aBoard.GetLayerName( layer ) ) } );
+            }
+        }
+    }
+
+    if( corners.empty() )
+        return;
+
+    std::sort( corners.begin(), corners.end(), []( const CORNER& a, const CORNER& b )
+               { return std::tie( a.deg, a.net, a.at.x, a.at.y ) < std::tie( b.deg, b.net, b.at.x, b.at.y ); } );
+
+    std::string list;
+
+    for( size_t i = 0; i < corners.size() && i < 8; ++i )
+        list += ( i ? "; " : "" ) + corners[i].net + " " + mm( corners[i].deg, 0 ) + " deg at " + at( corners[i].at ) + " "
+                + corners[i].layer;
+
+    if( corners.size() > 8 )
+        list += "; +" + std::to_string( corners.size() - 8 );
+
+    finding( aOut, "track_angle", "info",
+             std::to_string( corners.size() ) + " corner(s) under 90 degrees between tracks (outside pads and vias), "
+             "the sharpest first: " + list, {}, corners[0].at );
+}
+
+
 /// Connectors' openings (kicadd_mouth): how far each is from the board edge it faces, and the
 /// other parts in front of it (a plug or cable goes there). Measured; aReq's mouth_edge_mm /
 /// mouth_clear_mm make warnings of them.
@@ -904,7 +1030,7 @@ void checkMouths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aOu
     SHAPE_POLY_SET outline;
     const bool     haveOutline = aBoard.GetBoardPolygonOutlines( outline, false ) && outline.OutlineCount() > 0;
     const double   edgeLimit = aReq.mouth_edge_mm(), clearLimit = aReq.mouth_clear_mm();
-    std::vector<std::string> unknown;
+    std::vector<std::string> unknown, guessed;
     int                      measured = 0;
 
     auto bodyOf = []( FOOTPRINT* aFp )
@@ -980,8 +1106,6 @@ void checkMouths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aOu
             continue;
         }
 
-        measured++;
-
         // the opening's direction on the board, and the middle of the courtyard's face there
         static const VECTOR2D SIDE_DIR[4] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
         VECTOR2D dir = SIDE_DIR[m.side];
@@ -1001,7 +1125,17 @@ void checkMouths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aOu
             face.y = dir.y > 0 ? body.GetBottom() : body.GetTop();
 
         const char* sideName = horizontal ? ( dir.x > 0 ? "right" : "left" ) : ( dir.y > 0 ? "down" : "up" );
-        const char* how = m.marked ? "its footprint's edge line" : m.byPads ? "its pads" : m.byModel ? "its 3D model" : "its courtyard";
+
+        // the pads alone do not tell a side entry from a vertical connector or a module: a guess is
+        // not measured from, it is there to be looked at
+        if( m.byPads )
+        {
+            guessed.push_back( ref + " " + sideName );
+            continue;
+        }
+
+        measured++;
+        const char* how = m.marked ? "its footprint's edge line" : m.byModel ? "its 3D model" : "its courtyard";
         std::string msg = ref + " opens " + sideName + " (" + how + "): ";
         bool        warn = false;
         double      toEdge = 0;   // mm; < 0: past the edge
@@ -1103,20 +1237,25 @@ void checkMouths( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aOu
                  VECTOR2I( KiROUND( face.x ), KiROUND( face.y ) ) );
     }
 
-    if( !unknown.empty() )
+    auto listed = []( const std::vector<std::string>& aRefs )
     {
         std::string list;
 
-        for( size_t i = 0; i < unknown.size() && i < 12; i++ )
-            list += ( i ? ", " : "" ) + unknown[i];
+        for( size_t i = 0; i < aRefs.size() && i < 12; i++ )
+            list += ( i ? ", " : "" ) + aRefs[i];
 
-        if( unknown.size() > 12 )
-            list += ", +" + std::to_string( unknown.size() - 12 );
+        return list + ( aRefs.size() > 12 ? ", +" + std::to_string( aRefs.size() - 12 ) : std::string() );
+    };
 
+    if( !guessed.empty() )
         finding( aOut, "mouth", "info",
-                 "opening unknown (no edge line in the footprint, its courtyard not past its pads on one side; "
-                 "a pin header, a banana socket): " + list );
-    }
+                 "perhaps, a guess from the pads alone (a vertical connector or a module looks the same), not "
+                 "measured: " + listed( guessed ) + "; look at them in 3D and at their silkscreen" );
+
+    if( !unknown.empty() )
+        finding( aOut, "mouth", "info",
+                 "opening unknown, or none (a vertical connector, a pin header): the footprint does not tell: "
+                 + listed( unknown ) + "; look at them in 3D and at their silkscreen" );
 
     aOut.set_mouths( measured );
 }
@@ -1157,6 +1296,7 @@ void AuditBoard( BOARD& aBoard, const BoardAudit& aReq, BoardAuditResponse& aOut
     checkVoltages( aBoard, aReq, aOut );
     checkSilk( aBoard, aOut );
     checkTestPoints( aBoard, aOut );
+    checkTrackAngles( aBoard, aOut );
     checkMouths( aBoard, aReq, aOut );
     CheckReferencePlanes( aBoard, aReq, aOut );
     CheckLengths( aBoard, aReq, aOut );

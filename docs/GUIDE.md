@@ -110,7 +110,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 | 訊號完整性 | `reflection`：依實際佈線（每段走線的 Z0 與延遲）模擬邊緣，列出每個接收端的過衝、ringback、flight time、是否單調，並建議串聯端接電阻（Z0 − 驅動阻抗，E24）及加上後的結果 |
 | 專案 | `new_project`：在伺服器上建立新專案（`.kicad_pro`、空白板子與電路圖，可指定層數、疊層、板框），不覆寫既有檔案；`open_board` 開既有專案 |
 | 3D 圖 | `board_render_3d`：用 KiCad 的光線追蹤渲染目前的板子（任何一面、可傾斜、縮放），列出沒有 3D 模型的零件（這個 build 只載入 VRML） |
-| 組裝圖 | `export_assembly`：組裝圖 PDF（正面一頁，背面有零件時加一頁並從背面看），Fab 層沒有圖的零件補外框、pin 1、位號，DNP 畫叉 |
+| 組裝圖 | `export_assembly`：組裝圖 PDF（正面一頁，背面有零件時加一頁並從背面看），Fab 層沒有圖的零件補外框、位號，三支腳以上的零件標 pin 1，DNP 畫叉 |
 | 開關 KiCad | `launch_kicad`：在 kicadd-mcp 的 socket 上啟動 headless 伺服器，或桌面版（帶 `.kicad_pro` 時開專案視窗與 PCB、電路圖編輯器，板子與電路圖工具都能用；只有 `.kicad_pcb` 時單開 PCB 編輯器）；`close_kicad`：關掉它啟動的那一個，有未存檔修改就拒絕，除非 `discard=true` |
 | 電路圖到 PCB | `sync_pcb`（照 UUID 對應，重新編號的零件原地改名）、`auto_place`（依連線擺放、去耦電容依電源腳一顆一腳分配、緊貼 IC 並列出距離，可設分群和擺件規則（含「C5 離 U1.17 不超過 2 mm」）；USB、RJ45、DC 插座等連接器可依板邊規則朝外伸出板框） |
 | PCB 編輯 | 查詢、移動、翻面、新增 / 刪除封裝、`pcb_set_fields`、`delete_tracks`、`pcb_shapes`（板子層級的圖形與文字：Edge.Cuts、絲印、Fab 的線 / 弧 / 圓 / 矩形 / 多邊形，增刪改、整區平移；改板框時，外框等於舊板框的鋪銅會跟著改）、`board_outline`（矩形 / 圓 / 帶圓角的多邊形，例如 Type-C 板舌）、`board_setup`（疊層，或 JLCPCB 的阻抗疊層）、`set_rules`（網路類別、JLCPCB 製程預設、依電流算線寬、依阻抗算線寬 / 差分間距）、`impedance`（各銅層的控制阻抗線寬）、`zones` |

@@ -150,12 +150,54 @@ def main():
         check(ln.startswith("warning:") and "mm from the board edge (over 2)" in ln, "moved in: " + ln[:140])
         m.tool("undo", {})
 
+        print("[corners]")
+        x, y = 150, 200       # clear of the board
+        def corner(dx, pts, w=0.3):
+            return {"net": "GND", "layer": "F.Cu", "width": w, "points": [[x + dx + px, y + py] for px, py in pts]}
+        base = m.tool("audit", {"sections": ["track_angle"]})[1]
+        err, t = m.tool("add_tracks", {"force": True, "tracks": [
+            corner(0, [[0, 0], [5, 0], [0, 5]]),              # 45 degrees: the only one
+            corner(10, [[0, 0], [5, 0], [5, 5]]),             # 90
+            corner(20, [[0, 0], [5, 0], [8, 3]]),             # 135
+            corner(30, [[0, 0], [5, 0], [4.9, 0.1]])]})       # 45, a leg shorter than the track is wide
+        print("      ", t.splitlines()[0][:150])
+        err2, t = m.tool("audit", {"sections": ["track_angle"]})
+        ln = next((ln.strip() for ln in t.splitlines() if "corner(s)" in ln), t[-200:])
+        check(not err and "corner" not in base and ln.startswith("info: 1 corner(s) under 90 degrees") and "45 deg at (155, 200)" in ln,
+              "track_angle: the 45 degree corner once, not 90 / 135 / one buried in the copper: " + ln[:170])
+        m.tool("undo", {})
+
         print("[connector]")
         err, t = m.tool("add_footprint", {"lcsc": "C22467594", "ref": "J9", "x": 120, "y": 42})
         check(not err, "an edge-launch SMA (courtyard stops at its pads): " + t.splitlines()[0][:90])
         err, t = m.tool("audit", {"sections": ["mouth"], "mouth_refs": ["J9"]})
         check(re.search(r"J9 opens \w+ \(its 3D model\)", t), "its mouth from the 3D model: "
               + next((ln.strip() for ln in t.splitlines() if "J9" in ln), t[-120:]))
+        # the same on the back, and with the model turned a quarter: the back's frame is mirrored top to
+        # bottom, so what opens down in front opens up there
+        pretty = os.path.join(proj, "lcsc.pretty")
+        src = next(f for f in os.listdir(pretty) if "A-SMA-KE" in f)
+        mod = open(os.path.join(pretty, src), encoding="utf-8").read()
+        k = mod.index("(rotate", mod.index("(model "))
+        xyz = re.compile(r"\(xyz ([-\d.]+) ([-\d.]+) ([-\d.]+)\)").search(mod, k)
+        turned = mod[:xyz.start()] + f"(xyz {xyz[1]} {xyz[2]} {float(xyz[3]) + 90:g})" + mod[xyz.end():]
+        open(os.path.join(pretty, "TURNED.kicad_mod"), "w", encoding="utf-8").write(
+            turned.replace(f'"{src[:-10]}"', '"TURNED"', 1))
+        ways = {}
+        for ref, name, back in (("J11", src[:-10], True), ("J12", "TURNED", False), ("J13", "TURNED", True)):
+            err, t = m.tool("add_footprint", {"footprint": "LCSC:" + name, "ref": ref, "x": 150, "y": 60, "back": back})
+            err2, t = m.tool("audit", {"sections": ["mouth"], "mouth_refs": [ref]})
+            ways[ref] = (re.search(ref + r" opens (\w+) \(its 3D model\)", t) or [0, "?"])[1]
+            m.tool("undo", {})
+        check(ways["J11"] in ("left", "right") and {ways["J12"], ways["J13"]} == {"up", "down"},
+              f"on the back: read from the 3D model too, mirrored: {ways}")
+        os.remove(os.path.join(pretty, "TURNED.kicad_mod"))
+        err, t = m.tool("add_footprint", {"lcsc": "C160404", "ref": "J14", "x": 150, "y": 60})
+        err2, t = m.tool("audit", {"sections": ["mouth"], "mouth_refs": ["J14"], "mouth_edge_mm": 0.1})
+        check(not err and "a guess from the pads alone" in t and "J14 " in t and "J14 opens" not in t and "0 warning(s)" in t,
+              "a JST SH, from its pads only: said as a guess, not measured: "
+              + next((ln.strip() for ln in t.splitlines() if "J14" in ln), t[-150:])[:150])
+        m.tool("undo", {})
         err, t = m.tool("auto_place", {"refs": ["J9"], "rules": {"edge": {"J9": "top"}}, "force": True})
         check(not err and "J9: opens over the board's top edge" in t and "3D model" in t,
               "edge rule: turned to open over it: " + next((ln.strip() for ln in t.splitlines() if "J9:" in ln), t[:120]))

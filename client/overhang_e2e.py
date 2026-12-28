@@ -189,7 +189,28 @@ def main():
         why = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith("why:")), "")
         print("      ", why[:300])
         check("no room for" in t and "too full on the" in why and "each side has" in why, "a 12 x 8 mm board: too full, said per side")
+        blocked = [ln.strip() for ln in t.splitlines() if "mostly blocked by" in ln or "no spot meets" in ln]
+        print("      ", " | ".join(blocked)[:300])
+        check(not any(ln.startswith("J4:") for ln in blocked), "J4, bigger than the board: not said to be blocked too")
         check(re.search(r"bigger than the board in any rotation:.* J4 \(", why) is not None, "J4 (RJ12) can't fit it at all: said")
+
+        print("[what blocks it]")
+        # 24 x 24, the other parts off the board: J4, not asked for, takes most of it
+        mcp.tool("board_outline", {"rect": [0, 0, 24, 24]})
+        far = {r: {"x": 200 + 30 * i, "y": 200} for i, r in enumerate(("J1", "J2", "J3", "J5", "R1"))}
+        mcp.tool("move_footprints", {"parts": {**far, "J4": {"x": 6, "y": 6}}})
+        err, t = mcp.tool("auto_place", {"refs": ["J3"], "time_limit": 1})
+        ln = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith("J3:")), t[:300])
+        check("J3: mostly blocked by J4 (fixed)" in ln, "a fixed part in the way: named: " + ln[:150])
+        mcp.tool("move_footprints", {"parts": {"J4": {"x": 300, "y": 300}}})
+        err, t = mcp.tool("auto_place", {"refs": ["J3"], "time_limit": 1, "keepout": [[2, 2, 22, 22]]})
+        ln = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith("J3:")), t[:300])
+        check("J3: mostly blocked by a keep-out area" in ln and "J4" not in ln, "a keep-out: " + ln[:150])
+        err, t = mcp.tool("auto_place", {"refs": ["J3"], "time_limit": 1, "rules": {"region": {"J3": [2, 2, 6, 6]}}})
+        ln = next((ln.strip() for ln in t.splitlines() if ln.strip().startswith("J3:")), t[:300])
+        check("J3: no spot meets its own region rule" in ln, "its own region too small: " + ln[:150])
+        err, t = mcp.tool("auto_place", {"refs": ["R1"], "time_limit": 1})
+        check(not err and "blocked by" not in t and "no spot" not in t, "one that fits: nothing said: " + t.splitlines()[0][:100])
     finally:
         mcp.close()
         server.stop()

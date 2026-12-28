@@ -5,7 +5,8 @@
  * a page for it seen from below (mirrored), each with the drawing sheet and title block, scaled to
  * the page. KiCad's own plot of the side's Fab layer (part outlines, their reference text, the
  * pads sketched) and the outline; then, for what the Fab layer leaves out (LCSC / EasyEDA
- * footprints have none), each part's outline, pin 1 and reference drawn from its courtyard; DNP
+ * footprints have none), each part's outline and reference drawn from its courtyard; pin 1 of every
+ * part with three pins or more; DNP
  * parts crossed out. Footprints the assembler does not place (no pads, or left out of the
  * position file: logos, graphics) get nothing added.
  *
@@ -29,6 +30,7 @@
 #include <wx/filename.h>
 
 #include <algorithm>
+#include <set>
 
 using namespace kicadd::board;
 using kiapi::common::ApiResponseStatus;
@@ -205,18 +207,31 @@ KICADD_HANDLER_PCB::handleExportAssembly( const HANDLER_CONTEXT<ExportAssembly>&
             if( !info.outline )
             {
                 plotter->Rect( box.GetOrigin(), box.GetEnd(), FILL_T::NO_FILL, pen );
-
-                // pin 1
-                for( PAD* pad : fp->Pads() )
-                {
-                    if( pad->GetNumber() == wxS( "1" ) || pad->GetNumber() == wxS( "A1" ) )
-                    {
-                        plotter->Circle( pad->GetPosition(), pcbIUScale.mmToIU( 0.35 ), FILL_T::FILLED_SHAPE, 0 );
-                        break;
-                    }
-                }
-
                 drawn++;
+            }
+
+            // pin 1: of every part with three pins or more (a Fab drawing often leaves it out), of a
+            // part with no Fab drawing always
+            std::set<wxString> pins;
+
+            for( PAD* pad : fp->Pads() )
+            {
+                if( !pad->GetNumber().IsEmpty() )
+                    pins.insert( pad->GetNumber() );
+            }
+
+            for( PAD* pad : fp->Pads() )
+            {
+                if( ( info.outline && pins.size() < 3 )
+                    || ( pad->GetNumber() != wxS( "1" ) && pad->GetNumber() != wxS( "A1" ) ) )
+                    continue;
+
+                // inside the pad where the Fab drawing shows the pads: its neighbours stay readable
+                const BOX2I pb = pad->GetBoundingBox();
+                const int   dot = pcbIUScale.mmToIU( 0.35 );
+                const int   fit = std::min( pb.GetWidth(), pb.GetHeight() );
+                plotter->Circle( pad->GetPosition(), info.outline ? std::min( dot, fit ) : dot, FILL_T::FILLED_SHAPE, 0 );
+                break;
             }
 
             if( !info.ref )

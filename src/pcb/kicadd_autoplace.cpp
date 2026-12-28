@@ -1785,6 +1785,7 @@ private:
                 if( j >= 0 && j != i && m_work[j].placed && ( m_onlyPart < 0 || j == m_onlyPart )
                     && m_parts[j].back == m_parts[i].back && b.Intersects( boxAt( j, m_parts[j].pos, m_parts[j].rot ) ) )
                 {
+                    met( j );
                     return false;
                 }
             }
@@ -1813,6 +1814,7 @@ private:
             if( q.back == p.back && b.Intersects( qBox ) )
             {
                 m_blockers[m_nextBlocker++ % std::size( m_blockers )] = j;
+                met( j );
                 clear = false;
                 return false;
             }
@@ -1830,6 +1832,7 @@ private:
                 if( ( p.escape > 0 && ring( i, aPos, aRot ).Intersects( qBox ) )
                     || ( q.escape > 0 && ring( j, q.pos, q.rot ).Intersects( boxAt( i, aPos, aRot ) ) ) )
                 {
+                    met( j );
                     clear = false;
                     return false;
                 }
@@ -1880,6 +1883,9 @@ private:
             else if( p.tht && holesHit( i, aPos, aRot, qBox, j, q.pos, q.rot, otherSide ) )
                 clear = false;
 
+            if( !clear )
+                met( j );
+
             return clear;
         } );
 
@@ -1910,7 +1916,10 @@ private:
                 if( what & OBST_BODY )
                 {
                     if( body.Intersects( m_opt.obstacles[k] ) )
+                    {
+                        metKind( MET::KEEPOUT );
                         return false;
+                    }
 
                     continue;
                 }
@@ -1920,7 +1929,10 @@ private:
 
                 // copper text and graphics: not under the part at all
                 if( !layered || !( what & OBST_PADS ) )
+                {
+                    metKind( what & OBST_AREA ? MET::KEEPOUT : MET::DRAWING );
                     return false;
+                }
 
                 // a track: the box around all pads meets it, does a pad? (a track between the
                 // rows of an IC's pins doesn't keep the IC out). With trackRoom, a pad also keeps
@@ -1938,7 +1950,10 @@ private:
                         pb.Inflate( m_opt.trackRoom );
 
                     if( pb.Intersects( m_opt.obstacles[k] ) )
+                    {
+                        metKind( MET::TRACK );
                         return false;
+                    }
                 }
             }
         }
@@ -2087,10 +2102,40 @@ private:
 
     bool legalAt( int i, const VECTOR2I& aPos, int aRot ) const
     {
+        if( m_met )
+            return legalCounted( i, aPos, aRot );
+
         if( !ruled( i, aPos, aRot ) )
             return false;
 
         return free( i, aPos, aRot ) && insideFor( i, aPos, aRot );
+    }
+
+    /// legalAt's answer, and what was in the way counted in m_met
+    bool legalCounted( int i, const VECTOR2I& aPos, int aRot ) const
+    {
+        m_met->tried = true;
+
+        if( !ruled( i, aPos, aRot ) )
+            return false;
+
+        m_met->ruled = true;
+
+        if( !free( i, aPos, aRot ) )
+        {
+            if( m_lastMet >= 0 )
+                m_met->parts[m_lastMet]++;
+            else
+                m_met->kinds[-1 - m_lastMet]++;
+
+            return false;
+        }
+
+        if( insideFor( i, aPos, aRot ) )
+            return true;
+
+        m_met->edge++;
+        return false;
     }
 
     /// Nearest legal anchor to aTarget for part i in rotation aRot (square rings on the grid).
@@ -2130,7 +2175,12 @@ private:
         for( int r = 0; r <= maxRing; ++r )
         {
             if( expired() )
+            {
+                if( m_met )
+                    m_met->expired = true;
+
                 return false;
+            }
 
             double   best = std::numeric_limits<double>::max();
             bool     found = false;
@@ -2314,6 +2364,68 @@ private:
         }
     }
 
+    /// What part i mostly met while a spot was looked for (m_met): "U7: mostly blocked by U1, J1
+    /// (fixed)". Only what the search ran into first at each spot: no shares, no advice. "" when it
+    /// met nothing (bigger than the board: said elsewhere).
+    std::string whyBlocked( int i, const RESULT& aRes ) const
+    {
+        const PART& p = m_parts[i];
+
+        if( m_met->expired )
+            return p.ref + ": the time ran out before a spot was found (time_limit)";
+
+        if( !m_met->ruled )
+        {
+            std::string rules = p.edgeSide >= 0 ? "edge" : "";
+
+            if( p.hasRegion )
+                rules += rules.empty() ? "region" : " and region";
+
+            // (nowhere tried at all: it is bigger than the board)
+            return !m_met->tried || rules.empty() ? std::string() : p.ref + ": no spot meets its own " + rules + " rule";
+        }
+
+        std::vector<std::pair<int, std::string>> by;
+        int                                      all = 0;
+
+        for( size_t j = 0; j < m_met->parts.size(); ++j )
+        {
+            const int n = m_met->parts[j];
+
+            if( n == 0 )
+                continue;
+
+            const std::string& ref = m_parts[j].ref;
+            const bool left = std::find( aRes.unplaced.begin(), aRes.unplaced.end(), ref ) != aRes.unplaced.end();
+            by.emplace_back( n, ref + ( left ? " (not placed either)" : m_parts[j].movable ? "" : " (fixed)" ) );
+        }
+
+        static const char* KINDS[MET::KIND_COUNT] = { "a keep-out area", "tracks / vias", "copper text or graphics" };
+
+        for( int k = 0; k < MET::KIND_COUNT; ++k )
+            by.emplace_back( m_met->kinds[k], KINDS[k] );
+
+        by.emplace_back( m_met->edge, "the board's edge" );
+
+        for( const auto& [n, what] : by )
+            all += n;
+
+        std::sort( by.begin(), by.end(), []( const auto& a, const auto& b )
+                   { return a.first != b.first ? a.first > b.first : a.second < b.second; } );
+
+        std::string list;
+
+        for( size_t k = 0; k < by.size() && k < 3; ++k )
+        {
+            if( by[k].first == 0 || by[k].first * 10 < all )     // (met now and then: not what blocks it)
+                break;
+
+            list += ( k ? ", " : "" ) + by[k].second;
+        }
+
+        return list.empty() ? std::string() : p.ref + ": mostly blocked by " + list;
+    }
+
     void legalize( RESULT& aRes )
     {
         bucketRebuild();
@@ -2426,6 +2538,9 @@ private:
             const bool startSide = m_parts[i].back;
             const int  startRot = m_parts[i].rot;
             const VECTOR2I start = target;
+            MET        metHere;
+            metHere.parts.assign( m_parts.size(), 0 );
+            m_met = &metHere;
             bool       ok = false;
             double     bestD = 0;
             VECTOR2I   bestAt;
@@ -2536,6 +2651,14 @@ private:
             m_parts[i].back = bestSide;
             m_parts[i].rot = bestRot;
             at = bestAt;
+
+            if( !ok )
+            {
+                if( std::string why = whyBlocked( i, aRes ); !why.empty() )
+                    aRes.blocked.push_back( why );
+            }
+
+            m_met = nullptr;
 
             if( cancelled() )
                 return;
@@ -2748,6 +2871,27 @@ private:
     VECTOR2I                                      m_bucketOrigin;
     int                                           m_bucketW = 1, m_bucketH = 1;
     mutable std::vector<unsigned>                 m_stamp;
+    /// What the spots tried for one part ran into, while the first placement looks for one (null
+    /// otherwise: improving does not count)
+    struct MET
+    {
+        enum KIND { KEEPOUT, TRACK, DRAWING, KIND_COUNT };
+
+        std::vector<int>   parts;                  ///< by part: spots
+        int                kinds[KIND_COUNT] = {};
+        int                edge = 0;               ///< past the outline
+        bool               tried = false;
+        bool               ruled = false;          ///< a spot within its own rules was tried
+        bool               expired = false;
+    };
+
+    // what the last free() ran into: a part, or -1 - MET::KIND (legalAt counts it)
+    void met( int j ) const { m_lastMet = j; }
+    void metKind( MET::KIND aKind ) const { m_lastMet = -1 - aKind; }
+
+    mutable int                                   m_lastMet = 0;
+
+    MET*                                          m_met = nullptr;
     mutable unsigned                              m_stampNow = 0;
     int                                           m_maxHoleGap = 0;
     int                                           m_maxEscape = 0;

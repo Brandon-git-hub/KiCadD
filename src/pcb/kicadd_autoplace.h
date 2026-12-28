@@ -166,7 +166,8 @@ struct OPTIONS
 
 enum { OBST_FRONT = 1, OBST_BACK = 2, OBST_INNER = 4,
        OBST_PADS = 8,     ///< only the pads must clear it (tracks may run between a part's pins)
-       OBST_BODY = 16 };  ///< no courtyard in it at all (an area the agent keeps free)
+       OBST_BODY = 16,    ///< no courtyard in it at all (an area the agent keeps free)
+       OBST_AREA = 32 };  ///< the board's own keep-out (what to call it, no other rule)
 
 
 struct RESULT
@@ -174,6 +175,7 @@ struct RESULT
     double                   hpwlBefore = 0;   ///< mm, nets with movable parts, before (only parts inside)
     double                   hpwlAfter = 0;    ///< mm
     std::vector<std::string> unplaced;          ///< no room left
+    std::vector<std::string> blocked;           ///< of them, what the search for a spot mostly ran into
     int                      moved = 0;
     int                      mixed = 0;         ///< placed parts in a block whose nearest neighbour is in another
     int                      mixedBefore = 0;   ///< the same before (parts on the board)

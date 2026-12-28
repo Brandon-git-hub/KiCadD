@@ -5970,8 +5970,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "Write the assembly drawing (PDF) from the board as it is now: a page for the top and, when "
                        "parts are on the bottom, one for the bottom seen from below, each with the title block and "
                        "scaled to the page. KiCad's plot of the Fab layer (outlines, reference text, pads sketched) and "
-                       "the outline; parts with no Fab drawing (LCSC / EasyEDA footprints) get their outline, pin 1 and "
-                       "reference from the courtyard; DNP parts are crossed out. values=true adds the values. dir "
+                       "the outline; parts with no Fab drawing (LCSC / EasyEDA footprints) get their outline and "
+                       "reference from the courtyard; pin 1 dotted on parts with three pins or more; DNP parts are crossed out. values=true adds the values. dir "
                        "defaults to <project>/fab (<board>-assembly.pdf), path names the file.", json::object(),
                        [&aIpc]( const json& a ) -> TOOL_RESULT
                        {

@@ -6,7 +6,7 @@ writes the assembly drawing (a page per side with parts, DNP crossed out).
 usage: python3 -I fab_e2e.py --build BUILD --demos DEMOS_DIR --work DIR
 
 BUILD: a build tree, or an installed folder (the Windows zip's bin/). """
-import argparse, csv, math, os, re, shutil, subprocess, sys, zipfile
+import argparse, csv, math, os, re, shutil, subprocess, sys, zipfile, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from m5_e2e import Mcp, Server, binaries, png_pixels
 ap = argparse.ArgumentParser(); ap.add_argument("--build", required=True); ap.add_argument("--demos", required=True)
@@ -75,13 +75,18 @@ try:
     print("      ", first)
     check(re.match(r"warning: DRC: \d+ error\(s\) \(.*\): the board would be made with them", first) is not None,
           "the moved U1's DRC errors come right after the refill")
+    head = t.split("fabrication files in ")[0]
+    n = re.search(r"warning: audit: (\d+) warning\(s\) with its default limits:\n((?:  .*\n)+)", head)
+    aud = [ln[11:] for ln in m.tool("audit", {})[1].splitlines() if ln.startswith("  warning: ")]
+    check(n is not None and int(n[1]) == len(aud) and n[2].splitlines()[0].strip() == aud[0],
+          f"audit's {len(aud)} warnings before the files: " + (n[2].splitlines()[0].strip()[:90] if n else head[:200]))
     cplf = os.path.join(fab, "pic_programmer-cpl.csv"); before = os.path.getmtime(cplf)
     err, t = m.tool("export", {"fab": {"strict": True, "refill": False}})
     print("      ", " | ".join(t.splitlines()[:3])[:200])
     check(err and "nothing written (strict)" in t and "- DRC:" in t and os.path.getmtime(cplf) == before,
           "strict: refused, the files left as they were")
     err, t = m.tool("export", {"fab": {"drc": False, "refill": False}})
-    check(not err and "DRC" not in t, "drc=false: no DRC")
+    check(not err and "DRC:" not in t and "audit: " in t, "drc=false: no DRC, audit's warnings all the same")
     m.tool("undo")
     err, t = m.tool("export", {"fab": {"strict": True}})
     print("      ", " | ".join(t.splitlines()[:3])[:200])
@@ -386,6 +391,16 @@ try:
     nb, nd = int(nb.group(1)) if nb else -1, int(nd.group(1)) if nd else 0
     check(not err and os.path.isfile(f) and open(f, "rb").read(5) == b"%PDF-" and pages(f) == (2 if nb > 0 else 1),
           f"a PDF in <project>/fab, a page per side with parts ({pages(f) if os.path.isfile(f) else 0} pages, {nb} on the bottom)")
+    # the top page's filled circles: pin 1 of the 13 parts there with three pins or more
+    data, dots = open(f, "rb").read(), []
+    for st in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+        try:
+            page = zlib.decompressobj().decompress(st[1])
+        except zlib.error:
+            continue
+        if len(page) > 3000:
+            dots.append(len(re.findall(rb"(?:^|\s)f\s*$", page, re.M)))
+    check(dots[:1] == [13], f"pin 1 dotted on every part with three pins or more, Fab drawing or not: {dots}")
     m.tool("move_footprints", {"refs": ["R1"], "flip": True})
     m.tool("pcb_set_fields", {"parts": {"R3": {"dnp": True}}})
     err, t = m.tool("export", {"assembly": {"path": "asm.pdf", "values": True}})

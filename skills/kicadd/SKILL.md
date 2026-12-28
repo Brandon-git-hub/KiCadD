@@ -77,9 +77,11 @@ jobs.
 2. `audit`: decoupling caps measured on the board, supply sources, ESD on external connectors,
    one-pin nets; on the board, silkscreen text over pads and overlapping references, nets
    without a test point, connector openings (`mouth`: which way each J* / P* / USB* opens, its
-   front's distance to the board edge it faces, the parts in front of it; "opening unknown"
-   for a footprint that does not tell, such as a pin header or a banana socket: check those by
-   eye with `board_render {view: "3d"}`; `mouth_edge_mm` / `mouth_clear_mm` make warnings). Give what you know about the power: `currents {"VIN": 2}` (A) checks
+   front's distance to the board edge it faces, the parts in front of it; a guess and "opening
+   unknown" where the footprint does not tell), track corners under 90 degrees (`track_angle`:
+   places, for you to judge). Which way a connector opens is settled by looking: `board_render
+   {view: "3d"}` together with its silkscreen; when the two disagree or do not show it, the
+   datasheet or the user (`mouth_edge_mm` / `mouth_clear_mm` make warnings). Give what you know about the power: `currents {"VIN": 2}` (A) checks
    each net's narrowest track per layer against IPC-2221; `voltages {"HV": 48}` (V; names like
    `+12V` / `3V3` are read on their own, other nets count as 0 V) checks the spacing to every
    other net against IPC-2221B table 6-1 (refill zones first). Judge the findings (a socket for
@@ -583,7 +585,7 @@ From a blank project, before placing parts:
    many connectors), else its courtyard front flush with the edge. The opening comes from that
    line, else the courtyard reaching past the pads, else the 3D model's body past them (an
    edge-launch SMA), else the pads; with none of them it is not a connector to the rule (the
-   reply says so): give `rotation` yourself. `{"J1": {"side": "left",
+   reply says so): give `rotation` yourself. From the pads it is a guess (the reply says that too). `{"J1": {"side": "left",
    "overhang": 1}}` puts the front 1 mm past the edge; `"inside": true` keeps it inside. The
    reply's `edge:` lines say which way each went and why; check flush ones against the
    connector's datasheet (the enclosure decides the real overhang).
@@ -824,7 +826,7 @@ includes unsaved edits).
 ## Manufacturing (JLCPCB)
 
 1. `refill_zones` and a clean `run_drc` (or the user's agreement on what remains).
-   `export {fab: {}}` runs the DRC itself and puts the error count first; `strict=true` writes
+   `export {fab: {}}` runs the DRC itself and puts the error count first, then audit's warnings; `strict=true` writes
    nothing while there are DRC errors, a reference twice or parts off the board.
 2. Silkscreen: `silk_tidy dry_run=true` lists references over pads, over each other or off the
    board and where they would go; `silk_tidy` moves them (one undo), then `board_render
@@ -836,7 +838,8 @@ includes unsaved edits).
    `exclude_from_bom` (they leave both BOM and CPL).
 4. `export {fab: {}}`: Gerbers, drill, the upload zip, BOM and CPL in JLCPCB's columns, from the
    design in memory. Read its notes: BOM lines without an LCSC number, through-hole parts in
-   the CPL, rotations to check in JLCPCB's preview.
+   the CPL, rotations to check in JLCPCB's preview. Pass on what the DRC and `audit` still warn
+   about, with the numbers: what may stay is the user's decision.
 5. The schematic for the documents or a review: `export {schematic_pdf: {}}` (every sheet in one PDF,
    unsaved edits included; default `<project>/<schematic>.pdf`).
 6. The assembly drawing for the assembler: `export {assembly: {}}` (a PDF in `<project>/fab`: the top,
