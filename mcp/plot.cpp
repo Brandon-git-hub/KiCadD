@@ -7,15 +7,14 @@
 #include "plot.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <map>
 #include <mutex>
-#include <tuple>
 #include <utility>
 
 #include <zlib.h>
@@ -79,55 +78,79 @@ struct RGB
     uint8_t r, g, b;
 };
 
-// a colour-blind safe palette (Okabe-Ito without the yellow, which is lost on white)
-const RGB PALETTE[] = { { 0, 114, 178 },  { 213, 94, 0 },   { 0, 158, 115 }, { 204, 121, 167 },
-                        { 86, 180, 233 }, { 230, 159, 0 }, { 60, 60, 60 } };
-const RGB INK = { 40, 40, 40 }, GRID = { 228, 228, 228 }, FRAME = { 150, 150, 150 }, LIMIT = { 200, 30, 30 };
+// told apart with colour blindness too, in this order
+const RGB PALETTE[] = { { 37, 125, 224 }, { 244, 114, 48 },  { 0, 184, 148 }, { 242, 166, 0 },
+                        { 238, 127, 172 }, { 0, 138, 23 }, { 106, 76, 226 } };
+const RGB INK = { 25, 25, 25 }, INK2 = { 102, 102, 102 }, GRID = { 222, 222, 222 }, MINOR = { 241, 241, 241 },
+          FRAME = { 194, 194, 194 }, PAPER = { 255, 255, 255 };
+
+using POINTS = std::vector<std::pair<double, double>>;
 
 
 struct GLYPH
 {
-    double                                          advance = 0;
-    std::vector<std::vector<std::pair<double, double>>> strokes;
+    double              advance = 0;
+    std::vector<POINTS> contours;   ///< 1 to the em, Y down
 };
 
 
-const std::map<char32_t, GLYPH>& glyphs()
+const std::map<char32_t, GLYPH>& glyphs( bool aBold )
 {
-    static std::map<char32_t, GLYPH> g = []
+    auto load = []( const FONT_DEF* aDef, size_t aCount )
     {
         std::map<char32_t, GLYPH> out;
 
-        for( const auto& [cp, def] : PLOT_FONT )
+        for( size_t k = 0; k < aCount; ++k )
         {
             GLYPH       gl;
-            std::string s = def;
+            const char* p = aDef[k].path;
+            gl.advance = aDef[k].advance / 1000.0;
 
-            if( s.size() < 2 )
-                continue;
-
-            const double start = ( s[0] - 'R' ) / 21.0, end = ( s[1] - 'R' ) / 21.0;
-            gl.advance = end - start;
-            gl.strokes.emplace_back();
-
-            for( size_t i = 2; i + 1 < s.size(); i += 2 )
+            auto point = [&p]() -> std::pair<double, double>
             {
-                if( s[i] == ' ' && s[i + 1] == 'R' )
-                {
-                    gl.strokes.emplace_back();
-                    continue;
-                }
+                char*  end = nullptr;
+                long   x = std::strtol( p, &end, 10 );
+                long   y = std::strtol( end, &end, 10 );
+                p = end;
+                return { x / 1000.0, -y / 1000.0 };
+            };
 
-                gl.strokes.back().emplace_back( ( s[i] - 'R' ) / 21.0 - start, ( s[i + 1] - 'R' - 8 ) / 21.0 );
+            while( *p )
+            {
+                const char op = *p++;
+
+                if( op == 'M' )
+                {
+                    gl.contours.push_back( { point() } );
+                }
+                else if( op == 'L' )
+                {
+                    gl.contours.back().push_back( point() );
+                }
+                else
+                {
+                    const auto [ax, ay] = gl.contours.back().back();
+                    const auto [bx, by] = point();
+                    const auto [cx, cy] = point();
+
+                    for( int i = 1; i <= 6; ++i )
+                    {
+                        const double t = i / 6.0, u = 1 - t;
+                        gl.contours.back().emplace_back( u * u * ax + 2 * u * t * bx + t * t * cx,
+                                                         u * u * ay + 2 * u * t * by + t * t * cy );
+                    }
+                }
             }
 
-            out[cp] = std::move( gl );
+            out[aDef[k].cp] = std::move( gl );
         }
 
         return out;
-    }();
+    };
 
-    return g;
+    static const std::map<char32_t, GLYPH> regular = load( PLOT_FONT, std::size( PLOT_FONT ) );
+    static const std::map<char32_t, GLYPH> bold = load( PLOT_FONT_BOLD, std::size( PLOT_FONT_BOLD ) );
+    return aBold ? bold : regular;
 }
 
 
@@ -165,81 +188,175 @@ std::u32string decode( const std::string& aText )
 }
 
 
+/// Drawn in the chart's own units (960 wide); aScale pixels to the unit.
 class RASTER
 {
 public:
-    RASTER( int aW, int aH ) : w( aW ), h( aH ), rgb( size_t( aW ) * aH * 3, 255 ), cov( size_t( aW ) * aH, 0.f ) { unclip(); }
+    RASTER( int aW, int aH, double aScale ) :
+            k( aScale ), w( (int) std::lround( aW * aScale ) ), h( (int) std::lround( aH * aScale ) ), rgb( size_t( w ) * h * 3, 255 ),
+            cov( size_t( w ) * h, 0.f )
+    {
+        unclip();
+    }
 
-    void fill( int x0, int y0, int x1, int y1, RGB c )
+    void fill( double x0, double y0, double x1, double y1, RGB c, double aAlpha = 1 )
+    {
+        for( int y = std::max( 0, px( y0 ) ); y < std::min( h, px( y1 ) ); ++y )
+            for( int x = std::max( 0, px( x0 ) ); x < std::min( w, px( x1 ) ); ++x )
+                put( x, y, c, aAlpha );
+    }
+
+    /// hairlines, on whole pixels
+    void hline( double x0, double x1, double y, RGB c ) { rule( px( x0 ), px( y ), px( x1 ) + hair(), px( y ) + hair(), c ); }
+    void vline( double x, double y0, double y1, RGB c ) { rule( px( x ), px( y0 ), px( x ) + hair(), px( y1 ) + hair(), c ); }
+
+    /// a polyline, antialiased, aWidth units, inside the clip
+    void stroke( const POINTS& aPts, double aWidth, RGB aColor, double aAlpha, bool aDashed = false )
+    {
+        if( aPts.size() < 2 )
+            return;
+
+        if( !aDashed )
+        {
+            solid( aPts, aWidth, aColor, aAlpha );
+            return;
+        }
+
+        // 6 on, 4 off, along the line
+        const double on = 6, period = 10;
+        double       along = 0;
+        POINTS       run;
+
+        for( size_t i = 1; i < aPts.size(); ++i )
+        {
+            auto [x0, y0] = aPts[i - 1];
+            auto [x1, y1] = aPts[i];
+            double len = std::hypot( x1 - x0, y1 - y0 );
+            double t = 0;
+
+            while( t < len )
+            {
+                double phase = std::fmod( along, period );
+                double step = std::max( std::min( len - t, phase < on ? on - phase : period - phase ), 1e-9 );
+                std::pair<double, double> a{ x0 + ( x1 - x0 ) * t / len, y0 + ( y1 - y0 ) * t / len };
+                std::pair<double, double> b{ x0 + ( x1 - x0 ) * ( t + step ) / len, y0 + ( y1 - y0 ) * ( t + step ) / len };
+
+                if( phase < on )
+                {
+                    if( run.empty() )
+                        run.push_back( a );
+
+                    run.push_back( b );
+                }
+                else if( !run.empty() )
+                {
+                    solid( run, aWidth, aColor, aAlpha );
+                    run.clear();
+                }
+
+                t += step;
+                along += step;
+            }
+        }
+
+        solid( run, aWidth, aColor, aAlpha );
+    }
+
+    void dot( double x, double y, double r, RGB aColor ) { solid( { { x, y }, { x, y } }, 2 * r, aColor, 1 ); }
+
+    double measure( const std::string& aText, double aSize, bool aBold = false ) const
+    {
+        double width = 0;
+
+        for( char32_t c : decode( aText ) )
+            width += glyph( c, aBold ).advance * aSize;
+
+        return width;
+    }
+
+    /// text with its baseline at y; anchor 0 left, 0.5 centre, 1 right; aUp: reading upwards
+    double text( const std::string& aText, double x, double y, double aSize, RGB aColor, double aAnchor = 0, bool aBold = false, bool aUp = false )
+    {
+        const double width = measure( aText, aSize, aBold );
+        double       pen = -width * aAnchor;
+
+        for( char32_t c : decode( aText ) )
+        {
+            const GLYPH&        gl = glyph( c, aBold );
+            std::vector<POINTS> outline = gl.contours;
+
+            for( POINTS& contour : outline )
+            {
+                for( auto& [gx, gy] : contour )
+                {
+                    const double along = pen + gx * aSize, across = gy * aSize;
+                    gx = ( aUp ? x + across : x + along ) * k;
+                    gy = ( aUp ? y - along : y + across ) * k;
+                }
+            }
+
+            fillOutline( outline, aColor );
+            pen += gl.advance * aSize;
+        }
+
+        return width;
+    }
+
+    void clip( double x0, double y0, double x1, double y1 )
+    {
+        clipX0 = std::max( 0, px( x0 ) );
+        clipY0 = std::max( 0, px( y0 ) );
+        clipX1 = std::min( w, px( x1 ) );
+        clipY1 = std::min( h, px( y1 ) );
+    }
+
+    void unclip()
+    {
+        clipX0 = clipY0 = 0;
+        clipX1 = w;
+        clipY1 = h;
+    }
+
+    std::string png() const { return EncodePng( w, h, rgb.data() ); }
+
+    const double k;
+    const int    w, h;   ///< pixels
+
+private:
+    int px( double v ) const { return (int) std::lround( v * k ); }
+    int hair() const { return std::max( 1, (int) std::lround( k * 0.75 ) ); }
+
+    static const GLYPH& glyph( char32_t c, bool aBold )
+    {
+        const auto& g = glyphs( aBold );
+        auto        it = g.find( c );
+        return it == g.end() ? g.at( U'?' ) : it->second;
+    }
+
+    void rule( int x0, int y0, int x1, int y1, RGB c )
     {
         for( int y = std::max( 0, y0 ); y < std::min( h, y1 ); ++y )
             for( int x = std::max( 0, x0 ); x < std::min( w, x1 ); ++x )
                 put( x, y, c, 1 );
     }
 
-    /// a polyline, antialiased, aWidth px, inside the clip
-    void stroke( const std::vector<std::pair<double, double>>& aPts, double aWidth, RGB aColor, double aAlpha, bool aDashed = false )
+    void solid( const POINTS& aPts, double aWidth, RGB aColor, double aAlpha )
     {
-        if( aPts.size() < 2 )
-            return;
-
-        if( aDashed )
-        {
-            // 7 px on, 5 off, along the line
-            double                                     along = 0;
-            std::vector<std::pair<double, double>> run;
-
-            for( size_t i = 1; i < aPts.size(); ++i )
-            {
-                auto [x0, y0] = aPts[i - 1];
-                auto [x1, y1] = aPts[i];
-                double len = std::hypot( x1 - x0, y1 - y0 );
-                double t = 0;
-
-                while( t < len )
-                {
-                    double phase = std::fmod( along, 12.0 );
-                    double step = std::min( len - t, phase < 7 ? 7 - phase : 12 - phase );
-                    std::pair<double, double> a{ x0 + ( x1 - x0 ) * t / len, y0 + ( y1 - y0 ) * t / len };
-                    std::pair<double, double> b{ x0 + ( x1 - x0 ) * ( t + step ) / len, y0 + ( y1 - y0 ) * ( t + step ) / len };
-
-                    if( phase < 7 )
-                    {
-                        if( run.empty() )
-                            run.push_back( a );
-
-                        run.push_back( b );
-                    }
-                    else if( !run.empty() )
-                    {
-                        stroke( run, aWidth, aColor, aAlpha );
-                        run.clear();
-                    }
-
-                    t += std::max( step, 1e-9 );
-                    along += std::max( step, 1e-9 );
-                }
-            }
-
-            stroke( run, aWidth, aColor, aAlpha );
-            return;
-        }
-
-        const double r = aWidth / 2;
+        const double r = aWidth * k / 2;
         int          bx0 = w, by0 = h, bx1 = -1, by1 = -1;
 
         for( size_t i = 1; i < aPts.size(); ++i )
         {
-            auto [x0, y0] = aPts[i - 1];
-            auto [x1, y1] = aPts[i];
+            const double x0 = aPts[i - 1].first * k, y0 = aPts[i - 1].second * k, x1 = aPts[i].first * k, y1 = aPts[i].second * k;
 
             if( !std::isfinite( x0 ) || !std::isfinite( y0 ) || !std::isfinite( x1 ) || !std::isfinite( y1 ) )
                 continue;
 
-            int ix0 = std::max( clipX0, (int) std::floor( std::min( x0, x1 ) - r - 1 ) );
-            int ix1 = std::min( clipX1, (int) std::ceil( std::max( x0, x1 ) + r + 1 ) );
-            int iy0 = std::max( clipY0, (int) std::floor( std::min( y0, y1 ) - r - 1 ) );
-            int iy1 = std::min( clipY1, (int) std::ceil( std::max( y0, y1 ) + r + 1 ) );
+            // (clamped as doubles: a value far off the axis does not fit an int)
+            int ix0 = (int) std::clamp( std::floor( std::min( x0, x1 ) - r - 1 ), (double) clipX0, (double) clipX1 );
+            int ix1 = (int) std::clamp( std::ceil( std::max( x0, x1 ) + r + 1 ), (double) clipX0, (double) clipX1 );
+            int iy0 = (int) std::clamp( std::floor( std::min( y0, y1 ) - r - 1 ), (double) clipY0, (double) clipY1 );
+            int iy1 = (int) std::clamp( std::ceil( std::max( y0, y1 ) + r + 1 ), (double) clipY0, (double) clipY1 );
 
             if( ix0 >= ix1 || iy0 >= iy1 )
                 continue;
@@ -250,9 +367,9 @@ public:
             {
                 for( int x = ix0; x < ix1; ++x )
                 {
-                    double px = x + 0.5 - x0, py = y + 0.5 - y0;
-                    double t = l2 > 0 ? std::clamp( ( px * dx + py * dy ) / l2, 0.0, 1.0 ) : 0;
-                    double d = std::hypot( px - t * dx, py - t * dy );
+                    double qx = x + 0.5 - x0, qy = y + 0.5 - y0;
+                    double t = l2 > 0 ? std::clamp( ( qx * dx + qy * dy ) / l2, 0.0, 1.0 ) : 0;
+                    double d = std::hypot( qx - t * dx, qy - t * dy );
                     float  a = (float) std::clamp( r + 0.5 - d, 0.0, 1.0 );
 
                     if( a > 0 )
@@ -284,82 +401,104 @@ public:
         }
     }
 
-    double measure( const std::string& aText, double aSize ) const
+    /// closed contours in pixels, filled: each edge adds its signed area to the pixels it crosses,
+    /// a running sum along the row gives the coverage
+    void fillOutline( const std::vector<POINTS>& aContours, RGB aColor )
     {
-        const auto& g = glyphs();
-        double      width = 0;
+        double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
 
-        for( char32_t c : decode( aText ) )
+        for( const POINTS& c : aContours )
         {
-            auto it = g.find( c );
-            width += ( it == g.end() ? g.at( U'?' ).advance : it->second.advance ) * aSize;
-        }
-
-        return width;
-    }
-
-    /// text with its baseline at y; anchor 0 left, 0.5 centre, 1 right
-    double text( const std::string& aText, double x, double y, double aSize, RGB aColor, double aAnchor = 0 )
-    {
-        const auto&    g = glyphs();
-        std::u32string s = decode( aText );
-        double         width = 0;
-
-        for( char32_t c : s )
-        {
-            auto it = g.find( c );
-            width += ( it == g.end() ? g.at( U'?' ).advance : it->second.advance ) * aSize;
-        }
-
-        double pen = x - width * aAnchor;
-        int    sx0 = clipX0, sy0 = clipY0, sx1 = clipX1, sy1 = clipY1;
-        clipX0 = clipY0 = 0;
-        clipX1 = w;
-        clipY1 = h;
-
-        for( char32_t c : s )
-        {
-            auto         it = g.find( c );
-            const GLYPH& gl = it == g.end() ? g.at( U'?' ) : it->second;
-
-            for( const auto& st : gl.strokes )
+            for( auto [x, y] : c )
             {
-                std::vector<std::pair<double, double>> pts;
+                x0 = std::min( x0, x );
+                y0 = std::min( y0, y );
+                x1 = std::max( x1, x );
+                y1 = std::max( y1, y );
+            }
+        }
 
-                for( auto [gx, gy] : st )
-                    pts.emplace_back( pen + gx * aSize, y + gy * aSize );
+        if( x0 > x1 || x1 < 0 || y1 < 0 || x0 > w || y0 > h )
+            return;
 
-                stroke( pts, std::max( 1.0, aSize / 9 ), aColor, 1 );
+        const int          ox = (int) std::floor( x0 ), oy = (int) std::floor( y0 );
+        const int          bw = (int) std::ceil( x1 ) - ox + 3, bh = (int) std::ceil( y1 ) - oy + 1;
+        std::vector<float> acc( size_t( bw ) * bh, 0.f );
+
+        auto edge = [&]( double ax, double ay, double bx, double by )
+        {
+            if( ay == by )
+                return;
+
+            const double dir = ay < by ? 1 : -1;
+
+            if( ay > by )
+            {
+                std::swap( ax, bx );
+                std::swap( ay, by );
             }
 
-            pen += gl.advance * aSize;
+            const double slope = ( bx - ax ) / ( by - ay );
+            double       x = ax;
+
+            for( int row = (int) ay; row < bh && row < by; ++row )
+            {
+                const double dy = std::min( row + 1.0, by ) - std::max( (double) row, ay );
+                const double next = x + slope * dy, d = dy * dir;
+                const double lo = std::min( x, next ), hi = std::max( x, next );
+                const int    first = (int) lo, last = std::max( first + 1, (int) std::ceil( hi ) );
+                float*       a = &acc[size_t( row ) * bw];
+                double       before = 0;   // the edge's area share left of each pixel's right side
+
+                for( int i = first; i < last; ++i )
+                {
+                    // mean over the crossed height of the part of pixel i to the right of the edge
+                    double part;
+
+                    if( hi - lo < 1e-9 )
+                    {
+                        part = i + 1 - lo;
+                    }
+                    else
+                    {
+                        const double from = std::max( lo, (double) i ), to = std::min( hi, i + 1.0 );
+                        part = ( ( from - lo ) + ( to - from ) * ( i + 1 - ( from + to ) / 2 ) ) / ( hi - lo );
+                    }
+
+                    a[i] += (float) ( d * ( part - before ) );
+                    before = part;
+                }
+
+                a[last] += (float) ( d * ( 1 - before ) );
+                x = next;
+            }
+        };
+
+        for( const POINTS& c : aContours )
+        {
+            for( size_t i = 0; i < c.size(); ++i )
+            {
+                const auto& p = c[i];
+                const auto& q = c[( i + 1 ) % c.size()];
+                edge( p.first - ox, p.second - oy, q.first - ox, q.second - oy );
+            }
         }
 
-        clipX0 = sx0;
-        clipY0 = sy0;
-        clipX1 = sx1;
-        clipY1 = sy1;
-        return width;
+        for( int y = 0; y < bh; ++y )
+        {
+            float sum = 0;
+
+            for( int x = 0; x < bw; ++x )
+            {
+                sum += acc[size_t( y ) * bw + x];
+                put( ox + x, oy + y, aColor, std::min( 1.f, std::fabs( sum ) ) );
+            }
+        }
     }
 
-    void clip( int x0, int y0, int x1, int y1 )
-    {
-        clipX0 = std::max( 0, x0 );
-        clipY0 = std::max( 0, y0 );
-        clipX1 = std::min( w, x1 );
-        clipY1 = std::min( h, y1 );
-    }
-
-    void unclip() { clip( 0, 0, w, h ); }
-
-    std::string png() const { return EncodePng( w, h, rgb.data() ); }
-
-    const int w, h;
-
-private:
     void put( int x, int y, RGB c, double a )
     {
-        if( x < 0 || y < 0 || x >= w || y >= h || a <= 0 )
+        if( x < 0 || y < 0 || x >= w || y >= h || a <= 0.002 )
             return;
 
         uint8_t* p = &rgb[( size_t( y ) * w + x ) * 3];
@@ -370,7 +509,7 @@ private:
 
     std::vector<uint8_t> rgb;
     std::vector<float>   cov;
-    int                  clipX0 = 0, clipY0 = 0, clipX1 = 1 << 30, clipY1 = 1 << 30;
+    int                  clipX0 = 0, clipY0 = 0, clipX1 = 0, clipY1 = 0;
 };
 
 
@@ -389,6 +528,25 @@ struct AXIS
     {
         double t = log ? ( std::log10( v ) - std::log10( lo ) ) / ( std::log10( hi ) - std::log10( lo ) ) : ( v - lo ) / ( hi - lo );
         return a0 + t * ( a1 - a0 );
+    }
+
+    /// the 2..9 between a log axis's decades
+    std::vector<double> minor() const
+    {
+        std::vector<double> out;
+
+        for( int d = (int) std::floor( std::log10( lo ) ); log && d <= (int) std::floor( std::log10( hi ) ); ++d )
+        {
+            for( int m = 2; m <= 9; ++m )
+            {
+                const double v = m * std::pow( 10.0, d );
+
+                if( v > lo && v < hi )
+                    out.push_back( v );
+            }
+        }
+
+        return out;
     }
 
     /// (value, labelled)
@@ -530,16 +688,110 @@ std::string Tick( double aValue, const std::string& aUnit, double aStep )
 }
 
 
+namespace
+{
+
+/// an axis's name when the tool gives none
+std::string quantity( const std::string& aUnit )
+{
+    static const std::map<std::string, std::string> NAMES = { { "Hz", "Frequency" }, { "s", "Time" },      { "V", "Voltage" },
+                                                              { "A", "Current" },    { "Ω", "Impedance" }, { "dB", "Magnitude" },
+                                                              { "°", "Phase" } };
+    auto it = NAMES.find( aUnit );
+    return it == NAMES.end() ? std::string() : it->second;
+}
+
+
+/// one name in the legend above a panel
+struct KEY
+{
+    std::string label;
+    RGB         color;
+    bool        faint = false, dashed = false;
+    double      x = 0;
+    int         row = 0;
+};
+
+const double TEXT = 12, KEY_LINE = 22, KEY_ROW = 19;
+
+
+/// the panel's legend laid out in rows between x0 and x1, three at most ("+4 more")
+std::vector<KEY> legend( const PANEL& aPanel, const RASTER& aImg, double x0, double x1 )
+{
+    std::vector<KEY> keys;
+    double           x = x0;
+    int              row = 0;
+    size_t           skipped = 0;
+
+    for( size_t si = 0; si < aPanel.series.size(); ++si )
+    {
+        const SERIES& s = aPanel.series[si];
+
+        if( s.label.empty() )
+            continue;
+
+        const double width = KEY_LINE + 7 + aImg.measure( s.label, TEXT );
+
+        if( x > x0 && x + width > x1 )
+        {
+            x = x0;
+            row++;
+        }
+
+        if( row > 2 || ( row == 2 && x + width > x1 - 70 ) )
+        {
+            skipped++;
+            continue;
+        }
+
+        keys.push_back( { s.label, PALETTE[( s.color >= 0 ? s.color : (int) si ) % std::size( PALETTE )], s.faint, s.dashed, x, row } );
+        x += width + 22;
+    }
+
+    if( skipped )
+        keys.push_back( { "+" + std::to_string( skipped ) + " more", PAPER, false, false, x1 - 70 - KEY_LINE, 2 } );
+
+    return keys;
+}
+
+
+/// pixels to the unit: 1 for the agent (an image's size is its cost); KICADD_PLOT_SCALE for
+/// pictures meant for people
+double plotScale()
+{
+    const char* e = std::getenv( "KICADD_PLOT_SCALE" );
+    const double k = e ? std::atof( e ) : 1;
+    return k >= 1 && k <= 4 ? k : 1;
+}
+
+} // namespace
+
+
 std::string Png( const CHART& aChart )
 {
     if( aChart.panels.empty() )
         return {};
 
-    const int left = 86, right = 36, top = aChart.title.empty() ? 14 : 40, gap = 22, bottom = 46;
-    const int W = std::clamp( aChart.width, 320, 2400 );
-    const int H = top + (int) aChart.panels.size() * aChart.panelHeight + ( (int) aChart.panels.size() - 1 ) * gap + bottom;
-    RASTER    img( W, H );
-    const int x0 = left, x1 = W - right;
+    const int    W = std::clamp( aChart.width, 320, 2400 );
+    const double left = 88, right = 28, top = aChart.title.empty() ? 12 : 42, gap = 20, bottom = 52;
+    const double x0 = left, x1 = W - right;
+    const double scale = plotScale();
+    std::vector<std::vector<KEY>> keys;
+    double                        height = top + bottom + gap * ( aChart.panels.size() - 1.0 );
+
+    auto keysHeight = []( const std::vector<KEY>& aKeys ) { return aKeys.empty() ? 0.0 : ( aKeys.back().row + 1 ) * KEY_ROW + 6; };
+
+    {
+        const RASTER ruler( 1, 1, 1 );
+
+        for( const PANEL& p : aChart.panels )
+        {
+            keys.push_back( legend( p, ruler, x0, x1 ) );
+            height += keysHeight( keys.back() ) + aChart.panelHeight;
+        }
+    }
+
+    RASTER img( W, (int) std::ceil( height ), scale );
 
     // the shared x axis
     std::vector<double> xs;
@@ -551,12 +803,25 @@ std::string Png( const CHART& aChart )
     AXIS xa = range( xs, aChart.logX, 0 );
 
     if( !aChart.title.empty() )
-        img.text( aChart.title, x0, 26, 15, INK );
+        img.text( aChart.title, x0, 26, 16, INK, 0, true );
+
+    double y0 = top;
 
     for( size_t pi = 0; pi < aChart.panels.size(); ++pi )
     {
         const PANEL& p = aChart.panels[pi];
-        const int    y0 = top + (int) pi * ( aChart.panelHeight + gap ), y1 = y0 + aChart.panelHeight;
+
+        for( const KEY& key : keys[pi] )
+        {
+            const double ky = y0 + key.row * KEY_ROW + 8;
+            img.stroke( { { key.x, ky }, { key.x + KEY_LINE, ky } }, key.faint ? 1.4 : 2.2, key.faint ? lighter( key.color, 0.35 ) : key.color, 1,
+                        key.dashed );
+            img.text( key.label, key.x + KEY_LINE + 7, ky + 4.3, TEXT, INK );
+        }
+
+        y0 += keysHeight( keys[pi] );
+
+        const double        y1 = y0 + aChart.panelHeight;
         std::vector<double> ys;
 
         for( const SERIES& s : p.series )
@@ -576,39 +841,54 @@ std::string Png( const CHART& aChart )
         // grid and ticks; a linear axis's labels as precise as its step
         auto stepOf = []( const AXIS& aAx, const std::vector<std::pair<double, bool>>& aT )
         { return !aAx.log && aT.size() > 1 ? std::fabs( aT[1].first - aT[0].first ) : 0.0; };
-        const auto xt = xa.ticks(), yt = ya.ticks();
+        const auto   xt = xa.ticks(), yt = ya.ticks();
         const double xStep = stepOf( xa, xt ), yStep = stepOf( ya, yt );
+
+        // (only where they stand clear of each other: a decade 40 or more wide)
+        if( xa.log && std::fabs( xa.map( xa.lo * 10, x0, x1 ) - x0 ) >= 40 )
+        {
+            for( double v : xa.minor() )
+                img.vline( xa.map( v, x0, x1 ), y0, y1, MINOR );
+        }
+
+        if( ya.log && std::fabs( ya.map( ya.lo * 10, y1, y0 ) - y1 ) >= 40 )
+        {
+            for( double v : ya.minor() )
+                img.hline( x0, x1, ya.map( v, y1, y0 ), MINOR );
+        }
 
         for( auto [v, lab] : xt )
         {
-            double x = xa.map( v, x0, x1 );
-            img.fill( (int) std::lround( x ), y0, (int) std::lround( x ) + 1, y1, GRID );
+            const double x = xa.map( v, x0, x1 );
+            img.vline( x, y0, y1, GRID );
 
             if( lab && pi + 1 == aChart.panels.size() )
-                img.text( Tick( v, aChart.xUnit, xStep ), x, y1 + 18, 11, INK, 0.5 );
+                img.text( Tick( v, aChart.xUnit, xStep ), x, y1 + 18, TEXT, INK2, 0.5 );
         }
 
         for( auto [v, lab] : yt )
         {
-            double y = ya.map( v, y1, y0 );
-            img.fill( x0, (int) std::lround( y ), x1, (int) std::lround( y ) + 1, GRID );
+            const double y = ya.map( v, y1, y0 );
+            img.hline( x0, x1, y, GRID );
 
             if( lab )
-                img.text( Tick( v, p.yUnit, yStep ), x0 - 6, y + 4, 11, INK, 1 );
+                img.text( Tick( v, p.yUnit, yStep ), x0 - 8, y + 4.3, TEXT, INK2, 1 );
         }
 
-        img.fill( x0, y0, x1, y0 + 1, FRAME );
-        img.fill( x0, y1, x1, y1 + 1, FRAME );
-        img.fill( x0, y0, x0 + 1, y1, FRAME );
-        img.fill( x1, y0, x1 + 1, y1 + 1, FRAME );
+        img.hline( x0, x1, y1, FRAME );
+        img.vline( x0, y0, y1, FRAME );
+        img.text( p.yLabel.empty() ? quantity( p.yUnit ) : p.yLabel, 18, ( y0 + y1 ) / 2, TEXT, INK2, 0.5, false, true );
 
-        img.clip( x0 + 1, y0 + 1, x1, y1 );
-        std::vector<std::pair<double, double>> drawn;   // every point drawn (where the legend goes)
+        if( pi + 1 == aChart.panels.size() )
+            img.text( aChart.xLabel.empty() ? quantity( aChart.xUnit ) : aChart.xLabel, ( x0 + x1 ) / 2, y1 + 40, TEXT, INK2, 0.5 );
+
+        img.clip( x0, y0, x1 + 1, y1 + 1 );
+        POINTS drawn;   // the lines, a point every few units (labels keep off them)
 
         if( p.limit )
         {
             double y = ya.map( *p.limit, y1, y0 );
-            img.stroke( { { x0, y }, { x1, y } }, 1.5, LIMIT, 0.9, true );
+            img.stroke( { { x0, y }, { x1, y } }, 1.5, INK2, 1, true );
         }
 
         // faint ones under the others
@@ -621,12 +901,12 @@ std::string Png( const CHART& aChart )
                 if( s.faint != ( pass == 0 ) )
                     continue;
 
-                const RGB col = PALETTE[( s.color >= 0 ? s.color : (int) si ) % std::size( PALETTE )];
-                std::vector<std::pair<double, double>> pts;
+                const RGB    col = PALETTE[( s.color >= 0 ? s.color : (int) si ) % std::size( PALETTE )];
+                POINTS       pts;
                 const size_t n = std::min( s.x.size(), s.y.size() );
 
                 // many more points than pixels: each pixel column's first, min, max and last
-                if( n > size_t( 4 * ( x1 - x0 ) ) )
+                if( n > size_t( 4 * ( x1 - x0 ) * scale ) )
                 {
                     int    col0 = -1;
                     double fy = 0, mn = 0, mx = 0, ly = 0, cx = 0;
@@ -648,31 +928,31 @@ std::string Png( const CHART& aChart )
                         if( ( xa.log && s.x[i] <= 0 ) || ( ya.log && s.y[i] <= 0 ) || !std::isfinite( s.y[i] ) )
                             continue;
 
-                        double px = xa.map( s.x[i], x0, x1 ), py = ya.map( s.y[i], y1, y0 );
-                        int    c = (int) px;
+                        double qx = xa.map( s.x[i], x0, x1 ), qy = ya.map( s.y[i], y1, y0 );
+                        int    c = (int) ( qx * scale );
 
                         if( c != col0 )
                         {
                             flush();
                             col0 = c;
-                            cx = px;
-                            fy = mn = mx = ly = py;
+                            cx = qx;
+                            fy = mn = mx = ly = qy;
                             imn = imx = i;
                         }
 
-                        if( py < mn )
+                        if( qy < mn )
                         {
-                            mn = py;
+                            mn = qy;
                             imn = i;
                         }
 
-                        if( py > mx )
+                        if( qy > mx )
                         {
-                            mx = py;
+                            mx = qy;
                             imx = i;
                         }
 
-                        ly = py;
+                        ly = qy;
                     }
 
                     flush();
@@ -692,76 +972,77 @@ std::string Png( const CHART& aChart )
                 if( pts.size() == 1 )
                     pts.push_back( { pts[0].first + 2, pts[0].second } );
 
-                img.stroke( pts, s.faint ? 1.2 : 2.0, s.faint ? lighter( col, 0.35 ) : col, s.faint ? 0.8 : 1, s.dashed );
-                drawn.insert( drawn.end(), pts.begin(), pts.end() );
+                img.stroke( pts, s.faint ? 1.4 : 2.0, s.faint ? lighter( col, 0.35 ) : col, s.faint ? 0.85 : 1, s.dashed );
+
+                for( size_t i = 1; i < pts.size(); ++i )
+                {
+                    const double dx = pts[i].first - pts[i - 1].first, dy = pts[i].second - pts[i - 1].second;
+                    const int    steps = (int) std::clamp( std::hypot( dx, dy ) / 4, 1.0, 1000.0 );
+
+                    for( int t = 0; t < steps; ++t )
+                        drawn.emplace_back( pts[i - 1].first + dx * t / steps, pts[i - 1].second + dy * t / steps );
+                }
             }
         }
 
         img.unclip();
 
-        // legend: in the corner with the least of the lines under it, one row per labelled series
-        // (and the limit)
-        std::vector<std::tuple<std::string, RGB, bool, bool>> rows;
-
-        for( size_t si = 0; si < p.series.size(); ++si )
+        // a text at the place (left end, baseline) with the least of the lines under it, the first
+        // of equals; inside the panel
+        auto place = [&]( const std::string& aText, const POINTS& aPlaces, RGB aColor )
         {
-            const SERIES& s = p.series[si];
+            const double tw = img.measure( aText, TEXT );
+            size_t       least = SIZE_MAX;
+            double       bx = 0, by = 0;
 
-            if( !s.label.empty() )
-                rows.emplace_back( s.label, PALETTE[( s.color >= 0 ? s.color : (int) si ) % std::size( PALETTE )], s.faint, s.dashed );
-        }
-
-        if( p.limit && !p.limitLabel.empty() )
-            rows.emplace_back( p.limitLabel, LIMIT, false, true );
-
-        if( !rows.empty() )
-        {
-            double widest = 0;
-
-            for( const auto& row : rows )
-                widest = std::max( widest, img.measure( std::get<0>( row ), 11 ) );
-
-            const int boxH = std::min( (int) rows.size() * 16 + 8, y1 - y0 - 8 );
-            const int boxW = (int) widest + 44;
-            int       bx1 = x1 - 4, by0 = y0 + 4;
-            size_t    least = SIZE_MAX;
-
-            // top right, top left, bottom right, bottom left: the first with the fewest points
-            for( auto [rx, ty] : { std::pair{ true, true }, { false, true }, { true, false }, { false, false } } )
+            for( auto [tx, ty] : aPlaces )
             {
-                const int cx1 = rx ? x1 - 4 : x0 + 4 + boxW, cy0 = ty ? y0 + 4 : y1 - 4 - boxH;
-                size_t    n = 0;
+                size_t n = 0;
 
-                for( auto [px, py] : drawn )
+                if( tx < x0 + 2 || tx + tw > x1 - 2 || ty - TEXT < y0 + 1 || ty + 4 > y1 - 1 )
+                    n += 1000000;
+
+                for( auto [qx, qy] : drawn )
                 {
-                    if( px >= cx1 - boxW - 4 && px <= cx1 + 4 && py >= cy0 - 4 && py <= cy0 + boxH + 4 )
+                    if( qx >= tx - 3 && qx <= tx + tw + 3 && qy >= ty - TEXT && qy <= ty + 4 )
                         n++;
                 }
 
                 if( n < least )
                 {
                     least = n;
-                    bx1 = cx1;
-                    by0 = cy0;
+                    bx = tx;
+                    by = ty;
                 }
             }
 
-            img.fill( bx1 - boxW, by0, bx1, by0 + boxH, FRAME );
-            img.fill( bx1 - boxW + 1, by0 + 1, bx1 - 1, by0 + boxH - 1, { 255, 255, 255 } );
-            int ly = by0 + 14;
+            bx = std::max( x0 + 2, std::min( bx, x1 - 2 - tw ) );
+            img.fill( bx - 2, by - TEXT + 1, bx + tw + 2, by + 3.5, PAPER, 0.8 );
+            img.text( aText, bx, by, TEXT, aColor );
+            drawn.emplace_back( bx, by - 4 );
+            drawn.emplace_back( bx + tw / 2, by - 4 );
+            drawn.emplace_back( bx + tw, by - 4 );
+        };
 
-            for( const auto& [label, col, faint, dashed] : rows )
-            {
-                if( ly > by0 + boxH - 2 )
-                    break;
+        for( const MARK& m : p.marks )
+        {
+            const double mx = xa.map( m.x, x0, x1 ), my = ya.map( m.y, y1, y0 ), tw = img.measure( m.label, TEXT );
 
-                double tw = img.text( label, bx1 - 6, ly, 11, INK, 1 );
-                img.stroke( { { bx1 - 36 - tw, ly - 4.0 }, { bx1 - 12 - tw, ly - 4.0 } }, faint ? 1.2 : 2.0, faint ? lighter( col, 0.35 ) : col,
-                            1, dashed );
-                ly += 16;
-            }
+            if( !std::isfinite( mx ) || !std::isfinite( my ) || mx < x0 || mx > x1 || my < y0 || my > y1 )
+                continue;
+
+            img.dot( mx, my, 5.5, PAPER );
+            img.dot( mx, my, 4, PALETTE[std::max( 0, m.color ) % std::size( PALETTE )] );
+            place( m.label, { { mx + 10, my + 4 }, { mx - 10 - tw, my + 4 }, { mx - tw / 2, my - 10 }, { mx + 10, my - 8 }, { mx - 10 - tw, my - 8 } }, INK );
         }
 
+        if( p.limit && !p.limitLabel.empty() )
+        {
+            const double y = ya.map( *p.limit, y1, y0 ), tw = img.measure( p.limitLabel, TEXT );
+            place( p.limitLabel, { { x0 + 8, y - 6 }, { x1 - 8 - tw, y - 6 }, { x0 + 8, y + 15 }, { x1 - 8 - tw, y + 15 } }, INK2 );
+        }
+
+        y0 = y1 + gap;
     }
 
     return img.png();

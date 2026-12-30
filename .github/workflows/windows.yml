@@ -394,6 +394,7 @@ jobs:
           Copy-Item build/pdfium/bin/pdfium.dll dist/bin/ -Force
           New-Item -ItemType Directory -Force dist/share/licenses/pdfium | Out-Null
           Copy-Item build/pdfium/LICENSE dist/share/licenses/pdfium/ -Force
+          Copy-Item kicadd/resources/licenses/plot-font-OFL.txt dist/share/licenses/ -Force
           Copy-Item build/pdfium/licenses/* dist/share/licenses/pdfium/ -Force
           if (-not (Test-Path dist/bin/pdfium.dll)) { throw "pdfium.dll not in dist/bin" }
           # ngspice (BSD) for simulate: the official Windows build, run as a program (bin/ngspice/bin/ngspice_con.exe).

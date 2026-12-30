@@ -181,6 +181,7 @@ jobs:
           install -Dm644 "$pdfium" "$app/usr/lib/libpdfium.so"
           mkdir -p "$app/usr/share/doc/kicadd/licenses/pdfium"
           cp build/pdfium/LICENSE "$app/usr/share/doc/kicadd/licenses/pdfium/"
+          cp kicadd/resources/licenses/plot-font-OFL.txt "$app/usr/share/doc/kicadd/licenses/"
           cp -r build/pdfium/licenses/. "$app/usr/share/doc/kicadd/licenses/pdfium/" 2>/dev/null || true
           mkdir -p "$app/usr/ngspice"
           cp -a ngspice-prefix/bin ngspice-prefix/lib ngspice-prefix/share "$app/usr/ngspice/"

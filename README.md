@@ -39,9 +39,15 @@ pins, as the agent left it:
 | ![The board in the 3D viewer](docs/images/board-3d.jpg) | ![The board in the browser view](docs/images/browser.png) |
 
 **It measures the layout.** The impedance of the 3.3 V rail at the MCU, from the capacitors as they
-are placed and routed (`pdn`). The dashed line is the same capacitors without their mounting:
+are placed and routed (`pdn`), against ngspice with Samsung's own SPICE models of the same capacitors
+at 3.3 V bias:
 
-![Impedance of the 3.3 V rail against frequency](docs/images/pdn.png)
+![Impedance of the 3.3 V rail against frequency: pdn and ngspice with Samsung's models](docs/images/pdn.png)
+
+The first peak is 613 mΩ in `pdn` and 806 mΩ with Samsung's models, mostly because the 10 µF part loses
+more capacitance under bias than `pdn` estimates. Both lines use the same mounting inductance from the
+board and the same assumed regulator (2 mΩ + 20 nH), which that peak depends on. It is a comparison of
+models: the board has not been measured. [`ci/pdn_spice.py`](ci/pdn_spice.py) makes the picture again.
 
 **When something does not fit, the reply says why and what to try.** A real one from this board,
 shortened:
@@ -157,4 +163,6 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto ki
   [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause, with Apache-2.0 and other
   permissive parts), built by [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries); its
   licences ship in `share/licenses/pdfium` (Windows), `Contents/SharedSupport/licenses/pdfium` (macOS)
-  and `usr/share/doc/kicadd/licenses/pdfium` (Linux AppImage).
+  and `usr/share/doc/kicadd/licenses/pdfium` (Linux AppImage). The charts' lettering is derived from
+  Liberation Sans (SIL Open Font License 1.1, [licence](resources/licenses/plot-font-OFL.txt), in the
+  `licenses` folder too).

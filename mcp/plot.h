@@ -1,8 +1,9 @@
 /*
  * KiCadD MCP - charts as PNG for the agent (simulate, pdn, reflection): lines over linear or
- * log axes, one or more panels sharing the x axis, a legend, an optional limit line. Drawn here
- * (an antialiased raster, KiCad's stroke font for the lettering, zlib for the PNG): no SVG
- * library, no fonts on the system, no new dependency.
+ * log axes, one or more panels sharing the x axis, a legend above each, marked points, an optional
+ * limit line. Drawn here (an antialiased raster, the font's outlines built in, zlib for the PNG):
+ * no SVG library, no fonts on the system, no new dependency. KICADD_PLOT_SCALE=2 (1 to 4): more
+ * pixels, for a picture in a document.
  *
  * This file is part of KiCadD and is licensed GPL-3.0-or-later, like KiCad.
  */
@@ -29,13 +30,24 @@ struct SERIES
 };
 
 
+/// a point named on the chart (a peak)
+struct MARK
+{
+    double      x = 0, y = 0;
+    std::string label;
+    int         color = 0;   ///< palette index
+};
+
+
 struct PANEL
 {
     std::string           yUnit;            ///< "V", "dB", "°", "Ω", "A"
+    std::string           yLabel;           ///< "": from the unit ("Voltage")
     bool                  logY = false;
     std::vector<SERIES>   series;
     std::optional<double> limit;            ///< a horizontal line (a target)
     std::string           limitLabel;
+    std::vector<MARK>     marks;
 };
 
 
@@ -43,6 +55,7 @@ struct CHART
 {
     std::string        title;
     std::string        xUnit;               ///< "s", "Hz", "V"
+    std::string        xLabel;              ///< "": from the unit ("Frequency")
     bool               logX = false;
     std::vector<PANEL> panels;
     int                width = 960;

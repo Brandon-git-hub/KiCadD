@@ -241,6 +241,13 @@ if( NOT KICADD_NO_PDF )
 
     set( KICADD_PDFIUM_DIR ${PDFium_DIR} CACHE INTERNAL "PDFium's folder (library, LICENSE, licenses/), for packaging" )
 endif()
+
+# macOS: the licence of the charts' lettering (mcp/plot_font.inc); Windows and Linux: their workflows
+if( APPLE AND OSX_BUNDLE_INSTALL_LIB_DIR )
+    install( FILES ${KICADD_DIR}/resources/licenses/plot-font-OFL.txt
+             DESTINATION "${OSX_BUNDLE_INSTALL_DIR}/${OSX_BUNDLE_SUP_DIR}/licenses" COMPONENT binary )
+endif()
+
 # the release this is: -DKICADD_VERSION (the tag builds pass the tag), else the tag this very commit
 # has, else the version being worked on (the first heading of CHANGELOG.md) and the commit:
 # "0.1.0-beta.26-dev+1a2b3c4", so a test build says which one it is (CI's checkout has no tags);

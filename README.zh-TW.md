@@ -34,10 +34,14 @@ MCP 用戶端）能在你平常用的編輯器裡，和你一起畫電路圖、�
 |---|---|
 | ![3D 檢視器中的板子](docs/images/board-3d.jpg) | ![瀏覽器檢視中的板子](docs/images/browser.png) |
 
-**會量測實際的佈局。** 這是 MCU 端 3.3 V 電源的阻抗，依電容實際的擺放和走線計算（`pdn`）。
-虛線是同一批電容不計安裝電感的結果：
+**會量測實際的佈局。** 這是 MCU 端 3.3 V 電源的阻抗，依電容實際的擺放和走線計算（`pdn`），
+並和 ngspice 的結果對照；後者用的是 Samsung 為同一批電容提供的 SPICE 模型（3.3 V 偏壓）：
 
-![3.3 V 電源阻抗對頻率的曲線](docs/images/pdn.png)
+![3.3 V 電源阻抗對頻率的曲線：pdn 與使用 Samsung 模型的 ngspice](docs/images/pdn.png)
+
+第一個尖峰 `pdn` 算出 613 mΩ，Samsung 模型是 806 mΩ，主要是因為 10 µF 電容在偏壓下掉的容量比 `pdn`
+估計的多。兩條線用的是同一組由板子算出的安裝電感，以及同一個假設的穩壓器（2 mΩ + 20 nH），這個尖峰會受它影響。
+這是模型之間的比較，板子沒有實際量測過。用 [`ci/pdn_spice.py`](ci/pdn_spice.py) 可以重做這張圖。
 
 **做不到時，會說明原因和可以怎麼試。** 這是這塊板子上的真實回覆（節錄）：
 
@@ -147,4 +151,5 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto ki
   [PDFium](https://pdfium.googlesource.com/pdfium/)（BSD-3-Clause，部分為 Apache-2.0 等寬鬆授權），由
   [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) 建置；授權檔在
   `share/licenses/pdfium`（Windows）、`Contents/SharedSupport/licenses/pdfium`（macOS）和
-  `usr/share/doc/kicadd/licenses/pdfium`（Linux AppImage）。
+  `usr/share/doc/kicadd/licenses/pdfium`（Linux AppImage）。圖表的字型取自 Liberation Sans
+  （SIL Open Font License 1.1，[授權檔](resources/licenses/plot-font-OFL.txt)，也放在 `licenses` 資料夾）。

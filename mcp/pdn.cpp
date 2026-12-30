@@ -309,7 +309,7 @@ TOOL_RESULT pdn( IPC_CLIENT& aIpc, const json& a )
 
     // --- Z(f)
     const int    ppd = 60;
-    const int    n = std::max( 2, (int) std::ceil( std::log10( f1 / f0 ) * ppd ) + 1 );
+    int          n = std::max( 2, (int) std::ceil( std::log10( f1 / f0 ) * ppd ) + 1 );
     std::vector<double> f( n ), z( n ), zBody( n );
     const double planeC = geo.plane_c();
     const double loadL = geo.load_l();
@@ -335,6 +335,62 @@ TOOL_RESULT pdn( IPC_CLIENT& aIpc, const json& a )
         f[i] = f0 * std::pow( f1 / f0, double( i ) / ( n - 1 ) );
         z[i] = std::abs( zAt( f[i], true ) );
         zBody[i] = std::abs( zAt( f[i], false ) );
+    }
+
+    // a sharp peak or valley lies between two of these: find each one (golden section on log f)
+    // and put it and a few points around it in
+    {
+        std::vector<double> more;
+
+        for( const bool mounting : { true, false } )
+        {
+            const std::vector<double>& v = mounting ? z : zBody;
+
+            for( int i = 1; i + 1 < n; ++i )
+            {
+                const bool top = v[i] >= v[i - 1] && v[i] > v[i + 1], dip = v[i] <= v[i - 1] && v[i] < v[i + 1];
+
+                if( !top && !dip )
+                    continue;
+
+                auto cost = [&]( double aLogF ) { return ( top ? -1 : 1 ) * std::abs( zAt( std::exp( aLogF ), mounting ) ); };
+                double       lo = std::log( f[i - 1] ), hi = std::log( f[i + 1] );
+                const double gold = 0.6180339887498949, step = ( hi - lo ) / 2;
+
+                for( int k = 0; k < 40; ++k )
+                {
+                    const double a1 = hi - gold * ( hi - lo ), a2 = lo + gold * ( hi - lo );
+
+                    if( cost( a1 ) < cost( a2 ) )
+                        hi = a2;
+                    else
+                        lo = a1;
+                }
+
+                const double at = ( lo + hi ) / 2;
+
+                for( double d : { -0.6, -0.3, -0.12, 0.0, 0.12, 0.3, 0.6 } )
+                    more.push_back( std::exp( at + d * step ) );
+            }
+        }
+
+        for( double x : more )
+        {
+            if( x > f0 && x < f1 )
+                f.push_back( x );
+        }
+
+        std::sort( f.begin(), f.end() );
+        f.erase( std::unique( f.begin(), f.end(), []( double x, double y ) { return y < x * ( 1 + 1e-9 ); } ), f.end() );
+        n = (int) f.size();
+        z.resize( n );
+        zBody.resize( n );
+
+        for( int i = 0; i < n; ++i )
+        {
+            z[i] = std::abs( zAt( f[i], true ) );
+            zBody[i] = std::abs( zAt( f[i], false ) );
+        }
     }
 
     // --- the answer
@@ -585,19 +641,23 @@ TOOL_RESULT pdn( IPC_CLIENT& aIpc, const json& a )
     if( a.value( "plot", false ) || plot::HasSink() )
     {
         plot::CHART chart;
-        chart.title = "|Z| of " + geo.net() + " at " + geo.at();
+        chart.title = "Impedance of " + geo.net() + " at " + geo.at();
         chart.xUnit = "Hz";
         chart.logX = true;
         plot::PANEL p;
         p.yUnit = "Ω";
         p.logY = true;
-        p.series.push_back( { "|Z| as mounted", f, z, 0 } );
-        p.series.push_back( { "capacitors' body only", f, zBody, 1, true, true } );
+        p.yLabel = "|Z|";
+        p.series.push_back( { "As mounted", f, z, 0 } );
+        p.series.push_back( { "Capacitors' bodies only", f, zBody, 1, true, true } );
+
+        if( !peaks.empty() )
+            p.marks.push_back( { f[peaks[0].i], z[peaks[0].i], si( z[peaks[0].i], "Ω" ) + " at " + si( f[peaks[0].i], "Hz" ), 0 } );
 
         if( target > 0 )
         {
             p.limit = target;
-            p.limitLabel = "target " + si( target, "Ω" );
+            p.limitLabel = "Target " + si( target, "Ω" );
         }
 
         chart.panels.push_back( std::move( p ) );
