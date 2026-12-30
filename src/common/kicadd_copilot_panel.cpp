@@ -15,6 +15,7 @@
 #include <wx/settings.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
+#include <wx/utils.h>
 
 using kicadd::COPILOT;
 using kicadd::COPILOT_EVENT;
@@ -87,7 +88,19 @@ KICADD_COPILOT_PANEL::KICADD_COPILOT_PANEL( wxWindow* aParent, std::function<voi
                 CallAfter( [this]() { m_focusCanvas(); } );
         };
 
-        aWin->Bind( wxEVT_SET_FOCUS, [back]( wxFocusEvent& aEvt ) { aEvt.Skip(); back(); } );
+        // a button or the switch pressed: not before the mouse is up. On Windows a press whose
+        // window loses the focus is dropped, so neither could be clicked (the list has no press
+        // to lose, and may keep the button-up for itself)
+        const bool press = dynamic_cast<wxButton*>( aWin ) || dynamic_cast<wxCheckBox*>( aWin );
+
+        aWin->Bind( wxEVT_SET_FOCUS,
+                    [back, press]( wxFocusEvent& aEvt )
+                    {
+                        aEvt.Skip();
+
+                        if( !press || !wxGetMouseState().LeftIsDown() )
+                            back();
+                    } );
         aWin->Bind( wxEVT_LEFT_UP, [back]( wxMouseEvent& aEvt ) { aEvt.Skip(); back(); } );
 
         for( wxWindow* child : aWin->GetChildren() )

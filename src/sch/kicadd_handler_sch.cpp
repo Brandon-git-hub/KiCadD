@@ -4940,7 +4940,10 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
     auto isOutType = []( const std::string& t ) { return t == "power output" || t == "power_out"; };
 
     // S3-8: symbols that type no pin as power input (REF3025's untyped pins, OPA333's passive
-    // V+ / V-): an IC's passive or untyped pins on a supply count when their name says supply
+    // V+ / V-), or type them all bidirectional (EasyEDA's RP2040, boards imported from it): an
+    // IC's pins of those types on a supply count when their name says supply
+    auto vagueType = []( const std::string& t ) { return t == "passive" || t == "unspecified" || t == "bidirectional"; };
+
     auto supplyPinName = []( const std::string& aName )
     {
         std::string n = upper( aName );
@@ -5061,7 +5064,7 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
         for( const PIN_INFO& p : pins )
         {
             power |= isPowerType( p.type ) || isOutType( p.type );
-            power |= railName( net ) && untypedIc( p.ref ) && ( p.type == "passive" || p.type == "unspecified" )
+            power |= railName( net ) && untypedIc( p.ref ) && vagueType( p.type )
                      && supplyPinName( p.name );
         }
 
@@ -5175,7 +5178,7 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
                 std::vector<std::string>& list = pinsByNet[net];
 
                 const bool power = isPowerType( p.type )
-                                   || ( byName && ( p.type == "passive" || p.type == "unspecified" )
+                                   || ( byName && vagueType( p.type )
                                         && supplyPinName( p.name ) );
 
                 if( p.ref == ref && power && std::find( list.begin(), list.end(), p.number ) == list.end() )
@@ -6222,14 +6225,29 @@ HANDLER_RESULT<SchTextResponse> KICADD_HANDLER_SCH::handleText( const HANDLER_CO
         std::string              id = aSpec.id();
         std::transform( id.begin(), id.end(), id.begin(), ::tolower );
 
-        for( const NOTE& n : notes )
+        // match: the whole text, else (none has it) a part of one: the list shows a long text cut
+        for( const bool whole : { true, false } )
         {
-            bool hit = !id.empty() ? n.item->m_Uuid.AsStdString().rfind( id, 0 ) == 0
-                                   : ( n.item->Type() == SCH_TEXT_T || n.item->Type() == SCH_TEXTBOX_T )
-                                             && dynamic_cast<const EDA_TEXT*>( n.item )->GetText() == wx( aSpec.match() );
+            for( const NOTE& n : notes )
+            {
+                bool hit = false;
 
-            if( hit )
-                hits.push_back( &n );
+                if( !id.empty() )
+                {
+                    hit = n.item->m_Uuid.AsStdString().rfind( id, 0 ) == 0;
+                }
+                else if( !aSpec.match().empty() && ( n.item->Type() == SCH_TEXT_T || n.item->Type() == SCH_TEXTBOX_T ) )
+                {
+                    const wxString& text = dynamic_cast<const EDA_TEXT*>( n.item )->GetText();
+                    hit = whole ? text == wx( aSpec.match() ) : text.Contains( wx( aSpec.match() ) );
+                }
+
+                if( hit )
+                    hits.push_back( &n );
+            }
+
+            if( !hits.empty() || !id.empty() )
+                break;
         }
 
         std::string what = !id.empty() ? "id " + aSpec.id() : "\"" + aSpec.match() + "\"";

@@ -1,5 +1,7 @@
 # <img src="resources/icon/kicadd.svg" width="48" align="top" alt=""> KiCadD
 
+English | [繁體中文](README.zh-TW.md)
+
 **KiCad with an AI co-designer.** KiCadD is a trimmed build of KiCad with an MCP server, so an
 agent (Claude, Cursor, any MCP client) can draw the schematic, pick parts, place the board, route,
 check it and prepare fabrication files with you, in the same editors you use.
@@ -11,8 +13,43 @@ check it and prepare fabrication files with you, in the same editors you use.
 - **68 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
   at a time, checks and simulation, and fabrication.
 
+![The PCB Editor on Windows with the Co-pilot panel at the lower right](docs/images/desktop.png)
+
 > **Status: beta.** Files are saved in the KiCad nightly (10.99) format, which KiCad 9 / 10
 > releases may not open. **Try it on a copy of your project.**
+
+## See it work
+
+The pictures are from the Windows build. The board is a 4-layer RP2040 board that an agent designed
+with KiCadD from a one-page written spec: parts from LCSC, placement and routing. DRC has no errors.
+
+**The agent edits the board you have open.** Here it places nine capacitors again, then adds a
+temperature sensor: schematic sheet, sync, placement, routing. The Co-pilot panel logs each edit, and
+Ctrl+Z takes it back. Tick *Pause agent edits* and it can only read.
+
+![The agent's edits appear on the board and in the Co-pilot panel](docs/images/agent-edits.gif)
+
+**It draws schematics you can read.** The sensor's sheet, with real LCSC parts, notes and sheet
+pins, as the agent left it:
+
+![A sensor sheet drawn by the agent in the Schematic Editor](docs/images/schematic.png)
+
+| 3D view, with the models that come with the LCSC parts | Browser view: board, schematic, agent log, live |
+|---|---|
+| ![The board in the 3D viewer](docs/images/board-3d.jpg) | ![The board in the browser view](docs/images/browser.png) |
+
+**It measures the layout.** The impedance of the 3.3 V rail at the MCU, from the capacitors as they
+are placed and routed (`pdn`). The dashed line is the same capacitors without their mounting:
+
+![Impedance of the 3.3 V rail against frequency](docs/images/pdn.png)
+
+**When something does not fit, the reply says why and what to try.** A real one from this board,
+shortened:
+
+```text
+U1.22 -> via +3V3: not routed: blocked on the way to via +3V3; the way out of U1.22 is tight at
+width 0.4: try a narrower width ...; in the way: track +1V1 (F.Cu) (at 128.75,116.9)
+```
 
 ## What it does
 

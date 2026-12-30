@@ -6480,9 +6480,6 @@ KICADD_HANDLER_PCB::handleFetchLcsc( const HANDLER_CONTEXT<FetchLcsc>& aCtx )
             if( kicadd::lcsc::SaveSymbolToProjectLibrary( b, m_context->GetKiway(), part, sym, err,
                                                           aCtx.Request.refresh() ) )
             {
-                if( !sym.note.empty() )
-                    note += ( note.empty() ? "" : "; " ) + sym.note;
-
                 LcscSymbol* s = out.mutable_symbol();
                 s->set_lib_id( sym.libId );
                 s->set_file( sym.file );
@@ -7203,9 +7200,14 @@ KICADD_HANDLER_PCB::handleUndo( const HANDLER_CONTEXT<Undo>& aCtx )
         HISTORY_ENTRY entry = std::move( m_undo.back() );
         m_undo.pop_back();
 
+        // most entries go through a commit, which tells the Co-pilot log itself
+        const long long logged = kicadd::COPILOT::Get().EditCount();
+
         out.set_ok( applyHistory( entry, true, *out.mutable_result() ) );
         out.set_label( entry.label );
-        kicadd::COPILOT::Get().Edit( wxString::FromUTF8( "undo " + entry.label ) );
+
+        if( out.ok() && kicadd::COPILOT::Get().EditCount() == logged )
+            kicadd::COPILOT::Get().Edit( wxString::FromUTF8( "undo " + entry.label ) );
 
         if( out.ok() )
             noteStaleFills( entry, *out.mutable_result() );
@@ -7240,9 +7242,13 @@ KICADD_HANDLER_PCB::handleRedo( const HANDLER_CONTEXT<Redo>& aCtx )
         HISTORY_ENTRY entry = std::move( m_redo.back() );
         m_redo.pop_back();
 
+        const long long logged = kicadd::COPILOT::Get().EditCount();
+
         out.set_ok( applyHistory( entry, false, *out.mutable_result() ) );
         out.set_label( entry.label );
-        kicadd::COPILOT::Get().Edit( wxString::FromUTF8( "redo " + entry.label ) );
+
+        if( out.ok() && kicadd::COPILOT::Get().EditCount() == logged )
+            kicadd::COPILOT::Get().Edit( wxString::FromUTF8( "redo " + entry.label ) );
 
         if( out.ok() )
             noteStaleFills( entry, *out.mutable_result() );

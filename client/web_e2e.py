@@ -149,6 +149,11 @@ async def main(base):
     check(cp is not None, "A resumes it")
     text = await asyncio.to_thread(mcp_call, base, "board_summary", {})
     check("paused" not in text, "board_summary: no pause note")
+    before = cp["edits"] if cp else 0
+    await asyncio.to_thread(mcp_call, base, "move_footprints", {"refs": ["U78"], "dx": 0.5})
+    await asyncio.to_thread(mcp_call, base, "undo", {})
+    cp = await recv_until(b, lambda m: m["t"] == "copilot" and m["events"][-1][2].startswith("undo "), 5)
+    check(cp and cp["edits"] == before + 2, f"a move and its undo are two rows, not three ({cp and [e[2] for e in cp['events'][-3:]]})")
 
     print("[rotation + DRC payload]")
     await a.send(json.dumps({"t": "move", "refs": ["C216"], "dx": -1.0, "dy": 0}))

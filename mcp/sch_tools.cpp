@@ -59,6 +59,20 @@ std::string num( double aMm )
     return s == "-0" ? "0" : s;
 }
 
+/// a text for a list: past 60 bytes cut with "...", never inside a UTF-8 character ("10KΩ")
+std::string shortText( const std::string& aText )
+{
+    if( aText.size() <= 60 )
+        return aText;
+
+    size_t cut = 57;
+
+    while( cut > 0 && ( (unsigned char) aText[cut] & 0xC0 ) == 0x80 )
+        cut--;
+
+    return aText.substr( 0, cut ) + "...";
+}
+
 std::string str( const json& a, const char* k )
 {
     auto it = a.find( k );
@@ -98,12 +112,7 @@ std::string symbolLine( const ks::SchSymbol& s )
 
         for( const auto& [k, v] : fields )
         {
-            size_t cut = 57;
-
-            while( v.size() > 60 && cut > 0 && ( (unsigned char) v[cut] & 0xC0 ) == 0x80 )
-                cut--;   // not inside a UTF-8 character ("10KΩ")
-
-            t += " " + k + "=" + ( v.size() > 60 ? v.substr( 0, cut ) + "..." : v ) + ";";
+            t += " " + k + "=" + shortText( v ) + ";";
         }
 
         t.pop_back();
@@ -2356,7 +2365,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                     t += "\n  " + i.id() + " " + i.kind() + " " + i.sheet() + " " + pts
                          + ( i.radius() > 0 ? " r" + mm( i.radius() ) : "" )
                          + ( i.kind() != "text" && i.width() > 0 ? " w" + mm( i.width() ) : "" ) + ( i.fill() ? " filled" : "" )
-                         + ( i.text().empty() ? "" : " \"" + i.text().substr( 0, 60 ) + "\" " + mm( i.size() ) + "mm" )
+                         + ( i.text().empty() ? "" : " \"" + shortText( i.text() ) + "\" " + mm( i.size() ) + "mm" )
                          + ( !i.text().empty() && i.angle() != 0 ? " " + mm( i.angle() ) + "deg" : "" )
                          + ( !i.text().empty() && i.justify() != "left" && i.kind() == "text" ? " " + i.justify() : "" );
                 }

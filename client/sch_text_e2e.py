@@ -70,6 +70,8 @@ def main():
         print("[edit]")
         err, t = m.tool("sch_text", {"edit": [{"match": "POWER SUPPLY", "text": "POWER", "size": 2.5, "angle": 270}]})
         check(not err and re.search(r'"POWER" 2\.5mm 90deg right', t), "match: new words, size, 270 -> 90 right justified: " + t.strip()[-60:])
+        err, t = m.tool("sch_text", {"edit": [{"match": "3.3 V out", "size": 1.5}]})
+        check(not err and "1 changed" in t, "match: a part of the one text that has it: " + t.strip()[-60:])
         err, t = m.tool("sch_text", {"edit": [{"id": rect, "points": [[20, 20], [90, 60]], "style": "dash"}]})
         check(not err and "rect / 20,20 90,60" in t, "rect by id: new corners, dashed")
         err, t = m.tool("sch_text", {"edit": [{"id": rect, "points": [[20, 20], [90, 60]], "fill": True, "style": "zigzag"}]})

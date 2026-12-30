@@ -124,9 +124,10 @@ def main():
         check(not err and not any(opa_ref + " (" in l and "no capacitor" in l for l in t.splitlines()),
               f"with {cref} from +3V3 to ground: no warning for {opa_ref}")
 
-        # R-4: AVDD / PVIN on a rail named VOUT_3V3 (no power symbol) count; VSYNC on P1V8 does not
+        # R-4: AVDD / PVIN on a rail named VOUT_3V3 (no power symbol) count; VSYNC on P1V8 does not.
+        # PVIN bidirectional, as EasyEDA types an IC's supplies (RP2040): counted the same way
         drv = [{"number": "1", "name": "AVDD", "type": "passive", "side": "top"},
-               {"number": "2", "name": "PVIN", "type": "passive", "side": "top"},
+               {"number": "2", "name": "PVIN", "type": "bidirectional", "side": "top"},
                {"number": "3", "name": "VSYNC", "type": "passive"},
                {"number": "4", "name": "GND", "type": "passive", "side": "bottom"}]
         err, t = mcp.tool("lib_create_symbol", {"name": "MYDRV", "reference": "U", "value": "MYDRV", "pins": drv})
@@ -138,7 +139,7 @@ def main():
         err, t = mcp.tool("audit", {"sections": ["decoupling"]})
         lines = [l.strip() for l in t.splitlines() if drv_ref + " (" in l]
         print("      ", " | ".join(lines)[:240])
-        check(any("VOUT_3V3" in l and "taken by pin name and net" in l for l in lines),
+        check(any("pin(s) 1, 2 on" in l and "VOUT_3V3" in l and "taken by pin name and net" in l for l in lines),
               f"{drv_ref}'s AVDD / PVIN on VOUT_3V3 want a capacitor (by pin name and net)")
         check(not any("P1V8" in l for l in lines), f"{drv_ref}'s VSYNC on P1V8 is not a supply pin")
     finally:
