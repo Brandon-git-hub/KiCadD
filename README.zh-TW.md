@@ -11,7 +11,10 @@ MCP 用戶端）能在你平常用的編輯器裡，和你一起畫電路圖、�
   瀏覽器可以即時看到板子和電路圖。
 - **68 個工具。** 涵蓋電路圖、LCSC / JLCPCB 零件、擺件、逐條佈線、檢查與模擬，以及製造輸出。
 
-![Windows 上的 PCB 編輯器，右下角是 Co-pilot 面板](docs/images/desktop.png)
+![左邊是 Agent 的 MCP 呼叫，右邊是 KiCad：先在電路圖畫感測器，再到板子上擺件、佈線](docs/images/session.gif)
+
+*在 Windows 上實錄的一次工作：Claude Code 在開著的板子上加一顆 SHT40 感測器，從電路圖做到佈線完成，最後 ERC 和
+DRC 都是 0 錯誤。實際約 96 秒，以 3 倍速播放並縮短等待。左邊依工作紀錄重新排版：每個 MCP 呼叫，和回覆的第一行。*
 
 > **狀態：beta。** 檔案以 KiCad nightly（10.99）格式儲存，KiCad 9 / 10 正式版可能打不開。
 > **請用專案的副本試用。**

@@ -13,7 +13,11 @@ check it and prepare fabrication files with you, in the same editors you use.
 - **68 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
   at a time, checks and simulation, and fabrication.
 
-![The PCB Editor on Windows with the Co-pilot panel at the lower right](docs/images/desktop.png)
+![Left: the agent's MCP calls. Right: KiCad drawing the sensor on the schematic, then placing and routing it on the board](docs/images/session.gif)
+
+*One recorded session on Windows: Claude Code adds an SHT40 sensor to an open board, from schematic to
+routed tracks, and finishes with ERC and DRC at 0 errors. About 96 seconds, played at 3x with the waits
+cut short. The left side is typeset from the session log: each MCP call and the first line of its reply.*
 
 > **Status: beta.** Files are saved in the KiCad nightly (10.99) format, which KiCad 9 / 10
 > releases may not open. **Try it on a copy of your project.**
