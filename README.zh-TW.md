@@ -112,6 +112,8 @@ Claude Desktop / Cursor：
 - 10.99 檔案格式（見上）。一個 server 同時只能開一個專案。
 - 不附 KiCad 標準元件庫：請用 LCSC 零件、自己的元件庫，或用 `lib_create_symbol` /
   `lib_create_footprint` 自建。
+- LCSC 零件的封裝來自 EasyEDA，絲印線寬和畫法各家不一，同一塊板子上看起來可能不整齊，有些線條會低於
+  DRC 的最小絲印線寬（警告）。不影響銅箔與焊接；在意外觀請改用自己的封裝。
 - 不能輸出 STEP / GLB / STL：沒有 OpenCASCADE，3D 模型只支援 VRML。也沒有 ODB++ / IPC-2581。
 - 這個版本移除了 Python 外掛、外掛與內容管理員，以及模擬器視窗。
 - 電路圖 PDF：`pdf_nets` 從圖重建 netlist，需要你對照圖片核對，不能當成原始設計。沒有 OCR：掃描的 PDF

@@ -3,7 +3,7 @@
      appended, and the SHA-256 table when the last platform publishes. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon、Linux x86_64），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；66 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史、編輯、過孔、批次走線、去耦、散熱、平面缺口、三極體、類比開關、搜尋伺服器測試；macOS 與 Linux（AppImage）CI 跑 smoke test 與同一組 headless 測試，AppImage 另在乾淨的 Debian 13 上跑 smoke test；Windows 桌面版這一版另外在虛擬機裡實際操作過主要流程（沒有顯示卡，3D 用軟體繪圖）；macOS 與 Linux AppImage 的桌面版只有人工試用，這一版沒有重測。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；66 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史、編輯、過孔、批次走線、去耦、散熱、平面缺口、三極體、類比開關、搜尋伺服器測試；macOS 與 Linux（AppImage）CI 跑 smoke test 與同一組 headless 測試，AppImage 另在乾淨的 Debian 13 上跑 smoke test；Windows 桌面版這一版另外在虛擬機裡重測了重新載入、DRC、ERC、重新鋪銅和視窗切換（沒有顯示卡，用軟體繪圖）；macOS 與 Linux AppImage 的桌面版只有人工試用，這一版沒有重測。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)（English: [docs/GUIDE.en.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.en.md)）。
@@ -14,20 +14,16 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.28）
-- **修正背面零件的 CPL 角度（重要）：** 以前背面零件直接寫 KiCad 的角度，JLCPCB 的算法不同（要用 180° 減），角度是 0° 或 180° 的背面零件會整個轉反。現在匯出時就換算好。
-  - 正面零件不受影響。**用 beta.27 以前的版本匯出、背面有零件的板子，下單前請重新匯出 CPL。**
-  - LCSC / EasyEDA 以外的封裝，起始角度仍可能和 JLCPCB 不同，下單前請在預覽比對第 1 腳。
-- **接頭開口不再把猜測當事實：** 只能從焊盤推測的接頭（直立接頭、螢幕模組看起來也一樣），`audit` 改說「可能朝哪、請看 3D 圖和絲印」，也不再拿來算離板邊的距離；`auto_place` 的回覆同樣註明是猜的。
-  - 修正背面的接頭不讀 3D 模型，同一顆在正面判得出、在背面卻是 unknown。
-- **`export {fab}` 附上 `audit` 的警告：** 和 DRC 的錯誤數一起列在前面，不影響輸出。用的是預設上限，自己訂的上限請另外跑 `audit`。
-- **`audit` 列出走線銳角（`track_angle`）：** 小於 90° 的轉角有幾處、在哪裡，只列事實不給警告。略過焊盤和過孔內的，以及走線太短、尖角埋在銅裡看不到的。
-- **組裝圖標出第 1 腳：** 三支腳以上的零件都有圓點；以前只有 Fab 層沒有圖的零件才有。
-- **`auto_place` 放不下時說出被什麼擋住：** 例如 `U7: mostly blocked by U1, J1 (fixed)`，也會說是保留區、走線、板框，或是它自己的 `edge` / `region` 規則。只整理找位置時遇到的東西，擺件結果和以前相同。
-- **修正 Windows 上 Co-pilot 面板點不動（重要）：** 「Pause agent edits」勾選框和 Clear 按鈕用滑鼠點都沒有反應，只有快捷鍵 Ctrl+Alt+P 有用。
-- **`audit` 不再漏掉電源腳標成 bidirectional 的 IC：** 這類符號（EasyEDA 的資料常見）的電源腳以前完全沒量去耦，也沒說。現在依腳名和網路判斷。
-- **小修正：** 復原板子的修改在 Co-pilot 記錄只記一行；`sch_text` 的 `match` 可以只給一段文字，清單裡截短的文字會標「...」；`lcsc_fetch` 的說明不再重複印兩次。
-- **文件：** README 加上實際畫面，並新增[繁體中文版](https://github.com/Brandon-git-hub/KiCadD/blob/main/README.zh-TW.md)。
+## 這一版（beta.29）
+- **修正重新載入專案後 KiCad 可能當掉（重要，桌面版）：** 專案重新載入後（`project {reload}` 或 File > Revert），滑鼠再碰到電路圖上的接腳或導線時，KiCad 有機會整個關閉。
+  - 原因是電路圖編輯器還記著滑鼠先前碰過、已經釋放的物件。這是 KiCad 本身的問題，上游已在 2026-11-18 修正，這裡移植同一個修正（`7fbea471`），PCB 編輯器的同類問題也一併處理。
+- **Agent 跑 DRC、ERC 或重新鋪銅時不再搶視窗：** 以前進度視窗會把該編輯器帶到最前面，蓋住你正在看的畫面。現在只有該編輯器本來就在最前面時才顯示進度視窗。
+- **`simulate`、`pdn`、`reflection` 的圖表重畫：** 換成一般的無襯線字型，圖例移到圖上方，加上軸名稱和對數軸的次格線，目標值直接標在線上，`pdn` 標出最高的尖峰。
+  - 給 Agent 的圖寬度不變（960 px），不多花 token。要放進文件時設環境變數 `KICADD_PLOT_SCALE=2`（1 到 4）取得高解析度的圖。
+- **修正 `pdn` 低報尖銳的尖峰：** 以前每十倍頻只取 60 點，尖峰落在兩點之間時會報得太低（README 那塊板子是 584 mΩ，實際是 614 mΩ）。現在會找出每個峰和谷的正確位置。
+- **文件：** README 的電源阻抗圖改成和 ngspice 對照，用的是電容原廠的 SPICE 模型。`ci/pdn_spice.py` 可以重做；原廠模型要自己下載，不附在這裡。
+  首圖換成一次工作的實錄：左邊是 Agent 的 MCP 呼叫，右邊是 KiCad。
+- **文件：** 限制一節註明 EasyEDA 封裝的絲印線寬和畫法不一。
 
 ## 安裝與接上 Agent
 詳細步驟見 [docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md) 的第 1–3 節。

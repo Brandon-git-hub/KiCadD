@@ -123,6 +123,9 @@ More (headless use, the browser view, the Co-pilot panel): **[docs/GUIDE.en.md](
 - The 10.99 file format (above). One project per server at a time.
 - No KiCad standard libraries are shipped: use LCSC parts, your own libraries, or make parts with
   `lib_create_symbol` / `lib_create_footprint`.
+- Footprints of LCSC parts come from EasyEDA. Their silkscreen line widths and style vary, so a board can
+  look uneven, and some lines fall below the DRC minimum silkscreen width (a warning). Copper and soldering
+  are not affected; use your own footprints where the look matters.
 - No STEP / GLB / STL export: there is no OpenCASCADE, and 3D models are VRML only. No ODB++ / IPC-2581.
 - Removed from this build: the Python plugins, the Plugin and Content Manager, the simulator window.
 - Schematic PDFs: `pdf_nets` rebuilds a netlist from the drawing, and you check it against the
