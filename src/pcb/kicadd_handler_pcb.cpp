@@ -2100,6 +2100,16 @@ HANDLER_RESULT<MoveResponse> KICADD_HANDLER_PCB::movePoses( const MoveDelta& aRe
     entry.label = label;
     out.set_history_label( entry.label );
     record( std::move( entry ) );
+
+    // the references move along and end up on the neighbours: said, for silk_tidy at the end
+    SilkTidy silk;
+
+    for( const FOOTPRINT* fp : targets )
+        silk.add_refs( fp->GetReference().ToStdString( wxConvUTF8 ) );
+
+    for( const std::string& t : kicadd::SilkProblems( *b, silk ) )
+        out.add_silk_problems( t );
+
     return out;
 }
 
@@ -2361,6 +2371,9 @@ KICADD_HANDLER_PCB::handleSilkTidy( const HANDLER_CONTEXT<SilkTidy>& aCtx )
 
     for( const std::string& s : plan.tooFar )
         out.add_too_far( s );
+
+    for( const std::string& s : plan.onOutlines )
+        out.add_on_outlines( s );
 
     for( const kicadd::SILK_MOVE& m : plan.moves )
     {
@@ -8439,13 +8452,20 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
     if( ( !back.empty() || req.back_decaps() ) && b->GetCopperLayerCount() < 2 )
         return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "a one-layer board has no bottom side to place on" ) );
 
+    // at a right angle; one that is not stays where it is and is taken as it lies there
+    auto squareOn = []( const FOOTPRINT* f )
+    {
+        const double quarter = f->GetOrientation().AsDegrees() / 90.0;
+        return std::abs( quarter - std::round( quarter ) ) < 1e-6;
+    };
+
     // A footprint's shape at rotation 0, relative to its anchor: courtyard (or body) and the
     // silkscreen on its side, each pad's position and copper.
     auto shapeOf = [&]( const FOOTPRINT* f, std::vector<VECTOR2I>& aOutline, std::vector<VECTOR2I>& aCopper,
                         std::vector<VECTOR2I>& aPadOffset, std::vector<BOX2I>& aPadBox )
     {
         const VECTOR2I  anchor = f->GetPosition();
-        const EDA_ANGLE orient = f->GetOrientation();
+        const EDA_ANGLE orient = squareOn( f ) ? f->GetOrientation() : ANGLE_0;
         const bool      flipped = f->IsFlipped();
 
         auto toLocal = [&]( const VECTOR2I& aWorld )
@@ -8526,11 +8546,11 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
         EDA_ANGLE orient = fp->GetOrientation();
         VECTOR2I  anchor = fp->GetPosition();
         double    quarter = orient.AsDegrees() / 90.0;
-        bool      square = std::abs( quarter - std::round( quarter ) ) < 1e-6;
+        bool      square = squareOn( fp );
 
         part.ref = fp->GetReference().ToStdString();
         part.pos = anchor;
-        part.rot = ( ( (int) std::lround( quarter ) % 4 ) + 4 ) % 4;
+        part.rot = square ? ( ( (int) std::lround( quarter ) % 4 ) + 4 ) % 4 : 0;
 
         bool wanted = !asked.empty() ? asked.count( fp->GetReference() ) > 0
                                      : ( req.all() || !inside( fp ) );

@@ -17,6 +17,7 @@
 #include "pcb/kicadd_silk.h"
 
 #include <board.h>
+#include <board_design_settings.h>
 #include <footprint.h>
 #include <pad.h>
 #include <pcb_field.h>
@@ -330,7 +331,7 @@ std::string describeProblems( const PROBLEMS& p )
 } // namespace
 
 
-SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
+static SILK_PLAN planSilk( BOARD& aBoard, const SilkTidy& aReq, bool aOnlyLook )
 {
     SILK_PLAN plan;
     WORLD     w;
@@ -428,7 +429,7 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
         for( const TEXT& t : texts )
             found = found || ( t.fp && str( t.fp->GetReference() ) == r );
 
-        if( !found )
+        if( !found && !aOnlyLook )
             plan.stuck.push_back( r + ": no part, or no visible silkscreen reference" );
     }
 
@@ -444,6 +445,45 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
 
         return n;
     };
+
+    // over another part's drawn lines: harder to read, not a problem that moves a text (a dense board
+    // has no other place for it), but DRC lists it as silk_overlap: said, by the shapes DRC looks at
+    auto outlineUnder = [&, gap = std::max( 0, aBoard.GetDesignSettings().m_SilkClearance )]( const TEXT& t ) -> const FOOTPRINT*
+    {
+        if( !t.fp || !t.strokes || t.layer == UNDEFINED_LAYER )
+            return nullptr;
+
+        BOX2I reach = t.box;
+        reach.Inflate( gap );
+
+        for( const auto& [owner, box] : w.lines[t.layer] )
+        {
+            if( owner == t.fp || !box.Intersects( reach ) )
+                continue;
+
+            const auto& items = owner->GraphicalItems();
+
+            if( std::any_of( items.begin(), items.end(),
+                             [&]( BOARD_ITEM* item )
+                             { return item->IsOnLayer( t.layer ) && item->GetEffectiveShape( t.layer )->Collide( t.strokes.get(), gap ); } ) )
+            {
+                return owner;
+            }
+        }
+
+        return nullptr;
+    };
+
+    if( aOnlyLook )
+    {
+        for( size_t i = 0; i < texts.size(); i++ )
+        {
+            if( texts[i].movable && ( problemsNow( w, texts, i ).count() > 0 || outlineUnder( texts[i] ) ) )
+                plan.stuck.push_back( texts[i].what );
+        }
+
+        return plan;
+    }
 
     plan.problemsBefore = countProblems();
 
@@ -825,7 +865,26 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
     plan.problemsAfter = countProblems();
     plan.nearerAfter = countNearer( &plan.nearer );
     plan.farAfter = countFar( &plan.tooFar );
+
+    for( const TEXT& t : texts )
+    {
+        if( const FOOTPRINT* owner = outlineUnder( t ) )
+            plan.onOutlines.push_back( t.what + ": over " + owner->GetReference().ToStdString() + "'s outline" );
+    }
+
     return plan;
+}
+
+
+SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
+{
+    return planSilk( aBoard, aReq, false );
+}
+
+
+std::vector<std::string> SilkProblems( BOARD& aBoard, const SilkTidy& aReq )
+{
+    return planSilk( aBoard, aReq, true ).stuck;
 }
 
 } // namespace kicadd

@@ -34,8 +34,10 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
   - `zones` 可以在同一次改外框和設定，只占一步復原。
 - **小修正：**
   - `auto_place` 把連接器貼齊板邊時，焊盤和板邊的距離會守住板子的規則，不再出現 `edge_clearance` 錯誤。
+  - `auto_place` 照實際位置計算斜放零件（例如 45°）的外形和腳位，旁邊的電容會靠得更近。
   - EasyEDA 沒給類別的穩壓 IC，改用零件索引的分類判斷，`OUT` 會認成電源輸出，不必另外加 `PWR_FLAG`。
-  - `batch` 會保留警告後面的清單；`silk_tidy` 的第一行就說還有幾個編號看不出是誰的。
+  - `batch` 會保留警告後面的清單；`silk_tidy` 的第一行就說還有幾個編號看不出是誰的、幾個壓到別的零件外框（和 DRC 的 `silk_overlap` 一致）。
+  - `move_footprints` 用 `parts` 擺位後，會說有幾個編號壓到焊盤、文字或別的外框，提醒擺完跑一次 `silk_tidy`；skill 也寫進這一步。
   - `sch_part` 標出有極性電容的正極；`route` 走不過去時說明被什麼擋住；`lib_create_symbol` 可以填廠牌和料號。
 
 ## 安裝與接上 Agent

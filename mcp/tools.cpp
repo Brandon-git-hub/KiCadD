@@ -412,6 +412,10 @@ std::string renderMoveResult( const kb::MoveResponse& r, bool aDetail = false )
     for( const std::string& n : r.notes() )
         s += "note: " + n + "\n";
 
+    if( r.silk_problems_size() )
+        s += std::to_string( r.silk_problems_size() ) + " reference(s) of the moved parts over a pad, another text or outline, "
+             "or off the board: silk_tidy when the placement is done\n";
+
     // the local DRC looks around the parts that moved; with none it looked at nothing
     if( r.moved().empty() && r.drc().empty() )
         s += "drc: not checked here (no part moved; run_drc checks the board)\n";
@@ -6231,6 +6235,10 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                     + std::to_string( r.far_after() ) + " far from their own";
                            }
 
+                           // (allowed where there is no better place, but DRC lists them)
+                           if( r.on_outlines_size() )
+                               t += "; over another part's outline: " + std::to_string( r.on_outlines_size() ) + " (DRC: silk_overlap)";
+
                            if( !r.history_label().empty() )
                                t += " (undo takes it back)";
 
@@ -6273,6 +6281,12 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
 
                            listed( "nearer another part than their own", r.nearer_before(), r.nearer_after(), r.nearer() );
                            listed( "too far from their part", r.far_before(), r.far_after(), r.too_far() );
+
+                           for( int i = 0; i < r.on_outlines_size() && i < ( detail ? 1000 : 8 ); i++ )
+                               t += ( i ? "\n  " : "\nover another part's outline (left there: no clearer spot, or not looked for):\n  " ) + r.on_outlines( i );
+
+                           if( !detail && r.on_outlines_size() > 8 )
+                               t += "\n  ... " + std::to_string( r.on_outlines_size() - 8 ) + " more (detail=true)";
 
                            return { t + "\n" };
                        }, "", std::vector<params::PARAM>{

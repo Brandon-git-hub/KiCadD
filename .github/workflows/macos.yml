@@ -295,7 +295,12 @@ jobs:
         run: |
           mnt="$RUNNER_TEMP/mnt"
           mkdir -p "$mnt"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" kicadd-macos-arm64.dmg
+          # (a runner is at times "Resource temporarily unavailable" for a moment)
+          for n in 1 2 3 4 5; do
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt" kicadd-macos-arm64.dmg && break
+            [ $n = 5 ] && exit 1
+            sleep 10
+          done
           trap 'hdiutil detach "$mnt" || true' EXIT
           ls "$mnt" "$mnt/demos" | head -40
           test -L "$mnt/Applications" && test -f "$mnt/skills/kicadd/SKILL.md" && test -d "$mnt/demos/pic_programmer"

@@ -191,6 +191,8 @@ message MoveResponse
   bool                  on_unfilled_pour = 20; // moved parts on a filled pour not refilled since: the
                                                // local DRC checked against its old shape
   repeated string       large_included = 21;   // large nets (deferrable) counted in unconnected: "GND 24"
+  repeated string       silk_problems = 22;    // MoveDelta poses: of the moved parts, references over a pad,
+                                               // another text or outline, or off the board
 }
 
 // Remove footprints (and their pads from connectivity). Tracks and vias are left in place,
@@ -1620,6 +1622,7 @@ message SilkTidyResponse
   int32           far_before      = 11;  // texts too far from their part (SilkTidy.far_heights)
   int32           far_after       = 12;
   repeated string too_far         = 13;  // "C3 reference: 4.1 mm from its part" (after)
+  repeated string on_outlines     = 14;  // "C3 reference: over U1's outline" (after): no problem counted, DRC's silk_overlap
 }
 
 // ---------------------------------------------------------------------------

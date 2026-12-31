@@ -46,9 +46,13 @@ struct SILK_PLAN
     int                      farBefore = 0;       // texts with a gap to their part over far_heights text heights
     int                      farAfter = 0;
     std::vector<std::string> tooFar;              // those, as planned: "C3 reference: 4.1 mm from its part"
+    std::vector<std::string> onOutlines;          // texts over another part's silkscreen, as planned: allowed, said
 };
 
 /// Where the texts @a aReq asks about should go. Nothing is changed.
 SILK_PLAN PlanSilk( BOARD& aBoard, const kicadd::board::SilkTidy& aReq );
+
+/// The texts @a aReq asks about that are over a pad, another text or part's outline, or off the board, as they are
+std::vector<std::string> SilkProblems( BOARD& aBoard, const kicadd::board::SilkTidy& aReq );
 
 } // namespace kicadd

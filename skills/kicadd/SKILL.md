@@ -572,6 +572,8 @@ From a blank project, before placing parts:
       Fewer crossings route better; most crossings go away by turning an IC, swapping two
       blocks, or turning a two-pin part round. Do this before routing: tracks do not move along.
    d. Before routing: no courtyard overlaps, nothing off the board, `board_render` looked at.
+      Then `silk_tidy {}`, always when parts were placed by hand: the references came along and lie
+      over pads and neighbours (`move_footprints` says how many); after the last move, once.
    Do not keep an `auto_place` result only because it is there: when you would place the parts
    differently, `undo` it (one step) and place them.
    `auto_place` options: `groups` or the Block field to keep functional blocks together, `rules`
