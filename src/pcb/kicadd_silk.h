@@ -43,6 +43,9 @@ struct SILK_PLAN
     int                      nearerBefore = 0;    // texts nearer another part's courtyard than their own
     int                      nearerAfter = 0;     // as planned
     std::vector<std::string> nearer;              // those, as planned: "C3 reference: 0.2 mm from C4, 0.6 mm from its own"
+    int                      farBefore = 0;       // texts with a gap to their part over far_heights text heights
+    int                      farAfter = 0;
+    std::vector<std::string> tooFar;              // those, as planned: "C3 reference: 4.1 mm from its part"
 };
 
 /// Where the texts @a aReq asks about should go. Nothing is changed.

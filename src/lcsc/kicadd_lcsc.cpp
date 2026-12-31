@@ -7,6 +7,9 @@
 #include "lcsc/kicadd_lcsc.h"
 #include "lcsc/kicadd_parts.h"
 #include "common/kicadd_libtable.h"
+#include "pcb/kicadd_fpgen.h"
+
+#include "kicadd/board.pb.h"
 
 #include <board.h>
 #include <footprint.h>
@@ -44,6 +47,8 @@
 #include <wx/utils.h>
 
 #include <cctype>
+#include <deque>
+#include <mutex>
 #include <set>
 #include <cstdlib>
 #include <chrono>
@@ -112,11 +117,56 @@ bool writeFile( const wxString& aPath, const std::string& aData )
 }
 
 
-bool httpGet( const std::string& aUrl, std::string& aBody, std::string& aError )
+// easyeda.com's part data (not its 3D models, another host) is refused with HTTP 403 after about 17
+// requests, 1.5 s or 4 s apart alike, and answers again some 2 minutes later: not asked meanwhile,
+// each try would only be refused too.
+std::mutex                                         g_partsLock;
+std::deque<std::chrono::steady_clock::time_point>  g_partRequests;   ///< of the last 3 minutes
+std::chrono::steady_clock::time_point              g_refusedUntil;   ///< default: not refused
+
+
+int retrySeconds()
 {
-    // easyeda.com's CDN starts refusing (HTTP 403) after a burst of requests: keep at least
-    // MIN_GAP between them, so an agent fetching a whole BOM stays under it.
+    wxString s;
+    long     v = 0;
+    return wxGetEnv( wxS( "KICADD_LCSC_RETRY_S" ), &s ) && s.ToLong( &v ) && v > 0 ? (int) v : 120;   // (tests)
+}
+
+
+/// Seconds until easyeda.com is asked again, 0 when it may be now.
+int refusedFor()
+{
+    std::lock_guard<std::mutex> lock( g_partsLock );
+    const auto left = g_refusedUntil - std::chrono::steady_clock::now();
+    return left.count() <= 0 ? 0 : (int) std::chrono::duration_cast<std::chrono::seconds>( left ).count() + 1;
+}
+
+
+std::string refusedText( int aSeconds )
+{
+    return "easyeda.com refuses part requests now (its rate limit: about 17 parts in a few minutes); asked again from "
+           + ( wxDateTime::Now() + wxTimeSpan::Seconds( aSeconds ) ).Format( wxS( "%H:%M:%S" ) ).ToStdString() + ", in "
+           + std::to_string( aSeconds ) + " s, not before";
+}
+
+
+bool httpGet( const std::string& aUrl, std::string& aBody, std::string& aError, bool aPart = false )
+{
+    // keep at least MIN_GAP between requests
     using clock = std::chrono::steady_clock;
+
+    if( aPart )
+    {
+        if( int left = refusedFor() )
+        {
+            aError = refusedText( left ) + ". Parts already fetched keep working from the cache";
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lock( g_partsLock );
+        g_partRequests.push_back( clock::now() );
+    }
+
     constexpr auto            MIN_GAP = std::chrono::milliseconds( 1500 );
     static clock::time_point  last;
 
@@ -149,8 +199,15 @@ bool httpGet( const std::string& aUrl, std::string& aBody, std::string& aError )
         aError = "HTTP " + std::to_string( status );
 
         if( status == 403 || status == 429 )
-            aError += " (easyeda.com refused the request; it rate-limits bursts of requests, try again "
-                      "in a few minutes. Parts already fetched keep working from the cache)";
+        {
+            if( aPart )
+            {
+                std::lock_guard<std::mutex> lock( g_partsLock );
+                g_refusedUntil = clock::now() + std::chrono::seconds( retrySeconds() );
+            }
+
+            aError += " (" + refusedText( retrySeconds() ) + ". Parts already fetched keep working from the cache)";
+        }
 
         return false;
     }
@@ -851,6 +908,178 @@ std::string Normalize( const std::string& aLcsc )
 }
 
 
+int RequestsLately()
+{
+    std::lock_guard<std::mutex> lock( g_partsLock );
+    const auto                  since = std::chrono::steady_clock::now() - std::chrono::minutes( 3 );
+
+    while( !g_partRequests.empty() && g_partRequests.front() < since )
+        g_partRequests.pop_front();
+
+    return (int) g_partRequests.size();
+}
+
+
+bool CachedToday( const std::string& aLcsc )
+{
+    wxFileName cached( cacheDir(), wxString::FromUTF8( Normalize( aLcsc ) ), wxS( "json" ) );
+    return cached.FileExists() && cached.GetModificationTime().IsSameDate( wxDateTime::Now() );
+}
+
+
+/// A chip resistor, ceramic capacitor or LED drawn from the parts index's fields (package, value,
+/// maker, part number): the pads are lib_create_footprint's, the symbol goes to the converter in
+/// EasyEDA's own format so that it is made and filed like any other. false: not such a part.
+static bool localPart( PART& aPart )
+{
+    INDEX_ENTRY e;
+
+    if( !IndexEntry( aPart.lcsc, e ) || e.mfr.empty() )
+        return false;
+
+    const bool led = e.cls.find( "LED Indication" ) == 0;
+    const char* kind = e.cls.find( "Chip Resistor" ) == 0 ? "R"
+                       : e.cls.find( "Multilayer Ceramic" ) == 0 ? "C" : led ? "LED" : nullptr;
+
+    if( !kind )
+        return false;
+
+    // two or three colours in one part: more than two pads
+    if( led )
+    {
+        auto has = [&]( const char* aWord ) { return e.description.find( aWord ) != std::string::npos; };
+
+        if( has( "RGB" ) || has( "ual" ) || has( "Bi-" ) || has( "bi-" )
+            || (int) has( "Red" ) + (int) has( "Green" ) + (int) has( "Blue" ) > 1 )
+            return false;
+    }
+
+    kicadd::board::FpCreate chip;
+    std::string             name, text, err;
+    int                     pads = 0;
+    chip.set_kind( "chip" );
+    chip.set_size( e.package );
+    chip.set_prefix( kind );
+
+    if( !kicadd::MakeFootprint( chip, name, text, pads, err ) )   // (another size than its list)
+        return false;
+
+    try
+    {
+        PCB_IO_KICAD_SEXPR io;
+        std::unique_ptr<BOARD_ITEM> item( io.Parse( wxString::FromUTF8( text ) ) );
+
+        if( !item || item->Type() != PCB_FOOTPRINT_T )
+            return false;
+
+        aPart.footprint.reset( static_cast<FOOTPRINT*>( item.release() ) );
+    }
+    catch( const IO_ERROR& )
+    {
+        return false;
+    }
+
+    // "10k", "100nF": as the description writes it, else from the index's number
+    if( !led )
+    {
+        static const std::regex shown( "(^| )([0-9.]+(p|n|u|m|k|M|\xc2\xb5)?(F|\xce\xa9))( |$)" );
+        std::smatch             m;
+
+        if( std::regex_search( e.description, m, shown ) )
+        {
+            aPart.value = m[2];
+        }
+        else if( e.value >= 0 )
+        {
+            static const std::pair<double, const char*> scales[] = { { 1e6, "M" }, { 1e3, "k" }, { 1, "" }, { 1e-3, "m" },
+                                                                     { 1e-6, "u" }, { 1e-9, "n" }, { 1e-12, "p" } };
+
+            for( const auto& [scale, letter] : scales )
+            {
+                if( e.value >= scale * 0.9999 || ( scale == 1e-12 ) || ( e.value == 0 && scale == 1 ) )
+                {
+                    char buf[48];
+                    std::snprintf( buf, sizeof( buf ), "%.4g%s%s", e.value / scale, letter, *kind == 'C' ? "F" : "" );
+                    aPart.value = buf;
+                    break;
+                }
+            }
+        }
+
+        if( size_t ohm = aPart.value.find( "\xce\xa9" ); ohm != std::string::npos )
+            aPart.value.erase( ohm );
+    }
+
+    aPart.local = true;
+    aPart.title = e.mfr;
+    aPart.package = name;
+    aPart.description = e.description;
+    aPart.stock = e.stock;
+    aPart.jlcSmt = e.stock > 0;
+    aPart.jlcClass = e.kind == "extended" ? "Extended Part" : e.kind == "preferred" ? "Preferred Part" : "Basic Part";
+    aPart.asOf = e.date;
+    aPart.modelNote = "no 3D model (drawn here)";
+
+    FOOTPRINT& fp = *aPart.footprint;
+    fp.SetFPID( LIB_ID( wxString::FromUTF8( LIB_NICKNAME ), wxString::FromUTF8( name ) ) );
+    fp.SetReference( wxS( "REF**" ) );
+    fp.SetValue( wxString::FromUTF8( aPart.value.empty() ? aPart.title : aPart.value ) );
+    fp.SetLibDescription( wxString::FromUTF8( name + ". " + LOCAL_ATTRIBUTION ) );
+    fp.SetKeywords( wxString::FromUTF8( aPart.lcsc + " " + aPart.title + " LCSC" ) );
+    setField( fp, wxS( "LCSC" ), wxString::FromUTF8( aPart.lcsc ) );
+
+    // the symbol, in EasyEDA's units (10 mil): pin ends 40 apart, a grid step either way
+    auto pin = []( const char* aNumber, const char* aName, int aX, int aDir )
+    {
+        const std::string n = aNumber, x = std::to_string( aX ), y = "0";
+        const std::string side = aDir > 0 ? "0" : "180", inner = std::to_string( aX - aDir * 10 );
+        return "P~show~0~" + n + "~" + x + "~" + y + "~" + side + "~k" + n + "~0^^" + x + "~" + y + "^^M " + inner + " 0 h "
+               + std::to_string( aDir * 10 ) + "~#880000^^0~" + inner + "~0~0~" + aName + "~" + ( aDir > 0 ? "end" : "start" )
+               + "~~~#880000^^0~" + inner + "~-4~0~" + n + "~" + ( aDir > 0 ? "start" : "end" ) + "~~~#880000^^0~" + x + "~0^^0~M "
+               + x + " 0";
+    };
+    auto line = []( const char* aPoints ) { return std::string( "PL~" ) + aPoints + "~#880000~1~0~none~k9~0"; };
+
+    json shape = json::array( { pin( "1", led ? "K" : "1", -20, -1 ), pin( "2", led ? "A" : "2", 20, 1 ) } );
+
+    if( led )
+    {
+        for( const char* points : { "-10 0 -5 0", "10 0 5 0", "-5 -5 -5 5", "5 -5 5 5 -5 0 5 -5", "-3 -7 -8 -12 -8 -9",
+                                    "-8 -12 -5 -12", "2 -7 -3 -12 -3 -9", "-3 -12 0 -12" } )
+            shape.push_back( line( points ) );
+    }
+    else if( *kind == 'C' )
+    {
+        for( const char* points : { "-10 0 -2 0", "10 0 2 0", "-2 -8 -2 8", "2 -8 2 8" } )
+            shape.push_back( line( points ) );
+    }
+    else
+    {
+        shape.push_back( line( "-10 -4 10 -4 10 4 -10 4 -10 -4" ) );
+    }
+
+    json para = { { "pre", std::string( kind ) + "?" }, { "name", aPart.title }, { "package", name },
+                  { "Supplier", "LCSC" }, { "Manufacturer", e.manufacturer }, { "Manufacturer Part", e.mfr },
+                  { "Supplier Part", aPart.lcsc } };
+
+    if( !aPart.value.empty() )
+        para["Value"] = aPart.value;
+
+    const json doc = { { "success", true },
+                       { "result",
+                         { { "title", aPart.title },
+                           { "dataStr",
+                             { { "head", { { "docType", "2" }, { "c_para", para }, { "x", 0 }, { "y", 0 } } },
+                               { "canvas", "CA~1000~1000~#FFFFFF~yes~#CCCCCC~5~1000~1000~line~5~pixel~5~0~0" },
+                               { "shape", shape },
+                               { "BBox", { { "x", -20 }, { "y", -12 }, { "width", 40 }, { "height", 20 } } } } } } } };
+
+    // not under the name of EasyEDA's own answer: that one is asked for again
+    return writeFile( wxFileName( cacheDir(), wxString::FromUTF8( aPart.lcsc ) + wxS( ".local" ), wxS( "json" ) ).GetFullPath(),
+                      doc.dump() );
+}
+
+
 bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::string& aError, bool aModel,
                 bool aTrimSilk )
 {
@@ -879,11 +1108,15 @@ bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::strin
     }
     else
     {
-        char url[256];
-        std::snprintf( url, sizeof( url ), API_URL, aPart.lcsc.c_str() );
-        std::string netError;
+        std::string url = API_URL, netError;
 
-        if( httpGet( url, body, netError ) )
+        if( wxString other; wxGetEnv( wxS( "KICADD_LCSC_API" ), &other ) && !other.IsEmpty() )   // (tests)
+            url = other.ToStdString( wxConvUTF8 );
+
+        if( size_t at = url.find( "%s" ); at != std::string::npos )
+            url.replace( at, 2, aPart.lcsc );
+
+        if( httpGet( url, body, netError, true ) )
         {
             // only keep answers that are a part; "not found" is not worth caching
             json probe = json::parse( body, nullptr, false );
@@ -902,7 +1135,21 @@ bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::strin
         }
         else
         {
-            aError = "fetching " + aPart.lcsc + " from easyeda.com failed: " + netError;
+            if( int left = refusedFor(); left && localPart( aPart ) )
+            {
+                aPart.note = "easyeda.com refuses part requests now (asked again from "
+                             + ( wxDateTime::Now() + wxTimeSpan::Seconds( left ) ).Format( wxS( "%H:%M:%S" ) ).ToStdString()
+                             + "): symbol and footprint " + aPart.package + " drawn here from the parts index of " + aPart.asOf
+                             + ", fields filled in, no 3D model; good to use";
+                return true;
+            }
+
+            const bool refused = refusedFor() > 0;
+            aPart = PART();
+            aPart.lcsc = Normalize( aLcsc );
+            aError = "fetching " + aPart.lcsc + " from easyeda.com failed: " + netError
+                     + ( refused ? ". Meanwhile go on with parts already fetched, and with chip resistors, capacitors and "
+                                   "LEDs (drawn here from the parts index when it has them)" : "" );
             return false;
         }
     }
@@ -1017,8 +1264,9 @@ bool SaveToProjectLibrary( const wxString& dir, PART& aPart, SAVED& aSaved, std:
         // would rewrite the file (noise in git) for nothing about the footprint
         const wxString package = wxString::FromUTF8( aPart.package );
         shared->SetValue( package );
-        shared->SetLibDescription( package + wxS( ". " ) + wxString::FromUTF8( ATTRIBUTION ) );
-        shared->SetKeywords( package + wxS( " LCSC EasyEDA" ) );
+        shared->SetLibDescription( package + wxS( ". " )
+                                   + wxString::FromUTF8( aPart.local ? LOCAL_ATTRIBUTION : ATTRIBUTION ) );
+        shared->SetKeywords( package + ( aPart.local ? wxString( wxS( " LCSC" ) ) : wxString( wxS( " LCSC EasyEDA" ) ) ) );
 
         if( PCB_FIELD* f = shared->GetField( FIELD_T::DATASHEET ) )
             f->SetText( wxEmptyString );
@@ -1197,7 +1445,8 @@ bool SaveSymbolToProjectLibrary( const wxString& dir, KIWAY* aKiway, const PART&
         return false;
     }
 
-    wxFileName source( cacheDir(), wxString::FromUTF8( aPart.lcsc ), wxS( "json" ) );
+    wxFileName source( cacheDir(), wxString::FromUTF8( aPart.lcsc + ( aPart.local ? ".local" : "" ) ), wxS( "json" ) );
+    const std::string attribution = aPart.local ? LOCAL_ATTRIBUTION : ATTRIBUTION;
     wxFileName lib( dir, wxS( "lcsc" ), wxS( "kicad_sym" ) );
 
     std::string desc = aPart.title + " (LCSC " + aPart.lcsc + ")";
@@ -1208,7 +1457,7 @@ bool SaveSymbolToProjectLibrary( const wxString& dir, KIWAY* aKiway, const PART&
     if( !aPart.datasheet.empty() )
         desc += ", " + aPart.datasheet;
 
-    desc += ". " + std::string( ATTRIBUTION );
+    desc += ". " + attribution;
 
     json req = { { "source", source.GetFullPath().ToStdString( wxConvUTF8 ) },
                  { "library", lib.GetFullPath().ToStdString( wxConvUTF8 ) },
@@ -1216,12 +1465,16 @@ bool SaveSymbolToProjectLibrary( const wxString& dir, KIWAY* aKiway, const PART&
                  { "footprint", std::string( LIB_NICKNAME ) + ":" + aPart.package },
                  { "datasheet", aPart.datasheet },
                  { "description", desc },
-                 { "keywords", aPart.lcsc + " " + aPart.title + " LCSC EasyEDA" },
-                 { "attribution", ATTRIBUTION },
+                 { "keywords", aPart.lcsc + " " + aPart.title + ( aPart.local ? " LCSC" : " LCSC EasyEDA" ) },
+                 { "attribution", attribution },
                  { "replace", aReplace } };
 
     if( !aPart.pinTypeSet.empty() )
         req["pin_types_set"] = aPart.pinTypeSet;
+
+    // what kind of part it is, for its pin types: EasyEDA's own tags are often missing
+    if( INDEX_ENTRY idx; IndexEntry( aPart.lcsc, idx ) )
+        req["class"] = idx.cls;
 
     json ans = json::parse( ( *service )( wxString::FromUTF8( req.dump() ) ).ToStdString( wxConvUTF8 ),
                             nullptr, false );
@@ -1252,7 +1505,12 @@ bool SaveSymbolToProjectLibrary( const wxString& dir, KIWAY* aKiway, const PART&
     if( ans.value( "kept", false ) )
     {
         aSaved.kept = true;
-        aSaved.note = "kept the symbol " + aSaved.libId + " in lcsc.kicad_sym: it differs from what the EasyEDA "
+
+        if( str( ans, "source" ) == LOCAL_ATTRIBUTION )
+            aSaved.note = aPart.local ? "" : "the project has the " + aSaved.libId + " KiCadD drew while easyeda.com refused: "
+                                              "kept, so that every one is the same; lcsc_fetch refresh=true takes EasyEDA's";
+        else
+            aSaved.note = "kept the symbol " + aSaved.libId + " in lcsc.kicad_sym: it differs from what the EasyEDA "
                       "data gives (edited in the project?); placed as the library has it, lcsc_fetch "
                       "refresh=true replaces it";
     }
@@ -1447,7 +1705,7 @@ std::string IndexComparison( const PART& aPart )
     // when the two disagree, so neither reads as the tool contradicting itself
     INDEX_ENTRY idx;
 
-    if( !IndexEntry( aPart.lcsc, idx ) )
+    if( aPart.local || !IndexEntry( aPart.lcsc, idx ) )
         return "";
 
     const bool  differs = ( idx.stock > 0 ) != aPart.jlcSmt;
@@ -1473,6 +1731,22 @@ wxString KicaddLcscFetchService( const wxString& aRequest, KIWAY* aKiway )
 
     if( req.is_discarded() || !req.is_object() )
         return wxS( "{\"ok\":false,\"error\":\"bad request\"}" );
+
+    // the classes of parts, from the index on disk (never downloads: none, no answers)
+    if( req.contains( "classes" ) && req["classes"].is_array() )
+    {
+        out = { { "ok", true }, { "classes", json::object() } };
+
+        for( const json& lcsc : req["classes"] )
+        {
+            INDEX_ENTRY e;
+
+            if( lcsc.is_string() && IndexEntry( lcsc.get<std::string>(), e ) && !e.cls.empty() )
+                out["classes"][lcsc.get<std::string>()] = e.cls;
+        }
+
+        return wxString::FromUTF8( out.dump() );
+    }
 
     FETCHED     got;
     std::string err;

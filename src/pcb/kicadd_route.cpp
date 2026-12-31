@@ -704,9 +704,21 @@ RESULT SESSION::Route( const REQUEST& aReq )
         stub.SetWidth( sizes.TrackWidth() );
         stub.SetLayer( pnsLayer );
 
-        if( world->CheckColliding( &stub ) )
+        if( std::optional<PNS::OBSTACLE> obs = world->CheckColliding( &stub ) )
         {
-            out.error = "no straight way to " + pos( aReq.to );
+            out.error = "the via fits at " + pos( aReq.to ) + ", a straight track to it does not (a point with a clear line from the "
+                        "start, or a route in two steps)";
+
+            if( BOARD_ITEM* p = obs->m_item ? obs->m_item->Parent() : nullptr )
+            {
+                out.blockedBy = p->IsConnected() ? Describe( static_cast<BOARD_CONNECTED_ITEM*>( p ) ) : handle( p );
+                out.blockerAt = p->GetPosition();
+            }
+            else
+            {
+                out.blockedBy = "board edge or keepout";
+            }
+
             return out;
         }
     }

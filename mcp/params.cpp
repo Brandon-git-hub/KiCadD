@@ -518,6 +518,60 @@ std::string Docs( const std::vector<PARAM>& aParams )
 namespace kicadd::mcp
 {
 
+namespace
+{
+
+/// An object key written with a pair of quotes of its own ("\"+24V\"" or "'+24V'", from an agent that
+/// quotes the keys that are no plain word): the quotes taken off, at any depth (a batch's steps too), since no
+/// net, class, reference or field matches with them. Returns what is wrong, else "".
+std::string unquoteKeys( json& aV, std::vector<std::string>& aDone )
+{
+    if( aV.is_array() )
+    {
+        for( json& item : aV )
+        {
+            if( std::string e = unquoteKeys( item, aDone ); !e.empty() )
+                return e;
+        }
+
+        return {};
+    }
+
+    if( !aV.is_object() )
+        return {};
+
+    std::vector<std::string> quoted;
+
+    for( auto& [key, value] : aV.items() )
+    {
+        if( std::string e = unquoteKeys( value, aDone ); !e.empty() )
+            return e;
+
+        if( key.size() > 2 && ( key.front() == '"' || key.front() == '\'' ) && key.back() == key.front() )
+            quoted.push_back( key );
+    }
+
+    for( const std::string& key : quoted )
+    {
+        const std::string plain = key.substr( 1, key.size() - 2 );
+
+        if( aV.contains( plain ) )
+            return "the key " + plain + " is given twice, once in extra quotes";
+
+        json value = std::move( aV[key] );
+        aV.erase( key );
+        aV[plain] = std::move( value );
+
+        if( std::find( aDone.begin(), aDone.end(), plain ) == aDone.end() )
+            aDone.push_back( plain );
+    }
+
+    return {};
+}
+
+} // namespace
+
+
 void ApplyParams( TOOL& aTool )
 {
     aTool.inputSchema = params::Schema( aTool.params );
@@ -528,13 +582,23 @@ void ApplyParams( TOOL& aTool )
 
     aTool.run = [run, list, name]( const json& aArgs ) -> TOOL_RESULT
     {
-        json        a = aArgs.is_object() ? aArgs : json::object();
-        std::string e = params::Validate( list, a );
+        json                     a = aArgs.is_object() ? aArgs : json::object();
+        std::vector<std::string> unquoted;
+        std::string              e = unquoteKeys( a, unquoted );
 
-        if( !e.empty() )
-            return { name + ": " + e, true };
+        if( e.empty() )
+            e = params::Validate( list, a );
 
-        return run( a );
+        TOOL_RESULT r = e.empty() ? run( a ) : TOOL_RESULT{ name + ": " + e, true };
+
+        if( !unquoted.empty() )   // said once per call, whatever the number of keys
+        {
+            r.text += std::string( r.text.empty() || r.text.back() == '\n' ? "" : "\n" ) + "note: "
+                      + std::to_string( unquoted.size() ) + " key(s) came with quotes inside the name, read without them ("
+                      + unquoted.front() + ( unquoted.size() > 1 ? ", ..." : "" ) + "); write {\"" + unquoted.front() + "\": ...}\n";
+        }
+
+        return r;
     };
 }
 

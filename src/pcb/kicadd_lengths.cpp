@@ -12,6 +12,7 @@
 
 #include "pcb/kicadd_lengths.h"
 #include "pcb/kicadd_netnames.h"
+#include "common/kicadd_protection.h"
 
 #include <board.h>
 #include <connectivity/connectivity_data.h>
@@ -451,7 +452,7 @@ bool IsProtectionPart( const FOOTPRINT* aFp )
                           + aFp->GetLibDescription() + wxS( " " ) + aFp->GetKeywords();
     const bool        led = text.Upper().Contains( wxS( "LED" ) );
 
-    return words.Matches( text ) || ( ref.size() > 1 && ref[0] == 'D' && isdigit( (unsigned char) ref[1] ) && !led );
+    return words.Matches( text ) || kicadd::ProtectionSeries( str( text ) ) || ( ref.size() > 1 && ref[0] == 'D' && isdigit( (unsigned char) ref[1] ) && !led );
 }
 
 

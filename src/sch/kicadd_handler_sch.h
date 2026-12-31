@@ -156,8 +156,16 @@ private:
     handleSimRegion( const HANDLER_CONTEXT<kicadd::schematic::SchSimRegion>& aCtx );
 
     /// A power symbol for net @a aNet ("GND", "+3V3"): the project's power library if it has
-    /// one, else made here (KiCadD ships no libraries): a ground or a supply shape.
+    /// one, else made here (KiCadD ships no libraries), a ground or a supply shape, and kept in
+    /// the project's library "kicadd" (aId "kicadd:GND").
     const LIB_SYMBOL* powerSymbol( const std::string& aNet, LIB_ID& aId );
+
+    /// The one of the project's kicadd.kicad_sym, written there when it has none; null when it
+    /// cannot be (a read-only project, another library named kicadd).
+    const LIB_SYMBOL* projectPowerSymbol( const std::string& aNet, LIB_ID& aId );
+
+    /// Draw it: @a aName is the symbol's name, its Value and pin the net.
+    const LIB_SYMBOL* madePowerSymbol( const std::string& aNet, const std::string& aName );
 
     /// A power symbol instance for @a aNet with its pin at @a aPos, pointing along @a aOut
     /// (away from what it connects to), annotated #PWRnn against @a aPowerRefs (the power
@@ -244,6 +252,7 @@ private:
 
     std::vector<kicadd::SCH_EDIT> m_undo, m_redo;
 
-    /// Power symbols made here, by net name (the instances copy them)
+    /// Power symbols made here (the instances copy them): "name=net" as drawn, "kicadd:net" as
+    /// the project's library has it
     std::map<std::string, std::unique_ptr<LIB_SYMBOL>> m_powerSymbols;
 };

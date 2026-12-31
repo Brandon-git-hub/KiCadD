@@ -338,6 +338,13 @@ bool MakeFootprint( const kicadd::board::FpCreate& aReq, std::string& aName, std
             silkLine( -inner, y0 - 0.1, inner, y0 - 0.1 );
             silkLine( -inner, y1 + 0.1, inner, y1 + 0.1 );
         }
+
+        // a diode's cathode, pad 1: a bar outside it
+        if( aReq.prefix() == "LED" || aReq.prefix() == "D" )
+        {
+            const double bar = r2( b.pads[0].x - b.pads[0].w / 2 - gap );
+            silkLine( bar, y0 - 0.1, bar, y1 + 0.1 );
+        }
     }
     else if( kind == "soic" || kind == "so" || kind == "sot23" )
     {

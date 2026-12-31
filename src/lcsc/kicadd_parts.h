@@ -27,6 +27,10 @@ struct INDEX_ENTRY
     long long   stock = 0;
     std::string kind;   ///< "basic" / "preferred" / "extended"
     std::string date;   ///< the index's date
+    std::string cls;    ///< its subcategory, or the class its description ends in ("" neither)
+    std::string mfr, package, manufacturer, description;
+    double      value = -1;   ///< of a resistor / capacitor, -1 when the index has none
+    std::string unit;
 };
 
 bool IndexEntry( const std::string& aLcsc, INDEX_ENTRY& aOut );

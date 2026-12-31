@@ -502,6 +502,7 @@ message FetchLcscResponse
   LcscSymbol symbol  = 14; // M4b: the schematic symbol, when it could be saved
   LcscStock  stock   = 15; // M4c: catalogue data from the same answer
   string model       = 16; // the 3D model: "3D model lcsc.3dshapes/<package>.wrl (...)", or why none
+  bool   local       = 17; // drawn by KiCadD from the parts index (easyeda.com refused), nothing of EasyEDA's
 }
 
 message LcscStock
@@ -1361,6 +1362,7 @@ message RouteShort
   bool            include_poured = 8;   // also nets with a copper zone that came in through refs (skipped by
                                         // default: the pour joins them; a net named in nets is always routed)
   repeated string skip_nets      = 9;   // globs ("GND*", "+3V3"): nets left alone, e.g. ones to be poured later
+  bool            all            = 10;  // every unrouted net (no refs, no nets); poured ones as with refs
 }
 
 // Fan out SMD pads to a copper zone of their net on another layer: a short track and a via
@@ -1599,6 +1601,8 @@ message SilkTidy
   double          max_distance = 6;   // mm: no spot farther than this from the part's body (negative: no limit; 0 touching it)
   bool            hide_stuck   = 7;   // a text with a problem and no free spot: hidden (default: left as is)
   double          max_move     = 8;   // mm: no spot farther than this from where the text is now (negative: no limit)
+  bool            keep_unclear = 9;   // texts too far from their part or nearer another one: only listed, not placed again
+  double          far_heights  = 10;  // too far: a gap to the part's body over this many text heights (0: 2)
 }
 
 message SilkTidyResponse
@@ -1613,6 +1617,9 @@ message SilkTidyResponse
   int32           nearer_after    = 8;
   repeated string nearer          = 9;   // "C3 reference: 0.2 mm from C4, 0.6 mm from its own" (after)
   repeated string hidden          = 10;  // hide_stuck: the texts hidden, and why
+  int32           far_before      = 11;  // texts too far from their part (SilkTidy.far_heights)
+  int32           far_after       = 12;
+  repeated string too_far         = 13;  // "C3 reference: 4.1 mm from its part" (after)
 }
 
 // ---------------------------------------------------------------------------
@@ -1932,4 +1939,42 @@ message PcbTextResponse
   repeated string edge  = 8;          // Edge.Cuts changed: the outline now (closed or not, size, parts / tracks off it)
   repeated string zones = 9;          // zones given the new outline, and the zones left as they are
   int32  moved = 10;                  // move_by: items moved
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Placements kept under a name (beta.30): where every part is, so that a whole arrangement can be
+// tried and gone back from after any number of edits. In the server's memory: gone when it stops,
+// kept over a reload. Nothing given: only the list. Returns PlacementResponse
+message Placement
+{
+  string save    = 1;    // keep the parts' places under this name (the same name: replaced)
+  string restore = 2;    // every part back to that one, as one undoable edit; tracks stay
+  string drop    = 3;    // forget it
+  bool   force   = 4;    // restore: also when tracks are on the pads of parts it moves
+}
+
+message PlacementInfo
+{
+  string name      = 1;    // empty: the board as it is
+  int32  parts     = 2;    // on the board
+  int32  off       = 3;    // off it (every pad outside the outline)
+  double wire_mm   = 4;    // half-perimeter over every net, with the nets as they are now
+  int32  crossings = 5;    // of the straight connections; poured, ground and big nets left out
+  int32  overlaps  = 6;    // courtyards over each other
+  int32  differs   = 7;    // parts that are somewhere else on the board now
+  repeated string overlapping = 8;    // "C3 x U1", the first few
+}
+
+message PlacementResponse
+{
+  repeated PlacementInfo list = 1;    // the board as it is, then the kept ones, oldest first
+  MoveResponse edit    = 2;           // restore: what moved
+  int32  tracks        = 3;           // restore: tracks / vias on the pads of the parts it moves
+  repeated string nets = 4;           // ... their nets
+  bool   refused       = 5;           // ... so nothing was moved (force)
+  repeated string gone = 6;           // restore: parts it has that are no longer on the board
+  repeated string added = 7;          // ... parts on the board it does not have: left where they are
+  repeated string locked = 8;         // ... locked parts that are elsewhere now: left
+  bool   replaced      = 9;           // save: there was one of that name
 }

@@ -23,6 +23,7 @@ message SchPin
   string net    = 7;       // "" when not connected yet
   int32  unit   = 8;
   bool   no_connect = 9;   // on no net, and marked no-connect (an X) or a no_connect pin type
+  string polarity   = 10;  // two-pin parts whose symbol draws a plus sign by one pin: "+" / "-"
 }
 
 message SchSymbol
@@ -411,6 +412,8 @@ message SchCreateSymbol
   repeated SchSymbolPin pins = 8;
   bool   replace     = 9;   // overwrite a symbol of that name
   string lcsc        = 10;  // an LCSC field
+  string manufacturer = 11; // fields "Manufacturer" and "Manufacturer Part", as an LCSC symbol has them
+  string mfr_part    = 12;
 }
 
 message SchCreateSymbolResponse

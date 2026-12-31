@@ -8,6 +8,7 @@
 #include "common/kicadd_copilot.h"
 #include "common/kicadd_events.h"
 #include "common/kicadd_names.h"
+#include "common/kicadd_protection.h"
 #include "common/kicadd_diskstamp.h"
 
 #include <api/sch_context.h>
@@ -1128,6 +1129,82 @@ static std::string listChanges( const std::vector<std::string>& aChanges, size_t
 }
 
 
+namespace
+{
+
+/// The pin a two-pin symbol draws a plus sign next to (a polarised capacitor: its pins are "1" and
+/// "2", the sign is two short lines crossed, or a text), null when it draws none.
+const SCH_PIN* plusPin( const SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheet )
+{
+    const std::vector<const SCH_PIN*> pins = aSymbol->GetPins( &aSheet );
+    const LIB_SYMBOL*           lib = aSymbol->GetLibSymbolRef().get();
+
+    if( pins.size() != 2 || !lib )
+        return nullptr;
+
+    std::vector<SEG>        strokes;
+    std::optional<VECTOR2I> sign;
+    const int               longest = schIUScale.mmToIU( 2.6 );
+
+    for( const SCH_ITEM& item : lib->GetDrawItems() )
+    {
+        if( item.Type() == SCH_TEXT_T )
+        {
+            if( static_cast<const SCH_TEXT&>( item ).GetText() == wxS( "+" ) )
+                sign = static_cast<const SCH_TEXT&>( item ).GetPosition();
+        }
+        else if( item.Type() == SCH_SHAPE_T )
+        {
+            const SCH_SHAPE& shape = static_cast<const SCH_SHAPE&>( item );
+            VECTOR2I         a = shape.GetStart(), z = shape.GetEnd();
+
+            if( shape.GetShape() == SHAPE_T::POLY )
+            {
+                if( shape.GetPolyShape().OutlineCount() != 1 || shape.GetPolyShape().COutline( 0 ).PointCount() != 2 )
+                    continue;
+
+                a = shape.GetPolyShape().COutline( 0 ).CPoint( 0 );
+                z = shape.GetPolyShape().COutline( 0 ).CPoint( 1 );
+            }
+            else if( shape.GetShape() != SHAPE_T::SEGMENT )
+            {
+                continue;
+            }
+
+            if( ( a.x == z.x ) != ( a.y == z.y ) && ( z - a ).EuclideanNorm() <= longest )
+                strokes.emplace_back( a, z );
+        }
+    }
+
+    // one across, one upright, as long as each other, crossed at their middles
+    const int near_ = schIUScale.mmToIU( 0.06 );
+
+    for( const SEG& h : strokes )
+    {
+        for( const SEG& v : strokes )
+        {
+            if( !sign && h.A.y == h.B.y && v.A.x == v.B.x && std::abs( h.Length() - v.Length() ) <= near_
+                && ( h.Center() - v.Center() ).EuclideanNorm() <= near_ )
+                sign = h.Center();
+        }
+    }
+
+    if( !sign )
+        return nullptr;
+
+    // the pins as the library has them: the symbol's own turn does not matter
+    const double d0 = ( pins[0]->GetLocalPosition() - *sign ).EuclideanNorm();
+    const double d1 = ( pins[1]->GetLocalPosition() - *sign ).EuclideanNorm();
+
+    if( std::abs( d0 - d1 ) <= near_ )
+        return nullptr;
+
+    return d0 < d1 ? pins[0] : pins[1];
+}
+
+} // namespace
+
+
 void KICADD_HANDLER_SCH::packSymbol( SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheet, bool aWithPins,
                                      SchSymbol& aOut )
 {
@@ -1170,11 +1247,17 @@ void KICADD_HANDLER_SCH::packSymbol( SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& 
     if( aSymbol->GetExcludedFromSim( &aSheet ) )      aOut.add_attributes( "exclude_from_sim" );
     if( aSymbol->GetExcludedFromPosFiles( &aSheet ) ) aOut.add_attributes( "exclude_from_pos" );
 
+    const SCH_PIN* plus = plusPin( aSymbol, aSheet );
+
     for( SCH_PIN* pin : aSymbol->GetPins( &aSheet ) )
     {
         PIN_AT      at;
         std::string err;
         SchPin*     p = aOut.add_pins();
+
+        if( plus )
+            p->set_polarity( pin == plus ? "+" : "-" );
+
         p->set_number( str( pin->GetNumber() ) );
         p->set_name( str( pin->GetShownName() ) );
         p->set_type( pinType( pin ) );
@@ -1338,6 +1421,9 @@ HANDLER_RESULT<SchPartResponse> KICADD_HANDLER_SCH::handleAddPart( const HANDLER
     {
         LIB_ID powerId;
         libSymbol = const_cast<LIB_SYMBOL*>( powerSymbol( str( libId.GetLibItemName() ), powerId ) );
+
+        if( libSymbol )
+            libId = powerId;   // "kicadd:GND", the project's own library
     }
 
     SCH_SHEET_LIST hierarchy = schematic()->Hierarchy();
@@ -3643,7 +3729,97 @@ const LIB_SYMBOL* KICADD_HANDLER_SCH::powerSymbol( const std::string& aNet, LIB_
     {
     }
 
-    auto it = m_powerSymbols.find( aNet );
+    // Else one of the project's own library "kicadd" (lib_create_symbol's): KiCad then finds what
+    // the schematic uses. Under the name "power:GND" its ERC compared this drawing with the
+    // official library's and warned for every power symbol (lib_symbol_mismatch).
+    if( const LIB_SYMBOL* sym = projectPowerSymbol( aNet, aId ) )
+        return sym;
+
+    // (no such library possible: a read-only project, another library of that name)
+    return madePowerSymbol( aNet, aNet );
+}
+
+
+const LIB_SYMBOL* KICADD_HANDLER_SCH::projectPowerSymbol( const std::string& aNet, LIB_ID& aId )
+{
+    const wxString projectDir = m_context->Prj().GetProjectPath();
+    wxFileName     lib( projectDir, wxS( "kicadd.kicad_sym" ) );
+    std::string    base = aNet;
+    std::string    note;
+
+    // what a symbol's name cannot hold ("A/B"); the net is in its Value
+    for( char& c : base )
+    {
+        if( c == ':' || c == '/' || c == '\\' || c == '"' )
+            c = '_';
+    }
+
+    try
+    {
+        SCH_IO_KICAD_SEXPR io;
+        const bool         there = lib.FileExists();
+
+        for( int k = 1; k < 10; ++k )
+        {
+            const std::string name = k == 1 ? base : base + "_" + std::to_string( k );
+            const LIB_SYMBOL* have = there ? io.LoadSymbol( lib.GetFullPath(), wx( name ) ) : nullptr;
+
+            // the name is a part's, or another net's
+            if( have && ( !have->IsPower() || str( have->GetValueField().GetText() ) != aNet ) )
+                continue;
+
+            const LIB_SYMBOL* made = nullptr;
+
+            if( !have )
+            {
+                made = madePowerSymbol( aNet, name );
+
+                if( !made )
+                    return nullptr;
+            }
+
+            // registered before it is written: nothing left behind where the name is taken
+            const kicadd::LIBTABLE_RESULT table = kicadd::AddProjectLibrary(
+                    projectDir, true, "kicadd", "${KIPRJMOD}/kicadd.kicad_sym", "symbols made by KiCadD", note );
+
+            if( table != kicadd::LIBTABLE_RESULT::ADDED && table != kicadd::LIBTABLE_RESULT::PRESENT )
+                return nullptr;
+
+            if( made )
+            {
+                if( !there )
+                    io.CreateLibrary( lib.GetFullPath() );
+
+                auto copy = std::make_unique<LIB_SYMBOL>( *made );
+                copy->SetLibId( LIB_ID( wxS( "kicadd" ), wx( name ) ) );
+                io.SaveSymbol( lib.GetFullPath(), std::move( copy ) );
+                have = io.LoadSymbol( lib.GetFullPath(), wx( name ) );
+            }
+
+            if( made || table == kicadd::LIBTABLE_RESULT::ADDED )
+                kicadd::ReloadProjectLibrary( true, "kicadd" );
+
+            if( !have )
+                return nullptr;
+
+            aId = LIB_ID( wxS( "kicadd" ), wx( name ) );
+            std::unique_ptr<LIB_SYMBOL>& kept = m_powerSymbols["kicadd:" + aNet];
+            kept = std::make_unique<LIB_SYMBOL>( *have );   // (io owns the one it loaded)
+            kept->SetLibId( aId );
+            return kept.get();
+        }
+    }
+    catch( ... )
+    {
+    }
+
+    return nullptr;
+}
+
+
+const LIB_SYMBOL* KICADD_HANDLER_SCH::madePowerSymbol( const std::string& aNet, const std::string& aName )
+{
+    auto it = m_powerSymbols.find( aName + "=" + aNet );
 
     if( it != m_powerSymbols.end() )
         return it->second.get();
@@ -3662,29 +3838,29 @@ const LIB_SYMBOL* KICADD_HANDLER_SCH::powerSymbol( const std::string& aNet, LIB_
     {
         // KiCad's PWR_FLAG: tells ERC the net it touches is driven. Its pin is a power output,
         // so it names no net (a power input would: every net flagged would become one, PWR_FLAG).
-        text = "(symbol \"PWR_FLAG\" (power) (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes)) "
+        text = "(symbol " + sexprQuote( aName ) + " (power) (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes)) "
                "(exclude_from_sim no) (in_bom yes) (on_board yes)\n"
                "  (property \"Reference\" \"#FLG\" (at 0 1.905 0) " + hidden + ")\n"
                "  (property \"Value\" \"PWR_FLAG\" (at 0 3.81 0) " + font + ")\n"
                "  (property \"Footprint\" \"\" (at 0 0 0) " + hidden + ")\n"
                "  (property \"Datasheet\" \"~\" (at 0 0 0) " + hidden + ")\n"
                "  (property \"Description\" \"Special symbol for telling ERC where power comes from\" (at 0 0 0) " + hidden + ")\n"
-               "  (symbol \"PWR_FLAG_0_0\"\n"
+               "  (symbol " + sexprQuote( aName + "_0_0" ) + "\n"
                "    (pin power_out line (at 0 0 90) (length 0) (name \"pwr\" " + font + ") (number \"1\" " + font + "))\n"
                "  )\n"
-               "  (symbol \"PWR_FLAG_0_1\"\n"
+               "  (symbol " + sexprQuote( aName + "_0_1" ) + "\n"
                "    (polyline (pts (xy 0 0) (xy 0 1.27) (xy -1.016 1.905) (xy 0 2.54) (xy 1.016 1.905) (xy 0 1.27)) " + stroke + ")\n"
                "  )\n)\n";
     }
     else
     {
-        text = "(symbol " + q + " (power) (pin_names (offset 0)) (exclude_from_sim no) (in_bom yes) (on_board yes)\n";
+        text = "(symbol " + sexprQuote( aName ) + " (power) (pin_names (offset 0)) (exclude_from_sim no) (in_bom yes) (on_board yes)\n";
         text += std::string( "  (property \"Reference\" \"#PWR\" (at 0 " ) + ( ground ? "-6.35" : "-3.81" ) + " 0) " + hidden + ")\n";
         text += "  (property \"Value\" " + q + " (at 0 " + ( ground ? "-3.81" : "3.556" ) + " 0) " + font + ")\n";
         text += "  (property \"Footprint\" \"\" (at 0 0 0) " + hidden + ")\n";
         text += "  (property \"Datasheet\" \"\" (at 0 0 0) " + hidden + ")\n";
         text += "  (property \"Description\" " + sexprQuote( "Power symbol for net " + aNet + " (KiCadD)" ) + " (at 0 0 0) " + hidden + ")\n";
-        text += "  (symbol " + sexprQuote( aNet + "_0_1" ) + "\n";
+        text += "  (symbol " + sexprQuote( aName + "_0_1" ) + "\n";
 
         if( ground )
             text += "    (polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) (xy -1.27 -1.27) (xy 0 -1.27)) " + stroke + ")\n";
@@ -3693,7 +3869,7 @@ const LIB_SYMBOL* KICADD_HANDLER_SCH::powerSymbol( const std::string& aNet, LIB_
                     "    (polyline (pts (xy 0 0) (xy 0 2.54)) " + stroke + ")\n";
 
         text += "  )\n";
-        text += "  (symbol " + sexprQuote( aNet + "_1_1" ) + "\n";
+        text += "  (symbol " + sexprQuote( aName + "_1_1" ) + "\n";
         text += std::string( "    (pin power_in line (at 0 0 " ) + ( ground ? "270" : "90" ) + ") (length 0) (hide yes) (name " + q
                 + " " + font + ") (number \"1\" " + font + "))\n";
         text += "  )\n)\n";
@@ -3715,8 +3891,8 @@ const LIB_SYMBOL* KICADD_HANDLER_SCH::powerSymbol( const std::string& aNet, LIB_
     for( size_t i = 1; i < parsed.size(); ++i )
         delete parsed[i];
 
-    parsed[0]->SetLibId( aId );
-    m_powerSymbols[aNet].reset( parsed[0] );
+    parsed[0]->SetLibId( LIB_ID( wxS( "power" ), wx( aName ) ) );
+    m_powerSymbols[aName + "=" + aNet].reset( parsed[0] );
     return parsed[0];
 }
 
@@ -4876,7 +5052,7 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
 
     struct PART
     {
-        std::string ref, value, libId, footprint, description;
+        std::string ref, value, libId, footprint, description, mfr, lcsc;
         int         pins = 0;
         bool        powerIn = false;
     };
@@ -4919,6 +5095,12 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
 
             if( const SCH_FIELD* d = symbol->GetField( FIELD_T::DESCRIPTION ) )
                 part.description = str( d->GetText() );
+
+            if( const SCH_FIELD* f = symbol->GetField( wxS( "Manufacturer Part" ) ) )
+                part.mfr = str( f->GetText() );
+
+            if( const SCH_FIELD* f = symbol->GetField( wxS( "LCSC" ) ) )
+                part.lcsc = str( f->GetText() );
 
             for( SCH_PIN* pin : symbol->GetPins( &sheet ) )
             {
@@ -5114,14 +5296,69 @@ HANDLER_RESULT<SchAuditResponse> KICADD_HANDLER_SCH::handleAudit( const HANDLER_
         return false;
     };
 
+    // The parts index's class of each part with an LCSC number, asked once and only when a name
+    // does not tell ("SM712": EasyEDA's text has no TVS in it). Without an index: names only.
+    std::map<std::string, std::string> indexClass;
+    bool                               indexAsked = false;
+
+    auto classInIndex = [&]( const PART& p ) -> std::string
+    {
+        if( p.lcsc.empty() )
+            return {};
+
+        if( !indexAsked )
+        {
+            indexAsked = true;
+            json ask = { { "classes", json::array() } };
+
+            for( const auto& [ref, part] : parts )
+            {
+                if( !part.lcsc.empty() )
+                    ask["classes"].push_back( part.lcsc );
+            }
+
+            // (JSON through pcbnew's LCSC service: this module must not link the board's messages)
+            try
+            {
+                KIWAY* kiway = m_context->GetKiway();
+                auto   service = kiway ? GetKifaceService<KIFACE_KICADD_LCSC_FETCH_SERVICE>( kiway->KiFACE( KIWAY::FACE_PCB ) ) : nullptr;
+                json   ans = service ? json::parse( str( service( wx( ask.dump() ), kiway ) ), nullptr, false ) : json();
+
+                if( ans.is_object() && ans.contains( "classes" ) )
+                {
+                    for( auto& [lcsc, cls] : ans["classes"].items() )
+                        indexClass[lcsc] = upper( cls.get<std::string>() );
+                }
+            }
+            catch( ... )
+            {
+            }
+        }
+
+        auto it = indexClass.find( p.lcsc );
+        return it == indexClass.end() ? std::string() : it->second;
+    };
+
     auto isProtection = [&]( const PART& p )
     {
-        std::string all = upper( p.value + " " + p.libId + " " + p.footprint + " " + p.description );
+        std::string all = upper( p.value + " " + p.mfr + " " + p.libId + " " + p.footprint + " " + p.description );
+
+        if( kicadd::ProtectionSeries( all ) )
+            return true;
 
         for( const char* key : { "TVS", "ESD", "PESD", "SMAJ", "SMBJ", "SMCJ", "SMF", "USBLC", "SRV05", "TPD", "PRTR",
                                  "ESDA", "RCLAMP", "TRANSIL", "SP05", "LESD", "ULC" } )
         {
             if( all.find( key ) != std::string::npos )
+                return true;
+        }
+
+        // (a connector on the net is no protection, whatever its class says)
+        const std::string cls = isConnector( p ) ? std::string() : classInIndex( p );
+
+        for( const char* key : { "TVS", "ESD", "SURGE", "VARISTOR", "DISCHARGE TUBE" } )
+        {
+            if( cls.find( key ) != std::string::npos )
                 return true;
         }
 
@@ -5505,6 +5742,12 @@ KICADD_HANDLER_SCH::handleCreateSymbol( const HANDLER_CONTEXT<SchCreateSymbol>& 
 
     if( !req.lcsc().empty() )
         text += "  (property \"LCSC\" " + sexprQuote( req.lcsc() ) + " (at 0 0 0) " + hiddenFont + ")\n";
+
+    if( !req.manufacturer().empty() )
+        text += "  (property \"Manufacturer\" " + sexprQuote( req.manufacturer() ) + " (at 0 0 0) " + hiddenFont + ")\n";
+
+    if( !req.mfr_part().empty() )
+        text += "  (property \"Manufacturer Part\" " + sexprQuote( req.mfr_part() ) + " (at 0 0 0) " + hiddenFont + ")\n";
 
     text += "  (symbol " + sexprQuote( name + "_0_1" ) + "\n";
     text += "    (rectangle (start " + fmt( -width / 2 ) + " " + fmt( height / 2 ) + ") (end " + fmt( width / 2 ) + " "

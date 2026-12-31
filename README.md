@@ -10,7 +10,7 @@ check it and prepare fabrication files with you, in the same editors you use.
   undo step (Ctrl+Z). A Co-pilot panel lists what the agent did and has a pause switch.
 - **Headless.** Run it on a server with no display for reviews, fabrication outputs, batch edits
   and CI. A browser view shows the board and schematic live.
-- **68 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
+- **69 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
   at a time, checks and simulation, and fabrication.
 
 ![Left: the agent's MCP calls. Right: KiCad drawing the sensor on the schematic, then placing and routing it on the board](docs/images/session.gif)
@@ -123,6 +123,8 @@ More (headless use, the browser view, the Co-pilot panel): **[docs/GUIDE.en.md](
 - The 10.99 file format (above). One project per server at a time.
 - No KiCad standard libraries are shipped: use LCSC parts, your own libraries, or make parts with
   `lib_create_symbol` / `lib_create_footprint`.
+- EasyEDA answers about 17 new parts in a few minutes, then refuses for about 2 minutes. KiCadD says when it
+  asks again. Meanwhile it draws chip resistors, capacitors and LEDs itself, without a 3D model.
 - Footprints of LCSC parts come from EasyEDA. Their silkscreen line widths and style vary, so a board can
   look uneven, and some lines fall below the DRC minimum silkscreen width (a warning). Copper and soldering
   are not affected; use your own footprints where the look matters.

@@ -351,6 +351,7 @@ MOUTH Find( const FOOTPRINT& aFp, std::optional<double> aOverhang )
     }
 
     out.front = along( *crt, out.side );
+    out.copper = along( *cu, out.side );
 
     if( aOverhang || !out.marked )
     {

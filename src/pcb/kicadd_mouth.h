@@ -32,6 +32,7 @@ struct MOUTH
     int         side = -1;        ///< kicadd::autoplace::EDGE_LEFT .. EDGE_BOTTOM; -1: none found
     int         edgeLine = 0;     ///< nm from the anchor towards side: where the board edge goes
     int         front = 0;        ///< nm from the anchor towards side: the courtyard's far end
+    int         copper = 0;       ///< nm from the anchor towards side: the pads' far end
     bool        marked = false;   ///< from the footprint's own edge line
     bool        byPads = false;   ///< a guess from its pads (signal pins at the back, mounting pads at the mouth):
                                   ///< a vertical connector or a module looks the same

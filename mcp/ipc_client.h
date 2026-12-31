@@ -52,6 +52,7 @@ private:
     std::string m_clientName;
     nng_socket  m_socket = NNG_SOCKET_INITIALIZER;
     bool        m_open = false;
+    bool        m_answered = false;   ///< KiCad has answered once on this socket
     std::mutex  m_mutex;
 };
 

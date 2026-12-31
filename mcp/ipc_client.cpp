@@ -148,6 +148,15 @@ bool IPC_CLIENT::Call( const google::protobuf::Message& aRequest, google::protob
         return false;
     }
 
+    // Nothing there and never was: said now, not after the send's 5 s (a first call before
+    // launch_kicad). Once KiCad has answered, a lost connection is waited for as before.
+    if( !m_answered && !Listening( m_url ) )
+    {
+        aError = "no KiCad is running here yet: launch_kicad starts one (mode server: no window; or desktop), then call "
+                 "this again (socket " + m_url + ")";
+        return false;
+    }
+
     constexpr int MAX_ATTEMPTS = 50;   // ~10 s of NOT_READY/BUSY (board still loading, task)
 
     std::string lastBusy;
@@ -170,6 +179,7 @@ bool IPC_CLIENT::Call( const google::protobuf::Message& aRequest, google::protob
             return false;
         }
 
+        m_answered = true;
         ApiResponse reply;
         bool        parsed = reply.ParseFromArray( buf, static_cast<int>( size ) );
         nng_free( buf, size );

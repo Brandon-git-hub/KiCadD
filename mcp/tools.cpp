@@ -1552,8 +1552,15 @@ TOOL_RESULT routeShort( IPC_CLIENT& aIpc, const json& aArgs )
     for( const std::string& n : getStrings( aArgs, "nets" ) )
         req.add_nets( n );
 
-    if( req.refs().empty() && req.nets().empty() )
-        return error( "say which: refs and / or nets" );
+    // skip_nets alone says it too: everything but these
+    const bool rest = aArgs.contains( "skip_nets" ) && !aArgs.contains( "refs" ) && !aArgs.contains( "nets" );
+    req.set_all( aArgs.value( "all", rest ) );
+
+    if( req.all() && ( !req.refs().empty() || !req.nets().empty() ) )
+        return error( "all=true takes no refs or nets" );
+
+    if( req.refs().empty() && req.nets().empty() && !req.all() )
+        return error( "say which: refs and / or nets, or all=true" );
 
     if( double l = 0; getNumber( aArgs, "max_length", l ) )
         req.set_max_length( std::llround( l * 1e6 ) );
@@ -2022,7 +2029,7 @@ TOOL_RESULT lcscFetch( IPC_CLIENT& aIpc, const json& aArgs )
         out += "\n  saved as " + r.lib_id() + " (" + r.file() + ")"
                + ( r.registered() ? "; LCSC library added to the project fp-lib-table" : "" );
 
-    out += std::string( "\n  " ) + ( r.from_cache() ? "from the cache" : "fetched" ) + ", courtyard "
+    out += std::string( "\n  " ) + ( r.local() ? "drawn here" : r.from_cache() ? "from the cache" : "fetched" ) + ", courtyard "
            + mm( r.courtyard().x() ) + "x" + mm( r.courtyard().y() ) + " mm, " + std::to_string( r.pads_size() )
            + " pads" + ( tht ? " (" + std::to_string( tht ) + " through-hole)" : " (SMD)" );
 
@@ -2036,7 +2043,7 @@ TOOL_RESULT lcscFetch( IPC_CLIENT& aIpc, const json& aArgs )
 
         out += "\n  LCSC stock " + ( st.stock() >= 0 ? std::to_string( st.stock() ) : std::string( "?" ) ) + price
                + "; JLC assembly: " + ( st.jlc_smt() ? "yes" : "no" )
-               + ( st.jlc_class().empty() ? "" : " (" + st.jlc_class() + ")" ) + " -- EasyEDA, as of " + st.as_of()
+               + ( st.jlc_class().empty() ? "" : " (" + st.jlc_class() + ")" ) + ( r.local() ? " -- parts index, " : " -- EasyEDA, as of " ) + st.as_of()
                + ( r.from_cache() ? " (cached; refresh=true for today's)" : "" )
                + ( st.index_note().empty() ? "" : "\n  " + st.index_note().substr( 2 ) );
     }
@@ -2846,6 +2853,89 @@ TOOL_RESULT boardOutline( IPC_CLIENT& aIpc, const json& aArgs )
 }
 
 
+TOOL_RESULT placement( IPC_CLIENT& aIpc, const json& aArgs )
+{
+    kb::Placement req;
+    req.set_save( aArgs.value( "save", std::string() ) );
+    req.set_restore( aArgs.value( "restore", std::string() ) );
+    req.set_drop( aArgs.value( "drop", std::string() ) );
+    req.set_force( aArgs.value( "force", false ) );
+
+    kb::PlacementResponse r;
+    std::string           err;
+
+    if( !aIpc.Call( req, r, err ) )
+        return error( err );
+
+    auto some = []( const auto& aList, int aMax )
+    {
+        std::string s;
+
+        for( int i = 0; i < aList.size() && i < aMax; ++i )
+            s += ( i ? ", " : "" ) + aList[i];
+
+        return s + ( aList.size() > aMax ? ", ... (" + std::to_string( aList.size() ) + " in all)" : "" );
+    };
+
+    std::string t;
+
+    if( !req.save().empty() )
+        t = std::string( r.replaced() ? "replaced" : "kept" ) + " \"" + req.save() + "\"; restore=\"" + req.save()
+            + "\" brings every part back there, in one step\n";
+    else if( !req.drop().empty() )
+        t = "dropped \"" + req.drop() + "\"\n";
+    else if( r.refused() )
+        t = "not restored: " + std::to_string( r.tracks() ) + " track(s) / via(s) are on the pads of parts it would move ("
+            + some( r.nets(), 12 ) + ") and would stay behind. delete_tracks on these nets first, or force=true\n";
+    else if( !req.restore().empty() )
+    {
+        if( r.edit().moved().empty() )
+            t = "\"" + req.restore() + "\": every part is there already, nothing moved\n";
+        else
+        {
+            t = "restored \"" + req.restore() + "\": " + std::to_string( r.edit().moved_size() ) + " part(s) moved back (one undo)\n";
+            t += renderMoveResult( r.edit(), detailOf( aArgs ) );
+        }
+
+        if( r.tracks() > 0 )
+            t += std::to_string( r.tracks() ) + " track(s) / via(s) of " + some( r.nets(), 12 ) + " stayed behind: delete_tracks, route again\n";
+    }
+
+    if( !r.gone().empty() )
+        t += "no longer on the board: " + some( r.gone(), 12 ) + "\n";
+
+    if( !r.added().empty() )
+        t += "not in it (new since), left where they are: " + some( r.added(), 12 ) + "\n";
+
+    if( !r.locked().empty() )
+        t += "locked, left where they are: " + some( r.locked(), 12 ) + "\n";
+
+    // side by side: the board as it is, then what is kept
+    for( const kb::PlacementInfo& i : r.list() )
+    {
+        char buf[200];
+        std::snprintf( buf, sizeof( buf ), ": wire %.0f mm, %d crossings, %d courtyard overlap(s)", i.wire_mm(), i.crossings(), i.overlaps() );
+        t += ( i.name().empty() ? std::string( "now" ) : "\"" + i.name() + "\"" ) + buf;
+
+        if( !i.overlapping().empty() )
+            t += " (" + some( i.overlapping(), 6 ) + ")";
+
+        if( i.off() > 0 )
+            t += ", " + std::to_string( i.off() ) + " part(s) off the board (their wire counts)";
+
+        if( !i.name().empty() )
+            t += i.differs() ? "; " + std::to_string( i.differs() ) + " part(s) elsewhere now" : std::string( "; as now" );
+
+        t += "\n";
+    }
+
+    if( r.list_size() == 1 && req.drop().empty() )
+        t += "no placement kept: save=\"name\" keeps this one\n";
+
+    return { t, r.refused() };
+}
+
+
 TOOL_RESULT boardTransform( IPC_CLIENT& aIpc, const json& aArgs )
 {
     kb::BoardTransform req;
@@ -3469,7 +3559,8 @@ TOOL_RESULT runDrc( IPC_CLIENT& aIpc, const json& aArgs )
 {
     double limit = 40;
     getNumber( aArgs, "limit", limit );
-    const bool warnings = !aArgs.contains( "include_warnings" ) || aArgs["include_warnings"].get<bool>();
+    // (warnings: run_erc's name for it)
+    const bool warnings = aArgs.value( "include_warnings", aArgs.value( "warnings", true ) );
 
     std::vector<std::string> typeList = getStrings( aArgs, "types" );
     std::vector<std::string> refList = getStrings( aArgs, "refs" );
@@ -4360,7 +4451,7 @@ TOOL_RESULT lcscSearch( IPC_CLIENT& aIpc, const json& aArgs )
         }
         else if( !h.live_note().empty() )
         {
-            out += "\n    live check failed: " + h.live_note();
+            out += std::string( "\n    " ) + ( h.live_note().rfind( "not ", 0 ) == 0 ? "" : "live check failed: " ) + h.live_note();
         }
 
         out += "\n    " + h.description();
@@ -5536,7 +5627,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Number( "width" ).Unit( "mm" ).Positive() }} );
 
     tools.push_back( { "route_short",
-                       "Route the unrouted connections (ratsnest lines) of refs and / or nets, shortest "
+                       "Route the unrouted connections (ratsnest lines) of refs and / or nets, or of the whole board (all=true), shortest "
                        "first (the short ones have the fewest ways round, so they go first and block the "
                        "least), each as route does; max_length (mm) leaves the long ones to the user. "
                        "Through-hole to through-hole: F.Cu, then B.Cu if blocked, unless layer is given; "
@@ -5552,6 +5643,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "All of it is one undoable edit; dry_run reports "
                        "what would and would not route without drawing.", json::object(),
                        [&aIpc]( const json& a ) { return routeShort( aIpc, a ); }, "", std::vector<params::PARAM>{
+                             params::Boolean( "all", "the whole board" ),
                              params::Boolean( "allow_under_ic", "vias under a QFN's body too" ),
                              params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ),
                              params::Boolean( "dry_run" ),
@@ -5662,7 +5754,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), "
                        "thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] "
                        "or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline \"board\": the zones "
-                       "chosen (ids, nets, layers, all) take the board outline as it is now, their settings kept "
+                       "chosen (ids, nets, layers, all) take the board outline as it is now; an outline and settings may go in one call "
                        "(board_outline / pcb_shapes do it for the zones that were the old outline). Each is one "
                        "undoable edit, refilled afterwards unless refill=false.", json::object(),
                        [&aIpc]( const json& a ) { return zonesTool( aIpc, a ); }, "", std::vector<params::PARAM>{
@@ -5722,6 +5814,25 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Array( "polygon", params::Any( "", {} ), "[[x, y, r?], ...] mm" ),
                              params::Array( "rect", params::Number( "" ) ),
                              params::Boolean( "zones_follow" ) }} );
+
+    tools.push_back( { "placement",
+                       "Keep where every part is under a name, compare, and go back in one step: for trying a whole arrangement "
+                       "(your own, or auto_place's) and dropping it again after any number of edits. save: keeps the board's "
+                       "placement as it is now (the same name replaces it). restore: every part back to that place, "
+                       "orientation and side, as one undoable edit; with tracks on the pads of parts it would move it "
+                       "refuses and names the nets (force=true: anyway, the tracks stay behind). No arguments, and after every "
+                       "call: the board as it is and each kept placement side by side: wire length (half-perimeter, as "
+                       "auto_place counts it), crossings of the straight connections (poured and ground nets left out), "
+                       "courtyard overlaps, parts off the board. Fewer crossings and less wire usually route better; the "
+                       "numbers know nothing of current loops, heat, noise or the enclosure: those are for you to weigh. "
+                       "drop: forgets one. Kept in the server's memory (20 at most, over a reload too), gone when KiCad "
+                       "closes. Tracks, zones, texts and fields are not part of it.", json::object(),
+                       [&aIpc]( const json& a ) { return placement( aIpc, a ); }, "", std::vector<params::PARAM>{
+                             params::Boolean( "detail", "List every part / violation (default: long lists cut short)" ).Advanced(),
+                             params::String( "drop" ).Advanced(),
+                             params::Boolean( "force", "restore although tracks would stay behind" ).Advanced(),
+                             params::String( "restore", "name: all parts back" ),
+                             params::String( "save", "name" ) }} );
 
     tools.push_back( { "board_transform",
                        "Move the whole board: footprints, tracks, vias, zones (their fills with them), graphics, "
@@ -5859,6 +5970,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "detail'. Refill zones first if parts moved.", json::object(),
                        [&aIpc]( const json& a ) { return runDrc( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "include_warnings", "Default true" ),
+                             params::Boolean( "warnings", "the same as include_warnings" ).Advanced(),
                              params::Integer( "limit", "default 40" ).Range( 0 ),
                              params::Strings( "refs", "only violations on these parts" ),
                              params::Strings( "types", "Only these types, e.g. [\"clearance\", \"shorting_items\"]" ) }} );
@@ -5913,7 +6025,36 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                              params::Integer( "live" ),
                              params::Integer( "min_stock" ).Range( 0 ),
                              params::String( "package" ),
-                             params::Number( "tolerance", "%, at most" ).Unit( "%" ).Range( 0 ),
+                             params::Any( "tolerance", { "number", "string" }, "%, at most: 1 or \"1%\"" ).Check(
+                                     []( json& v ) -> std::string
+                                     {
+                                         double d = -1;
+
+                                         if( v.is_number() )
+                                             d = v.get<double>();
+                                         else if( v.is_string() )
+                                         {
+                                             std::string s = v.get<std::string>();
+
+                                             for( const char* lead : { "<=", "±", "+/-", " " } )
+                                             {
+                                                 if( s.rfind( lead, 0 ) == 0 )
+                                                     s = s.substr( std::strlen( lead ) );
+                                             }
+
+                                             char* end = nullptr;
+                                             const double x = std::strtod( s.c_str(), &end );
+
+                                             if( end != s.c_str() && ( !*end || std::string( end ) == "%" || std::string( end ) == " %" ) )
+                                                 d = x;
+                                         }
+
+                                         if( d < 0 )
+                                             return "a percentage, e.g. 1 or \"1%\"; got " + v.dump();
+
+                                         v = d;
+                                         return {};
+                                     } ),
                              params::Boolean( "update", "fetch the index again now" ).Advanced(),
                              params::String( "value", "100nF, 10k, 4k7, 2.2uH" ),
                              params::Number( "voltage_min", "V rating, at least" ).Unit( "V" ).Range( 0 ),
@@ -6040,11 +6181,13 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
 
     tools.push_back( { "silk_tidy",
                        "Move silkscreen references that are over an exposed pad (within 0.15 mm), over another "
-                       "silkscreen text, or off the board, to the nearest free spot next to their part (above, "
+                       "silkscreen text, or off the board, and those that read as nobody's or another part's (a gap to "
+                       "their part over far_heights text heights, 2 by default; nearer another part than their own: these only "
+                       "where that gets better and nothing else worse; unclear=false only lists them), to the nearest free spot next to their part (above, "
                        "below, left, right, the corners, further out ring by ring; inside a big part last), "
                        "horizontal or vertical as the part reads; a spot nearer another part's courtyard than "
-                       "its own costs more, and a row of like parts gets its texts on one side. Also counts "
-                       "the texts nearer another part than their own (a reader takes them for that part's). refs: only these parts (default all); "
+                       "its own costs more, and a row of like parts gets its texts on one side. Lists what stays "
+                       "too far or nearer another part. refs: only these parts (default all); "
                        "all=true places them all, not just the ones with a problem; values=true does visible "
                        "values too; gap mm between texts (0.1); max_distance mm: no spot farther from the part's body than "
                        "that (a text far off reads as nobody's; along a big part's side it may still go far); max_move mm: "
@@ -6065,6 +6208,8 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            req.set_max_distance( a.value( "max_distance", -1.0 ) );   // 0 is a limit (touching the body)
                            req.set_hide_stuck( a.value( "hide_stuck", false ) );
                            req.set_max_move( a.value( "max_move", -1.0 ) );
+                           req.set_keep_unclear( !a.value( "unclear", true ) );
+                           req.set_far_heights( a.value( "far_heights", 0.0 ) );
 
                            kb::SilkTidyResponse r;
                            std::string          err;
@@ -6079,6 +6224,12 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                            + std::to_string( r.problems_before() ) + " -> "
                                            + std::to_string( r.problems_after() )
                                            + ( req.dry_run() ? " (as planned)" : "" );
+
+                           if( r.nearer_after() || r.far_after() )     // (all that a batch shows)
+                           {
+                               t += "; unclear whose: " + std::to_string( r.nearer_after() ) + " nearer another part, "
+                                    + std::to_string( r.far_after() ) + " far from their own";
+                           }
 
                            if( !r.history_label().empty() )
                                t += " (undo takes it back)";
@@ -6104,29 +6255,37 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                            for( int i = 0; i < r.hidden_size() && i < ( detail ? 1000 : 15 ); i++ )
                                t += "\n  " + r.hidden( i );
 
-                           if( r.nearer_before() || r.nearer_after() )
+                           auto listed = [&]( const std::string& aWhat, int aBefore, int aAfter,
+                                              const google::protobuf::RepeatedPtrField<std::string>& aList )
                            {
-                               t += "\nnearer another part than their own: " + std::to_string( r.nearer_before() )
-                                    + " -> " + std::to_string( r.nearer_after() )
-                                    + ( r.nearer_after() ? " (all=true with refs places them)" : "" );
+                               if( !aBefore && !aAfter )
+                                   return;
 
-                               for( int i = 0; i < r.nearer_size() && i < ( detail ? 1000 : 8 ); i++ )
-                                   t += "\n  " + r.nearer( i );
+                               t += "\n" + aWhat + ": " + std::to_string( aBefore ) + " -> " + std::to_string( aAfter )
+                                    + ( aAfter && !req.keep_unclear() ? " (no clearer free spot)" : "" );
 
-                               if( !detail && r.nearer_size() > 8 )
-                                   t += "\n  ... " + std::to_string( r.nearer_size() - 8 ) + " more (detail=true)";
-                           }
+                               for( int i = 0; i < aList.size() && i < ( detail ? 1000 : 8 ); i++ )
+                                   t += "\n  " + aList.Get( i );
+
+                               if( !detail && aList.size() > 8 )
+                                   t += "\n  ... " + std::to_string( aList.size() - 8 ) + " more (detail=true)";
+                           };
+
+                           listed( "nearer another part than their own", r.nearer_before(), r.nearer_after(), r.nearer() );
+                           listed( "too far from their part", r.far_before(), r.far_after(), r.too_far() );
 
                            return { t + "\n" };
                        }, "", std::vector<params::PARAM>{
                              params::Boolean( "all" ),
                              params::Boolean( "detail", "every move (default: 15)" ),
                              params::Boolean( "dry_run" ),
+                             params::Number( "far_heights", "too far: over this many text heights off (default 2)" ).Range( 0 ).Advanced(),
                              params::Number( "gap" ).Unit( "mm" ).Range( 0 ).Advanced(),
                              params::Boolean( "hide_stuck", "hide the texts with no free spot" ).Advanced(),
                              params::Number( "max_distance", "mm from the part's body at most (default: no limit)" ).Unit( "mm" ).Range( 0 ).Advanced(),
                              params::Number( "max_move", "mm from where the text is now at most (default: no limit)" ).Unit( "mm" ).Range( 0 ).Advanced(),
                              params::Strings( "refs" ).Doc( "reference designators, e.g. [\"U5\", \"C12\"]" ),
+                             params::Boolean( "unclear", "also those too far or nearer another part (default true)" ).Advanced(),
                              params::Boolean( "values" ) }} );
 
     tools.push_back( { "board_diff",
@@ -6305,6 +6464,7 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                        // is not the part's, a part put down on other nets)
                                        std::string first = text.substr( 0, text.find( '\n' ) );
                                        size_t      at = first.size();
+                                       int         list = 0;    // lines of a warning's own list ("...:") still to take
 
                                        while( at < text.size() )
                                        {
@@ -6313,7 +6473,19 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                                                                                            : end - at - 1 );
 
                                            if( line.find( "warning:" ) != std::string::npos )
+                                           {
                                                first += "\n    " + line.substr( line.find_first_not_of( ' ' ) );
+                                               list = line.back() == ':' ? 8 : 0;
+                                           }
+                                           else if( list > 0 && line.rfind( "  ", 0 ) == 0 )
+                                           {
+                                               first += "\n    " + line;
+                                               list--;
+                                           }
+                                           else
+                                           {
+                                               list = 0;
+                                           }
 
                                            at = end == std::string::npos ? text.size() : end;
                                        }

@@ -1,7 +1,7 @@
 """Run every end-to-end test of KiCadD and print one line each.
 
 usage: python3 -I client/run_all.py [--build ../build-lean] [--only a,b] [--skip a,b]
-                                     [--no-desktop] [--live] [--list] [--keep-going]
+                                     [--no-desktop] [--live] [--list]
 
 Run from anywhere; paths default to this checkout's layout:
   --build       the build tree (../build-lean), or an installed / portable folder (Windows CI:
@@ -158,6 +158,9 @@ def tests(a):
         ("smoke", "headless", [], lambda w: py + [c("smoke.py"), "--bin", a.build, "--demos", a.demos, "--work", w, "--build-tree"]),
         ("fab", "headless", [], lambda w: py + [c("fab_e2e.py")] + b + d + ["--work", w]),
         ("smd", "headless", ["index"], lambda w: py + [c("smd_e2e.py")] + b + d + ["--work", w, "--index", a.index]),
+        ("limit", "headless", ["lcsc_cache"], lambda w: py + [c("limit_e2e.py")] + b + k + ["--cache", a.lcsc_cache, "--work", w]),
+        ("agent", "headless", [], lambda w: py + [c("agent_e2e.py")] + b + k + ["--work", w]),
+        ("placement", "headless", [], lambda w: py + [c("placement_e2e.py")] + b + k + ["--work", w]),
         ("tools", "headless", [], lambda w: py + [c("tools_e2e.py")] + b + d + ["--work", w]),
         ("route", "headless", [], lambda w: py + [c("route_e2e.py")] + b + k + ["--work", w]),
         ("routed", "headless", [], lambda w: py + [c("routed_e2e.py")] + b + d + ["--work", w]),

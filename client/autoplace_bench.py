@@ -90,7 +90,7 @@ def why_not(line):
     return "way blocked"
 
 
-def routed(mcp, refs, skip):
+def routed(mcp, refs, skip, pcb):
     """route_short over the whole board: connections, routed, {why: [straight length, ...]}, mm of track, vias, s"""
     pads = {}
     for m in re.finditer(r"^PAD (\S+) .*?@([-\d.]+),([-\d.]+)", mcp.tool("query_area", {"x": 0, "y": 0, "radius": 2000, "kinds": ["pad"], "limit": 20000})[1], re.M):
@@ -111,7 +111,15 @@ def routed(mcp, refs, skip):
     for ln in re.finditer(r"^  (\S+) -> (\S+) \[.*?\]: not routed: .*$", part, re.M):
         a, b = pads.get(ln.group(1)), pads.get(ln.group(2))
         why.setdefault(why_not(ln.group(0)), []).append(round(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5, 1) if a and b else 0)
+    # the track on each layer, from the file
+    mcp.tool("save_board")
+    layers = {}
+    for m2 in re.finditer(r"\(segment\s*\(start ([-\d.]+) ([-\d.]+)\)\s*\(end ([-\d.]+) ([-\d.]+)\).*?\(layer \"([^\"]+)\"\)",
+                          open(pcb, encoding="utf-8").read(), re.S):
+        x0, y0, x1, y1 = (float(m2.group(k)) for k in range(1, 5))
+        layers[m2.group(5)] = layers.get(m2.group(5), 0) + ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
     return {"connections": done + int(m.group(1)) - int(m.group(2)), "routed": done, "why": why, "track": track, "vias": vias,
+            "back": round(layers.get("B.Cu", 0), 1),
             "seconds": round(time.time() - t0, 1)}
 
 
@@ -166,11 +174,11 @@ def compare(mcp, a, pcb, refs, fixed, off, skip, diagonal):
             if to_pin or to_cap:
                 row["decap"] = round(sum(to_pin) / len(to_pin), 2) if to_pin else None
                 row["supply"] = round(sum(to_cap) / len(to_cap), 2) if to_cap else None
-            row.update(routed(mcp, every, skip))
+            row.update(routed(mcp, every, skip, pcb))
             row["rate"] = round(100 * row["routed"] / row["connections"], 1)
             out["runs"].append(row)
             print(f"{kind:6} {row['rate']:5.1f}% ({row['routed']}/{row['connections']}), wire {row['wire']:.0f} mm, decap {row.get('decap')} / {row.get('supply')} mm, "
-                  f"track {row['track']:.0f} mm, {row['vias']} vias, place {row.get('place_s', 0)} s, route {row['seconds']} s; "
+                  f"track {row['track']:.0f} mm (back {row['back']:.0f}), {row['vias']} vias, place {row.get('place_s', 0)} s, route {row['seconds']} s; "
                   + (", ".join(f"{k} {len(v)} (median {sorted(v)[len(v) // 2]:.0f} mm)" for k, v in sorted(row["why"].items())) or "all routed")
                   + (f"; {row['no_room']}" if row.get("no_room") else ""), flush=True)
     if a.json:
@@ -195,6 +203,7 @@ def main():
     ap.add_argument("--runs", type=int, default=3, help="--route: each auto placement this often")
     ap.add_argument("--kinds", default="human,auto,fixed,plan", help="--route: only these")
     ap.add_argument("--args", default="{}", help="--route: more auto_place arguments (JSON), e.g. '{\"escape_room\": 3}'")
+    ap.add_argument("--pour", default="", help="--route: nets to count as poured as well (a board whose zones are gone), e.g. GND")
     ap.add_argument("--json", help="--route: the numbers to this file")
     a = ap.parse_args()
 
@@ -207,7 +216,7 @@ def main():
     pcb = next(os.path.join(proj, f) for f in os.listdir(proj) if f.endswith(".kicad_pcb"))
 
     text = open(pcb, encoding="utf-8").read()
-    poured = set()   # nets with a pour of their own (not a teardrop)
+    poured = {n for n in a.pour.split(",") if n}   # nets with a pour of their own (not a teardrop)
     for name, s, e in reversed(top_level_blocks(text)):
         if name == "zone" and "(teardrop" not in text[s:e]:
             m = re.search(r'\(net_name "([^"]+)"\)', text[s:e]) or re.search(r'\(net "([^"]+)"\)', text[s:e])

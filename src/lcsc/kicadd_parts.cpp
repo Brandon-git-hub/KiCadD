@@ -775,7 +775,8 @@ bool IndexEntry( const std::string& aLcsc, INDEX_ENTRY& aOut )
     STMT one;
 
     if( aOut.date.empty()
-        || sqlite3_prepare_v2( db.db, "SELECT basic, preferred, stock FROM parts WHERE lcsc = ?", -1, &one.st, nullptr ) != SQLITE_OK )
+        || sqlite3_prepare_v2( db.db, "SELECT basic, preferred, stock, subcategory, description, package, mfr, manufacturer, value, unit "
+                                       "FROM parts WHERE lcsc = ?", -1, &one.st, nullptr ) != SQLITE_OK )
         return false;
 
     sqlite3_bind_int64( one.st, 1, std::stoll( digits ) );
@@ -785,13 +786,27 @@ bool IndexEntry( const std::string& aLcsc, INDEX_ENTRY& aOut )
 
     aOut.kind = sqlite3_column_int( one.st, 0 ) ? "basic" : sqlite3_column_int( one.st, 1 ) ? "preferred" : "extended";
     aOut.stock = sqlite3_column_int64( one.st, 2 );
+    aOut.cls = text( one.st, 3 );
+
+    if( aOut.cls.empty() )
+        aOut.cls = classOf( text( one.st, 4 ), text( one.st, 5 ), subcategories( db.db ) );
+
+    aOut.description = text( one.st, 4 );
+    aOut.package = text( one.st, 5 );
+    aOut.mfr = text( one.st, 6 );
+    aOut.manufacturer = text( one.st, 7 );
+    aOut.unit = text( one.st, 9 );
+
+    if( sqlite3_column_type( one.st, 8 ) != SQLITE_NULL )
+        aOut.value = sqlite3_column_double( one.st, 8 );
+
     return true;
 }
 
 
 bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSearchResponse& aOut, std::string& aError )
 {
-    std::lock_guard<std::mutex> lock( g_lock );
+    std::unique_lock<std::mutex> lock( g_lock );
 
     // --- the index
     wxString path = wxString::FromUTF8( env( "KICADD_PARTS_DB" ) );
@@ -1381,7 +1396,13 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
     }
 
     // --- stage 2: today's stock and assembly for the first few
-    const int live = aReq.live() == 0 ? 1 : std::max( 0, aReq.live() );   // each is an EasyEDA request: they count against its rate limit
+    // each is an EasyEDA request, and it answers only some 17 of them in a few minutes: the one
+    // nobody asked for takes today's answer from the cache, and leaves the rest of them to the
+    // parts being fetched
+    lock.unlock();     // (FetchPart may look into the index itself: IndexEntry)
+
+    const bool asked = aReq.live() != 0;
+    const int  live = asked ? std::max( 0, aReq.live() ) : 1;
 
     for( int i = 0; i < aOut.hits_size() && i < live; ++i )
     {
@@ -1389,7 +1410,15 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
         PART                    part;
         std::string             err;
 
-        if( FetchPart( h->lcsc(), true, part, err, false ) )
+        const bool today = !asked && CachedToday( h->lcsc() );
+
+        if( !asked && !today && RequestsLately() >= SPARE_REQUESTS )
+        {
+            h->set_live_note( "not looked up today: easyeda.com's few requests are left for lcsc_fetch / sch_add_part" );
+            continue;
+        }
+
+        if( FetchPart( h->lcsc(), !today, part, err, false ) && !part.local )
         {
             h->set_live_stock( part.stock );
             h->set_live_class( part.jlcClass );
@@ -1400,7 +1429,7 @@ bool SearchParts( const kicadd::board::LcscSearch& aReq, kicadd::board::LcscSear
         }
         else
         {
-            h->set_live_note( err );
+            h->set_live_note( part.local ? part.note : err );
         }
     }
 

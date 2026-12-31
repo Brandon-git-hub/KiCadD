@@ -436,6 +436,7 @@ KICADD_HANDLER_PCB::KICADD_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext ) 
     registerHandler<Zones, ZonesResponse>( &KICADD_HANDLER_PCB::handleZones );
     registerHandler<BoardOutline, BoardOutlineResponse>( &KICADD_HANDLER_PCB::handleBoardOutline );
     registerHandler<BoardTransform, BoardTransformResponse>( &KICADD_HANDLER_PCB::handleBoardTransform );
+    registerHandler<Placement, PlacementResponse>( &KICADD_HANDLER_PCB::handlePlacement );
     registerHandler<PcbText, PcbTextResponse>( &KICADD_HANDLER_PCB::handlePcbText );
     registerHandler<BoardSetup, BoardSetupResponse>( &KICADD_HANDLER_PCB::handleBoardSetup );
     registerHandler<Impedance, ImpedanceResponse>( &KICADD_HANDLER_PCB::handleImpedance );
@@ -2355,6 +2356,12 @@ KICADD_HANDLER_PCB::handleSilkTidy( const HANDLER_CONTEXT<SilkTidy>& aCtx )
     for( const std::string& s : plan.nearer )
         out.add_nearer( s );
 
+    out.set_far_before( plan.farBefore );
+    out.set_far_after( plan.farAfter );
+
+    for( const std::string& s : plan.tooFar )
+        out.add_too_far( s );
+
     for( const kicadd::SILK_MOVE& m : plan.moves )
     {
         if( !m.hide )
@@ -4252,8 +4259,8 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRouteShort( const HANDLE
 
     const RouteShort& req = aCtx.Request;
 
-    if( req.refs().empty() && req.nets().empty() )
-        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "RouteShort needs refs or nets" ) );
+    if( req.refs().empty() && req.nets().empty() && !req.all() )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "RouteShort needs refs, nets or all" ) );
 
     PCB_LAYER_ID layer = UNDEFINED_LAYER;
 
@@ -4307,6 +4314,18 @@ HANDLER_RESULT<RouteResponse> KICADD_HANDLER_PCB::handleRouteShort( const HANDLE
 
     if( parts.empty() )
         nets = onlyNets;
+
+    // every net with something unrouted (the ones done are not worth a "skipped" line)
+    if( req.all() && req.refs().empty() && req.nets().empty() )
+    {
+        for( NETINFO_ITEM* net : b->GetNetInfo() )
+        {
+            RN_NET* rn = net->GetNetCode() > 0 ? b->GetConnectivity()->GetRatsnestForNet( net->GetNetCode() ) : nullptr;
+
+            if( rn && !rn->GetEdges().empty() )
+                nets.insert( net->GetNetCode() );
+        }
+    }
 
     // A net with a copper pour is joined by it: tracks between its pads (GND pulled as lines
     // between every part) are what the pour should do. Left out unless the net is named or
@@ -5926,6 +5945,26 @@ HANDLER_RESULT<StitchViasResponse> KICADD_HANDLER_PCB::handleStitchVias( const H
     {
         const double minArea = std::pow( pcbIUScale.mmToIU( 2 ), 2 );   // 4 mm²: room for a via
         std::vector<std::string> left;
+        std::vector<VECTOR2I>    open;   // the ends of the net's unrouted connections
+
+        // (brings the ratsnest up to date first: a refill leaves it for later)
+        b->GetConnectivity()->RunOnUnconnectedEdges(
+                [&]( CN_EDGE& aEdge )
+                {
+                    for( const std::shared_ptr<const CN_ANCHOR>& end : { aEdge.GetSourceNode(), aEdge.GetTargetNode() } )
+                    {
+                        if( end && end->Parent() && end->Parent()->GetNetCode() == code )
+                            open.push_back( end->Pos() );
+                    }
+
+                    return true;
+                } );
+
+        // (inside the outline: a pad with thermal spokes sits in a hole of the fill)
+        auto unjoined = [&]( const SHAPE_LINE_CHAIN& aOutline )
+        {
+            return std::any_of( open.begin(), open.end(), [&]( const VECTOR2I& p ) { return aOutline.PointInside( p, 1000 ); } );
+        };
 
         for( auto& [l, poly] : copper )
         {
@@ -5952,12 +5991,17 @@ HANDLER_RESULT<StitchViasResponse> KICADD_HANDLER_PCB::handleStitchVias( const H
                 island.AddPolygon( poly.CPolygon( i ) );
                 const double a = island.Area();
 
-                if( a < minArea )
+                // Small ones as well when the ratsnest ends in them: they are what DRC calls
+                // unconnected afterwards (the rest hang on a track or a pad already joined)
+                const bool tiny = a < minArea;
+
+                if( tiny && !unjoined( poly.COutline( i ) ) )
                     continue;
 
                 // the free points of the island, nearest its middle first
                 const BOX2I    box = island.BBox();
-                const int      step = std::max( dia, (int) pcbIUScale.mmToIU( 0.5 ) );
+                const int      step = tiny ? std::max( dia / 4, (int) pcbIUScale.mmToIU( 0.1 ) )
+                                            : std::max( dia, (int) pcbIUScale.mmToIU( 0.5 ) );
                 const VECTOR2I mid = box.Centre();
                 std::vector<VECTOR2I> pts;
 
@@ -5990,8 +6034,9 @@ HANDLER_RESULT<StitchViasResponse> KICADD_HANDLER_PCB::handleStitchVias( const H
                 else
                 {
                     char buf[160];
-                    std::snprintf( buf, sizeof( buf ), "%s @%.2f,%.2f (%.1f mm²)", LSET::Name( l ).ToStdString().c_str(),
-                                   pcbIUScale.IUTomm( mid.x ), pcbIUScale.IUTomm( mid.y ), a / 1e12 );
+                    std::snprintf( buf, sizeof( buf ), "%s @%.2f,%.2f (%.1f mm²%s)", LSET::Name( l ).ToStdString().c_str(),
+                                   pcbIUScale.IUTomm( mid.x ), pcbIUScale.IUTomm( mid.y ), a / 1e12,
+                                   tiny ? ", unconnected: small for a via, a track joins it" : "" );
                     left.push_back( buf );
                 }
             }
@@ -6447,7 +6492,8 @@ KICADD_HANDLER_PCB::handleFetchLcsc( const HANDLER_CONTEXT<FetchLcsc>& aCtx )
     out.set_description( part.description );
     out.set_datasheet( part.datasheet );
     out.set_from_cache( part.fromCache );
-    out.set_attribution( kicadd::lcsc::ATTRIBUTION );
+    out.set_attribution( part.local ? kicadd::lcsc::LOCAL_ATTRIBUTION : kicadd::lcsc::ATTRIBUTION );
+    out.set_local( part.local );
 
     LcscStock* st = out.mutable_stock();
     st->set_stock( part.stock );
@@ -7721,7 +7767,9 @@ KICADD_HANDLER_PCB::handleGetZoneFills( const HANDLER_CONTEXT<kicadd::render::Ge
         }
 
         if( !islands.empty() )
-            b->GetConnectivity()->FillIsolatedIslandsMap( islands );
+            // (as the connectivity is: rebuilding the zones in it here lost their unrouted
+            // connections, and the count after a refill missed the islands DRC then listed)
+            b->GetConnectivity()->FillIsolatedIslandsMap( islands, true );
     }
 
     for( const ZONE* zone : b->Zones() )
@@ -8766,7 +8814,15 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
             parts[i].mouth = m.side;
             parts[i].edgeLine = m.edgeLine;
 
-            char buf[200];
+            // flush, but no pad nearer the edge than the board's rule: a courtyard ends 0.25 mm past
+            // the pads, the rule is often 0.3
+            const int  pads = m.copper + board()->GetDesignSettings().m_CopperEdgeClearance;
+            const bool heldBack = !m.marked && !given && pads > m.edgeLine;
+
+            if( heldBack )
+                parts[i].edgeLine = pads;
+
+            char buf[260];
             const double over = ( m.front - m.edgeLine ) / 1e6;
 
             if( m.marked )
@@ -8787,6 +8843,13 @@ HANDLER_RESULT<AutoPlaceResponse> KICADD_HANDLER_PCB::handleAutoPlace( const HAN
                                                    "overhang=<mm> to go further)" );
 
             overhangHow[ref] = buf;
+
+            if( heldBack )
+            {
+                std::snprintf( buf, sizeof( buf ), "; %.2f mm back from there, for its pads' clearance to the edge",
+                               ( pads - m.edgeLine ) / 1e6 );
+                overhangHow[ref] += buf;
+            }
         }
     }
 
@@ -10319,14 +10382,32 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
         }
     };
 
-    // remove / outline: chosen by ids, nets or layers (all=true too for remove), nothing else
+    // the settings asked for, on one zone (inside a commit)
+    auto applySettings = [&]( ZONE* zone )
+    {
+        auto nm = []( double aMm ) { return (int) std::llround( aMm * 1e6 ); };
+
+        if( req.has_clearance() )     zone->SetLocalClearance( nm( req.clearance() ) );
+        if( req.has_min_width() )     zone->SetMinThickness( nm( req.min_width() ) );
+        if( req.has_priority() )      zone->SetAssignedPriority( (unsigned) std::max( 0, req.priority() ) );
+        if( conn )                    zone->SetPadConnection( *conn );
+        if( req.has_thermal_gap() )   zone->SetThermalReliefGap( nm( req.thermal_gap() ) );
+        if( req.has_thermal_spoke() ) zone->SetThermalReliefSpokeWidth( nm( req.thermal_spoke() ) );
+    };
+
+    // remove / outline: chosen by ids, nets or layers (all=true too for remove); an outline takes
+    // settings along, one edit
     if( req.remove() || req.outline_size() > 0 || req.outline_board() )
     {
         if( req.remove() && ( req.outline_size() > 0 || req.outline_board() ) )
             return bad( "remove or outline, not both" );
 
-        if( change || req.has_create() )
-            return bad( "remove / outline go alone (no settings, no create)" );
+        if( req.has_create() )
+            return bad( "create makes a new zone: not together with " + std::string( req.remove() ? "remove" : "outline" )
+                        + " (a new zone's outline goes inside create)" );
+
+        if( change && req.remove() )
+            return bad( "remove deletes the zones chosen: no settings with it" );
 
         if( !chosen )
             return bad( "which zones: ids (from the list), nets, layers" + std::string( req.remove() ? " or all=true" : "" ) );
@@ -10393,8 +10474,11 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
                     same++, out.add_notes( "zone " + what( zone ) + " is the board outline already" );
             }
 
-            if( same == (int) zones.size() )
+            if( same == (int) zones.size() && !change )
                 return out;
+
+            if( change )
+                same = 0;   // the settings change every one
 
             entry.label = zones.size() == 1 ? "zone " + what( zones.front() ) + " to the board outline"
                                             : std::to_string( zones.size() - same ) + " zones to the board outline";
@@ -10405,11 +10489,12 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
                         {
                             const SHAPE_POLY_SET* poly = zone->Outline();
 
-                            if( poly->OutlineCount() == 1 && poly->HoleCount( 0 ) == 0 && sameOutline( poly->COutline( 0 ), chain ) )
+                            if( !change && poly->OutlineCount() == 1 && poly->HoleCount( 0 ) == 0 && sameOutline( poly->COutline( 0 ), chain ) )
                                 continue;
 
                             HISTORY_ENTRY::ITEM_SNAPSHOT was = snapshotItem( zone );
                             aCommit.Modify( zone );
+                            applySettings( zone );
                             zone->Outline()->RemoveAllContours();
                             zone->Outline()->AddOutline( chain );
                             zone->UnFill();
@@ -10436,11 +10521,12 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
             chain.Append( VECTOR2I( p.x(), p.y() ) );
 
         chain.SetClosed( true );
-        entry.label = "new outline for zone " + what( zone );
+        entry.label = "new outline" + std::string( change ? " and settings" : "" ) + " for zone " + what( zone );
         runCommit(
                 [&]( BOARD_COMMIT& aCommit )
                 {
                     aCommit.Modify( zone );
+                    applySettings( zone );
                     zone->Outline()->RemoveAllContours();
                     zone->Outline()->AddOutline( chain );
                     zone->UnFill();
@@ -10477,12 +10563,11 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
         out.set_history_label( label );
         out.set_changed( 1 );
     }
-    else if( change )
+    else if( change && req.outline_size() == 0 )
     {
         if( std::optional<ApiResponseStatus> wait = busy() )
             return tl::unexpected( *wait );
 
-        auto nm = []( double aMm ) { return (int) std::llround( aMm * 1e6 ); };
         HISTORY_ENTRY entry;
         MoveResponse  ignored;
 
@@ -10495,13 +10580,7 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
                     for( ZONE* zone : zones )
                     {
                         aCommit.Modify( zone );
-
-                        if( req.has_clearance() )     zone->SetLocalClearance( nm( req.clearance() ) );
-                        if( req.has_min_width() )     zone->SetMinThickness( nm( req.min_width() ) );
-                        if( req.has_priority() )      zone->SetAssignedPriority( (unsigned) std::max( 0, req.priority() ) );
-                        if( conn )                    zone->SetPadConnection( *conn );
-                        if( req.has_thermal_gap() )   zone->SetThermalReliefGap( nm( req.thermal_gap() ) );
-                        if( req.has_thermal_spoke() ) zone->SetThermalReliefSpokeWidth( nm( req.thermal_spoke() ) );
+                        applySettings( zone );
                     }
 
                     return std::vector<KIID>();
@@ -11889,6 +11968,184 @@ void putBox( google::protobuf::RepeatedField<double>* aOut, const BOX2I& aBox )
 }
 
 } // namespace
+
+
+std::vector<kicadd::placement::SAVED> KICADD_HANDLER_PCB::m_placements;
+
+
+HANDLER_RESULT<PlacementResponse> KICADD_HANDLER_PCB::handlePlacement( const HANDLER_CONTEXT<Placement>& aCtx )
+{
+    namespace pl = kicadd::placement;
+
+    const Placement&  req = aCtx.Request;
+    PlacementResponse out;
+    BOARD*            b = board();
+
+    if( !b )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no board loaded" ) );
+
+    if( !req.save().empty() + !req.restore().empty() + !req.drop().empty() > 1 )
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "save, restore or drop: one of them" ) );
+
+    // another board was opened since: none of its parts is here
+    std::unordered_map<KIID, FOOTPRINT*> byId;
+
+    for( FOOTPRINT* fp : b->Footprints() )
+        byId[fp->m_Uuid] = fp;
+
+    std::erase_if( m_placements, [&]( const pl::SAVED& s )
+                   { return std::none_of( s.poses.begin(), s.poses.end(), [&]( const auto& p ) { return byId.count( p.first ) > 0; } ); } );
+
+    auto named = [&]( const std::string& aName )
+    { return std::find_if( m_placements.begin(), m_placements.end(), [&]( const pl::SAVED& s ) { return s.name == aName; } ); };
+
+    auto unknown = [&]( const std::string& aName )
+    {
+        std::string names;
+
+        for( const pl::SAVED& s : m_placements )
+            names += ( names.empty() ? "" : ", " ) + s.name;
+
+        return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no placement \"" + aName + "\"; "
+                                          + ( names.empty() ? std::string( "none is kept" ) : "kept: " + names ) ) );
+    };
+
+    if( !req.save().empty() )
+    {
+        if( b->Footprints().empty() )
+            return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, "no parts on the board" ) );
+
+        if( auto it = named( req.save() ); it != m_placements.end() )
+        {
+            m_placements.erase( it );
+            out.set_replaced( true );
+        }
+
+        if( m_placements.size() >= MAX_PLACEMENTS )
+            return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, std::to_string( MAX_PLACEMENTS )
+                                              + " placements are kept already: drop one first" ) );
+
+        m_placements.push_back( { req.save(), pl::Take( *b ) } );
+    }
+    else if( !req.drop().empty() )
+    {
+        auto it = named( req.drop() );
+
+        if( it == m_placements.end() )
+            return unknown( req.drop() );
+
+        m_placements.erase( it );
+    }
+    else if( !req.restore().empty() )
+    {
+        if( std::optional<ApiResponseStatus> wait = busy() )
+            return tl::unexpected( *wait );
+
+        auto it = named( req.restore() );
+
+        if( it == m_placements.end() )
+            return unknown( req.restore() );
+
+        const pl::POSES&        poses = it->poses;
+        std::vector<FOOTPRINT*> targets;
+
+        for( const auto& [id, pose] : poses )
+        {
+            auto on = byId.find( id );
+
+            if( on == byId.end() )
+                out.add_gone( pose.ref );
+            else if( pose.At( *on->second ) )
+                continue;
+            else if( on->second->IsLocked() )
+                out.add_locked( on->second->GetReference().ToStdString() );
+            else
+                targets.push_back( on->second );
+        }
+
+        for( const FOOTPRINT* fp : b->Footprints() )
+        {
+            if( !poses.count( fp->m_Uuid ) )
+                out.add_added( fp->GetReference().ToStdString() );
+        }
+
+        // the copper drawn for where the parts are now would stay behind
+        std::set<const PCB_TRACK*>         attached;
+        std::set<std::string>              nets;
+        std::shared_ptr<CONNECTIVITY_DATA> conn = b->GetConnectivity();
+
+        for( const FOOTPRINT* fp : targets )
+        {
+            for( const PAD* pad : fp->Pads() )
+            {
+                for( const PCB_TRACK* t : conn->GetConnectedTracks( pad ) )
+                {
+                    attached.insert( t );
+                    nets.insert( t->GetNetname().ToStdString() );
+                }
+            }
+        }
+
+        out.set_tracks( (int) attached.size() );
+
+        for( const std::string& n : nets )
+            out.add_nets( n );
+
+        if( !attached.empty() && !req.force() )
+        {
+            out.set_refused( true );
+        }
+        else if( !targets.empty() )
+        {
+            HISTORY_ENTRY entry;
+            entry.label = "placement \"" + req.restore() + "\" restored (" + std::to_string( targets.size() ) + " parts)";
+
+            for( const FOOTPRINT* fp : targets )
+                entry.before.push_back( stateOf( fp, false, true ) );
+
+            applyFootprintEdit( targets, [&]( FOOTPRINT* fp ) { pl::Put( *fp, poses.at( fp->m_Uuid ) ); },
+                                wxString::FromUTF8( "Agent: " + entry.label ), *out.mutable_edit() );
+            notePairOrder( targets, *out.mutable_edit() );
+
+            for( const FOOTPRINT* fp : targets )
+                entry.after.push_back( stateOf( fp, false, true ) );
+
+            out.mutable_edit()->set_history_label( entry.label );
+            record( std::move( entry ) );
+        }
+    }
+
+    auto list = [&]( const std::string& aName, const pl::POSES* aPoses )
+    {
+        const pl::NUMBERS n = pl::Measure( *b, aPoses );
+        PlacementInfo*    i = out.add_list();
+        i->set_name( aName );
+        i->set_parts( n.parts );
+        i->set_off( n.off );
+        i->set_wire_mm( n.wire );
+        i->set_crossings( n.crossings );
+        i->set_overlaps( n.overlaps );
+
+        for( const std::string& s : n.overlapping )
+            i->add_overlapping( s );
+
+        for( const FOOTPRINT* fp : b->Footprints() )
+        {
+            if( !aPoses )
+                break;
+
+            auto p = aPoses->find( fp->m_Uuid );
+            i->set_differs( i->differs() + ( p != aPoses->end() && !p->second.At( *fp ) ) );
+        }
+    };
+
+    list( "", nullptr );
+
+    for( const pl::SAVED& s : m_placements )
+        list( s.name, &s.poses );
+
+    return out;
+}
 
 
 HANDLER_RESULT<BoardTransformResponse>

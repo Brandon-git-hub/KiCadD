@@ -35,6 +35,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "delete_footprints", "Delete parts as one undoable edit (tracks stay)." },
     { "pcb_set_fields", "Change parts' fields, value, reference or attributes (DNP, BOM) on the board, as one undoable edit." },
     { "pcb_shapes", "Board graphics and texts (Edge.Cuts, silk, fab): list, add, change, move by area, remove; one undo." },
+    { "placement", "Keep the parts' places under a name, compare, go back to one in one step." },
     { "undo", "Undo (redo=true: redo) the agent's last board edit, or with target=\"schematic\" its last schematic edit." },
     { "board_diff", "What changed since the board was saved (or against another .kicad_pcb). Use before save_board." },
     { "board_render", "PNG of the board (layers, zoom to parts or nets, marks): to see silkscreen, crowding, routing; view=\"3d\": raytraced from any side." },

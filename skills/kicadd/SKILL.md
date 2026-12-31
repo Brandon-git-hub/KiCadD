@@ -210,7 +210,7 @@ jobs.
 
 - Parts: `sch_add_part` with `lcsc` (fetched from LCSC: the usual way for a new part),
   `lib_id` (a symbol from the project's sym-lib-table) or `lib_id="power:GND"` (power symbols
-  are generated, no library needed; `power:PWR_FLAG` is KiCad's flag, #FLG: connect its pin 1
+  are generated into the project's own library, `kicadd:GND`; no library needed; `power:PWR_FLAG` is KiCad's flag, #FLG: connect its pin 1
   to a net ERC should take as driven, e.g. a connector's VBUS or GND). KiCadD ships no symbol libraries: `Device:R` exists only
   when the project has a Device library, or when the schematic already uses `Device:R` (its own
   copy is taken). On an existing project use the symbols it already uses (`sch_summary`; a
@@ -257,9 +257,13 @@ jobs.
 1. Find candidates by specification: `lcsc_search` (`value`, `package`, `tolerance`,
    `dielectric`, `voltage_min`, `keyword`, `basic_only`); it works with no KiCad open. Prefer **basic** parts (no JLCPCB
    setup fee), then preferred, then extended; the first hit is checked live for stock (`live`,
-   default 1). **Live checks and fetches share one EasyEDA rate limit:** after about 20
-   requests in a few minutes, EasyEDA refuses requests (HTTP 403) for a while. Browse with
-   `live: 0`, fetch each part number once, and wait rather than retry when refused.
+   default 1). **Live checks and fetches share one EasyEDA rate limit:** after about 17 new
+   parts in a few minutes, however slowly, EasyEDA refuses (HTTP 403) for some 2 minutes; the
+   reply says from when it is asked again, and nothing is sent before. Browse with `live: 0`,
+   fetch the ICs and connectors first. Chip resistors, ceramic capacitors and one-colour LEDs (0201
+   to 2512) still come meanwhile, drawn by KiCadD from the parts index ("drawn here": `LCSC:R_0603`,
+   value, maker and LCSC number filled in, no 3D model): use them as they are, go on, and come
+   back for the others at the time given.
    The index already has JLC stock; the live check is a second opinion. A part the index
    lists may still be "not found" at EasyEDA (no symbol / footprint there): pick another.
    An edge connector's EasyEDA footprint may draw the board edge (an edge-launch SMA): the
@@ -456,6 +460,8 @@ not monotonic, which matters on a clock or strobe).
 
 ## A new project (project new)
 
+No KiCad running yet: `launch_kicad` first (no path: an empty one), then:
+
 `project {new: {path: "/abs/folder", copper_layers: 4, outline: [60, 40]}}` writes
 `<name>.kicad_pro`, `.kicad_pcb` and `.kicad_sch` in the folder (made when missing), opens
 them, sets the layers and a stackup (or `stackup: "JLC04161H-7628"`), draws the outline
@@ -475,8 +481,8 @@ from there ("paused: ...", see the ground rules).
 
 ## Starting and stopping KiCad (launch_kicad / close_kicad)
 
-When every tool fails with "is KiCadD running? ... launch_kicad starts one", nothing serves
-kicadd-mcp's socket. `launch_kicad {path: "/abs/project"}` starts the headless server there
+"no KiCad is running here yet: launch_kicad starts one" (at once, on any tool that needs it) or "is
+KiCadD running?": nothing serves kicadd-mcp's socket. `launch_kicad {path: "/abs/project"}` starts the headless server there
 (no path: an empty one, then `project {new}` / `project {open}`); `mode: "desktop"` starts the PCB
 editor on the project's board instead, for a user to watch, review and route. It is refused
 while a KiCad already answers (use `project {open}` to switch the server's board). `close_kicad`
@@ -506,7 +512,7 @@ From a blank project, before placing parts:
 3. `board_outline rect=[x0, y0, x1, y1] corner_radius=1 hole_inset=3.5` replaces the outline
    and puts M3 holes (H1..H4, out of the BOM and the CPL) at the corners. `cutouts` adds
    slots or round holes in the board; `holes` adds holes at chosen points (plated to GND
-   with `{"x", "y", "plated": true, "net": "GND"}`). `keep_old=true` adds to the outline
+   with `{"x", "y", "plated": true, "net": "GND"}`, once `sync_pcb` brought that net). `keep_old=true` adds to the outline
    there is. Read the warnings: a hole where a part already has one is left out; a hole on a
    part or through a track, a cut-out through tracks, and tracks outside a new outline are
    listed at once (DRC would show them later).
@@ -547,22 +553,36 @@ From a blank project, before placing parts:
    Fabrication attributes (DNP, exclude from BOM / position files) come from the symbol: one
    set on the board only (`pcb_set_fields`) is dropped by the sync. The answer lists it with
    the `sch_set_fields` call that keeps it: set it on the symbol, then sync again.
-2. `auto_place` (default: the parts outside the board). Useful options: `groups` or the Block
-   field to keep functional blocks together, `rules` (edge, region, rotation, near), `fixed`
-   for parts that must not move (place connectors first, then fix them), `back_decaps`.
-   **What you give it decides how well the result routes**: put the connectors (and modules)
-   where they belong and in `fixed` first, always. A rough `region` for each larger IC (a box a
-   tenth of the board's diagonal wider than where it should go) adds a little on some boards.
-   Measured on four demo boards with `route_short`: about 73 % of the connections routed with no
-   rules, 77 % with the connectors fixed, 78 % with the regions too, 81 % as people had placed them.
+2. **Placing: you decide the arrangement, the tools carry it out.** You know what the circuit is
+   for; `auto_place` only sees wire length, crossings and area.
+   a. Put down yourself, with `move_footprints {parts: {...}}` (many parts in one call, absolute
+      places): connectors where the enclosure or the cable wants them, the main ICs so that the
+      signals flow from one to the next without crossing, each power stage with its input
+      capacitor, switch, diode, inductor and output capacitor as one tight group, analog front
+      ends, crystals and measurement loops short and away from switching parts. Look up part sizes
+      (`query_area` lists courtyards) and pins first, and turn each IC so that its pins face what
+      they connect to.
+   b. The rest, either way: go on yourself block by block (decoupling capacitors at their pin,
+      then each block's resistors next to the pin they serve), or `auto_place` with all of step a
+      in `fixed` for the many small parts. On a small board (some 50 parts) going on by hand is
+      worth it; with a hundred parts and more, let `auto_place` do the small ones.
+   c. `placement {save: "a"}` keeps the arrangement; try another (your own, or a draft from
+      `auto_place`), and `placement` lists them side by side: wire length, crossings, overlaps.
+      `placement {restore: "a"}` brings every part back in one step, however many edits later.
+      Fewer crossings route better; most crossings go away by turning an IC, swapping two
+      blocks, or turning a two-pin part round. Do this before routing: tracks do not move along.
+   d. Before routing: no courtyard overlaps, nothing off the board, `board_render` looked at.
+   Do not keep an `auto_place` result only because it is there: when you would place the parts
+   differently, `undo` it (one step) and place them.
+   `auto_place` options: `groups` or the Block field to keep functional blocks together, `rules`
+   (edge, region, rotation, near), `fixed` for parts that must not move, `back_decaps`; default
+   the parts outside the board. A rough `region` for each larger IC adds a little on some boards.
+   Measured with `route_short`: four demo boards, about 73 % of the connections routed with no
+   rules, 77 % with the connectors fixed, 81 % as people had placed them.
    More `spacing` or `escape_room` than the default does not help on a dense board: the parts end
    up farther apart and fewer connections route.
    A region rule on a block: `{"region": {"block:AFE": [x0, y0, x1, y1]}}` keeps every part of
    that block (Block field or `groups` name) inside the box.
-   **Analog front ends, high-impedance nodes, measurement loops: place them yourself first**
-   (`move_footprints`, short and symmetric, away from switching parts), put them in `fixed`
-   (or lock them), then `auto_place` the rest. auto_place packs by wire length, crossings and
-   area; it does not know which node is sensitive.
    `measure_only=true` reports the numbers without moving anything.
    **Decoupling capacitors** (C* from a supply to ground) are dealt out one per power pin of the
    ICs on that supply (the symbols' pin types; bulk ones after the small), placed right after
@@ -830,10 +850,10 @@ includes unsaved edits).
    nothing while there are DRC errors, a reference twice or parts off the board.
 2. Silkscreen: `silk_tidy dry_run=true` lists references over pads, over each other or off the
    board and where they would go; `silk_tidy` moves them (one undo), then `board_render
-   layers=["silk"]` to look. It only moves the ones with a problem (all=true: every one asked).
-   It also counts the references nearer another part's courtyard than their own (a reader
-   takes them for that part's) and lists them; `silk_tidy {refs: [...], all: true}` places
-   those again (a spot nearer another part costs more; a row of like parts gets one side).
+   layers=["silk"]` to look. References that read as another part's (nearer its courtyard than
+   their own) or as nobody's (over 2 text heights off: `far_heights`) are moved too, only where that
+   gets better and nothing else worse; what stays is listed ("no clearer free spot"): dense spots,
+   leave them or give the parts room. `unclear=false` only lists them; `all=true` places every one asked.
 3. Parts not to be assembled: `sch_set_fields` / `pcb_set_fields` with `dnp` or
    `exclude_from_bom` (they leave both BOM and CPL).
 4. `export {fab: {}}`: Gerbers, drill, the upload zip, BOM and CPL in JLCPCB's columns, from the

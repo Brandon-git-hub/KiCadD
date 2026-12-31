@@ -14,6 +14,7 @@ Blank project (m5_e2e's), a 60 x 40 mm outline, KiCad's library footprints:
                                   where it ended and how it lies (across: said)
   hole_inset                      to the holes' centres: 3 mm in from each corner; 1.5 refused;
                                   board_render outlines them (no pour round them)
+  flush         held back when its pads would be nearer the edge than the board's rule
   refusals / notes: a rotation rule turning J1 away from its edge; an overhang that would put
   J3's pads past the edge (kept inside, said); undo
   no room: a 12 x 8 mm board says it is too small, and which parts can't fit it in any rotation
@@ -112,6 +113,19 @@ def main():
         err, t = mcp.tool("undo")
         check(not err and t.startswith("undid: auto-place 6 parts"), "undo: " + t.splitlines()[0])
         check(where(mcp).get("J1", (0,))[0] == 100, "J1 back off the board")
+
+        print("[flush, but its pads clear of the edge]")
+        err, t = mcp.tool("set_rules", {"constraints": {"copper_edge_clearance": 3}})
+        check(not err, "copper to edge 3 mm: " + t.splitlines()[0][:80])
+        err, t = mcp.tool("auto_place", {"refs": ["J2"], "rules": {"edge": {"J2": "right"}}, "time_limit": 1})
+        back = re.search(r"J2: opens .*; ([\d.]+) mm back from there, for its pads' clearance to the edge", t)
+        x, y, r = where(mcp).get("J2", (0, 0, 0))
+        check(back and abs(x - (60 - 4.15 - float(back.group(1)))) < 0.02, f"J2 held back: x {x}, " + (back.group(0) if back else t)[-90:])
+        t = mcp.tool("run_drc", {"refs": ["J2"], "local": True})[1]
+        near_edge = [ln for ln in t.splitlines() if "edge_clearance" in ln and "J2" in ln]
+        check(not near_edge, "no edge_clearance error at J2: " + " | ".join(near_edge)[:300])
+        mcp.tool("undo")
+        mcp.tool("undo")
 
         print("[too far over]")
         err, t = mcp.tool("auto_place", {"refs": ["J3"], "rules": {"edge": {"J3": {"side": "bottom", "overhang": 12}}}})

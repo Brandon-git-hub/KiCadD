@@ -147,6 +147,9 @@ std::string pinLines( const ks::SchSymbol& s )
         if( !p.name().empty() && p.name() != p.number() && p.name() != "~" )
             t += " " + p.name();
 
+        if( !p.polarity().empty() )
+            t += " (" + p.polarity() + ")";
+
         t += " " + p.type() + " " + p.side() + " @" + num( p.x() ) + "," + num( p.y() );
         t += !p.net().empty() ? " -> " + p.net() : p.no_connect() ? std::string( " NC" ) : std::string( " (unconnected)" );
     }
@@ -2099,7 +2102,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Strings( "back", "parts that may go to the bottom side, e.g. [\"C*\", \"R12\"]" ),
                               params::Boolean( "back_decaps", "decoupling caps may go to the bottom, under their IC pin" ),
                               params::Boolean( "detail", "list every moved part (default: the first 15)" ),
-                              params::Number( "edge", "courtyard to board edge, mm (default 0.5)" ).Unit( "mm" ).Range( 0 ),
+                              params::Number( "edge", "courtyard to board edge, mm (default 0.5)" ).Unit( "mm" ).Range( 0 ).Advanced(),
                               params::Number( "escape_room", "mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)" ).Unit( "mm" ).Range( 0 ).Advanced(),
                               params::Strings( "fixed" ),
                               params::Boolean( "force", "apply the result even when the current placement is better" ),
@@ -2112,7 +2115,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::Map( "rules", params::Any( "", {} ), "placement rules; refs may be patterns (\"J*\"). edge: {\"J1\": \"left\"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own \"PCB Edge\" line on the edge (else its front flush with it); {\"J1\": {\"side\": \"left\", \"overhang\": 1}} puts its front 1 mm past the edge, \"inside\": true keeps it inside like any part, \"along\": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {\"U1\": [x0, y0, x1, y1]} (mm, the courtyard inside; \"block:AFE\" for every part of a block); rotation: {\"J1\": 90}; near: [{\"refs\": [\"Y1\", \"U1\"], \"max\": 5}] (mm between the centres of their pads), or to a pin: [{\"refs\": [\"C5\", \"U1.17\"], \"max\": 2}] (from the pin to C5's pad on its net, as audit's max_decap_mm; the nearest pad when several have that number). edge/region/rotation are hard, near is reported when it can't be met" ),
                               params::Boolean( "silk_room", "room for silkscreen (default true)" ),
                               params::Number( "spacing", "courtyard gap, mm (default 0.25)" ).Unit( "mm" ).Range( 0 ),
-                              params::Number( "time_limit", "seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way" ).Unit( "s" ).Range( -1 ),
+                              params::Number( "time_limit", "seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way" ).Unit( "s" ).Range( -1 ).Advanced(),
                               params::Number( "track_room", "mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)" ).Unit( "mm" ).Range( 0 ).Advanced() }} );
 
     aTools.push_back( { "sch_move",
@@ -2458,7 +2461,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
             [&aIpc]( const json& a )
             {
                 ks::SchRunErc req;
-                req.set_include_warnings( a.value( "warnings", false ) );
+                req.set_include_warnings( a.value( "warnings", a.value( "include_warnings", false ) ) );   // (run_drc's name)
 
                 ks::SchErcResponse r;
                 std::string        err;
@@ -2525,6 +2528,7 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
 
                 return TOOL_RESULT{ t, false };
             }, "", std::vector<params::PARAM>{
+                              params::Boolean( "include_warnings", "the same as warnings" ).Advanced(),
                               params::Boolean( "warnings" ) }} );
 
     aTools.push_back( { "audit",
@@ -2976,6 +2980,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                 req.set_datasheet( str( a, "datasheet" ) );
                 req.set_description( str( a, "description" ) );
                 req.set_lcsc( str( a, "lcsc" ) );
+                req.set_manufacturer( str( a, "manufacturer" ) );
+                req.set_mfr_part( str( a, "mfr_part" ) );
                 req.set_replace( a.value( "replace", false ) );
 
                 for( const json& p : a.value( "pins", json::array() ) )
@@ -3011,6 +3017,8 @@ void AddSchematicTools( std::vector<TOOL>& aTools, IPC_CLIENT& aIpc )
                               params::String( "description" ),
                               params::String( "footprint" ),
                               params::String( "lcsc" ),
+                              params::String( "manufacturer" ),
+                              params::String( "mfr_part", "its part number" ),
                               params::String( "name" ).Required(),
                               params::Array( "pins", params::Object( "",
                                       { params::Boolean( "hidden" ),

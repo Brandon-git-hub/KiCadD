@@ -191,10 +191,11 @@ Arguments:
 
 Route the shortest unrouted connections of given parts / nets, one by one as route does, with vias where one layer won't do.
 
-Route the unrouted connections (ratsnest lines) of refs and / or nets, shortest first (the short ones have the fewest ways round, so they go first and block the least), each as route does; max_length (mm) leaves the long ones to the user. Through-hole to through-hole: F.Cu, then B.Cu if blocked, unless layer is given; when the nearest copper of the other end can't be reached (a track on the far layer), the pads and vias joined to it, nearest first. A connection that can't be done on one layer gets vias (vias=false: none): ends on different layers one via on the way, on the same layer over the other side and back, the spots along the straight line tried in turn, none inside the pads of an IC with an exposed / thermal pad (a QFN: allow_under_ic=true allows it; an LQFP's body is free). The failures say how far they got and what is in the way (delete_tracks or move the part). Nets with a copper zone that come in through refs are skipped and listed (the pour joins them; include_poured=true, or name the net in nets, to route them); skip_nets (globs) leaves others alone, e.g. a net to be poured later. All of it is one undoable edit; dry_run reports what would and would not route without drawing.
+Route the unrouted connections (ratsnest lines) of refs and / or nets, or of the whole board (all=true), shortest first (the short ones have the fewest ways round, so they go first and block the least), each as route does; max_length (mm) leaves the long ones to the user. Through-hole to through-hole: F.Cu, then B.Cu if blocked, unless layer is given; when the nearest copper of the other end can't be reached (a track on the far layer), the pads and vias joined to it, nearest first. A connection that can't be done on one layer gets vias (vias=false: none): ends on different layers one via on the way, on the same layer over the other side and back, the spots along the straight line tried in turn, none inside the pads of an IC with an exposed / thermal pad (a QFN: allow_under_ic=true allows it; an LQFP's body is free). The failures say how far they got and what is in the way (delete_tracks or move the part). Nets with a copper zone that come in through refs are skipped and listed (the pour joins them; include_poured=true, or name the net in nets, to route them); skip_nets (globs) leaves others alone, e.g. a net to be poured later. All of it is one undoable edit; dry_run reports what would and would not route without drawing.
 
 Arguments:
 
+- `all` (boolean): the whole board
 - `allow_under_ic` (boolean): vias under a QFN's body too
 - `detail` (boolean): List every part / violation (default: long lists cut short)
 - `dry_run` (boolean)
@@ -274,7 +275,7 @@ Arguments:
 
 List, create, change, reshape or remove copper pours.
 
-Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline "board": the zones chosen (ids, nets, layers, all) take the board outline as it is now, their settings kept (board_outline / pcb_shapes do it for the zones that were the old outline). Each is one undoable edit, refilled afterwards unless refill=false.
+Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline "board": the zones chosen (ids, nets, layers, all) take the board outline as it is now; an outline and settings may go in one call (board_outline / pcb_shapes do it for the zones that were the old outline). Each is one undoable edit, refilled afterwards unless refill=false.
 
 Parameter notes:
 
@@ -326,6 +327,20 @@ Arguments:
 - `polygon` (array): [[x, y, r?], ...] mm
 - `rect` (array)
 - `zones_follow` (boolean)
+
+## placement
+
+Keep the parts' places under a name, compare, go back to one in one step.
+
+Keep where every part is under a name, compare, and go back in one step: for trying a whole arrangement (your own, or auto_place's) and dropping it again after any number of edits. save: keeps the board's placement as it is now (the same name replaces it). restore: every part back to that place, orientation and side, as one undoable edit; with tracks on the pads of parts it would move it refuses and names the nets (force=true: anyway, the tracks stay behind). No arguments, and after every call: the board as it is and each kept placement side by side: wire length (half-perimeter, as auto_place counts it), crossings of the straight connections (poured and ground nets left out), courtyard overlaps, parts off the board. Fewer crossings and less wire usually route better; the numbers know nothing of current loops, heat, noise or the enclosure: those are for you to weigh. drop: forgets one. Kept in the server's memory (20 at most, over a reload too), gone when KiCad closes. Tracks, zones, texts and fields are not part of it.
+
+Arguments:
+
+- `detail` (boolean, advanced: not in tools/list): List every part / violation (default: long lists cut short)
+- `drop` (string, advanced: not in tools/list)
+- `force` (boolean, advanced: not in tools/list): restore although tracks would stay behind
+- `restore` (string): name: all parts back
+- `save` (string): name
 
 ## board_transform
 
@@ -430,6 +445,7 @@ Parameter notes:
 Arguments:
 
 - `include_warnings` (boolean): Default true
+- `warnings` (boolean, advanced: not in tools/list): the same as include_warnings
 - `limit` (integer, >= 0): default 40
 - `refs` (strings): only violations on these parts
 - `types` (strings): Only these types, e.g. ["clearance", "shorting_items"]
@@ -468,7 +484,7 @@ Arguments:
 - `live` (integer)
 - `min_stock` (integer, >= 0)
 - `package` (string)
-- `tolerance` (number, %, >= 0): %, at most
+- `tolerance` (number): %, at most: 1 or "1%"
 - `update` (boolean, advanced: not in tools/list): fetch the index again now
 - `value` (string): 100nF, 10k, 4k7, 2.2uH
 - `voltage_min` (number, V, >= 0): V rating, at least
@@ -573,18 +589,20 @@ Arguments:
 
 Move silkscreen references off pads, other text and the board edge.
 
-Move silkscreen references that are over an exposed pad (within 0.15 mm), over another silkscreen text, or off the board, to the nearest free spot next to their part (above, below, left, right, the corners, further out ring by ring; inside a big part last), horizontal or vertical as the part reads; a spot nearer another part's courtyard than its own costs more, and a row of like parts gets its texts on one side. Also counts the texts nearer another part than their own (a reader takes them for that part's). refs: only these parts (default all); all=true places them all, not just the ones with a problem; values=true does visible values too; gap mm between texts (0.1); max_distance mm: no spot farther from the part's body than that (a text far off reads as nobody's; along a big part's side it may still go far); max_move mm: no farther from where the text is now (both may be given); hide_stuck=true hides the texts that keep a problem and find no spot (listed; default: left as is and listed); dry_run=true only says what would move. One undoable edit. Look at it with board_render layers=["silk"].
+Move silkscreen references that are over an exposed pad (within 0.15 mm), over another silkscreen text, or off the board, and those that read as nobody's or another part's (a gap to their part over far_heights text heights, 2 by default; nearer another part than their own: these only where that gets better and nothing else worse; unclear=false only lists them), to the nearest free spot next to their part (above, below, left, right, the corners, further out ring by ring; inside a big part last), horizontal or vertical as the part reads; a spot nearer another part's courtyard than its own costs more, and a row of like parts gets its texts on one side. Lists what stays too far or nearer another part. refs: only these parts (default all); all=true places them all, not just the ones with a problem; values=true does visible values too; gap mm between texts (0.1); max_distance mm: no spot farther from the part's body than that (a text far off reads as nobody's; along a big part's side it may still go far); max_move mm: no farther from where the text is now (both may be given); hide_stuck=true hides the texts that keep a problem and find no spot (listed; default: left as is and listed); dry_run=true only says what would move. One undoable edit. Look at it with board_render layers=["silk"].
 
 Arguments:
 
 - `all` (boolean)
 - `detail` (boolean): every move (default: 15)
 - `dry_run` (boolean)
+- `far_heights` (number, >= 0, advanced: not in tools/list): too far: over this many text heights off (default 2)
 - `gap` (number, mm, >= 0, advanced: not in tools/list)
 - `hide_stuck` (boolean, advanced: not in tools/list): hide the texts with no free spot
 - `max_distance` (number, mm, >= 0, advanced: not in tools/list): mm from the part's body at most (default: no limit)
 - `max_move` (number, mm, >= 0, advanced: not in tools/list): mm from where the text is now at most (default: no limit)
 - `refs` (strings): reference designators, e.g. ["U5", "C12"]
+- `unclear` (boolean, advanced: not in tools/list): also those too far or nearer another part (default true)
 - `values` (boolean)
 
 ## board_diff
@@ -745,7 +763,6 @@ Parameter notes:
 - keepout: areas no part may go: [[x0, y0, x1, y1], ...] or [{"area": [...], "side": "top"|"bottom"|"both"}]
 - measure_only: move nothing, report the numbers for the parts as they are
 - rules: placement rules; refs may be patterns ("J*"). edge: {"J1": "left"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own "PCB Edge" line on the edge (else its front flush with it); {"J1": {"side": "left", "overhang": 1}} puts its front 1 mm past the edge, "inside": true keeps it inside like any part, "along": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {"U1": [x0, y0, x1, y1]} (mm, the courtyard inside; "block:AFE" for every part of a block); rotation: {"J1": 90}; near: [{"refs": ["Y1", "U1"], "max": 5}] (mm between the centres of their pads), or to a pin: [{"refs": ["C5", "U1.17"], "max": 2}] (from the pin to C5's pad on its net, as audit's max_decap_mm; the nearest pad when several have that number). edge/region/rotation are hard, near is reported when it can't be met
-- time_limit: seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way
 
 Arguments:
 
@@ -753,7 +770,7 @@ Arguments:
 - `back` (strings): parts that may go to the bottom side, e.g. ["C*", "R12"]
 - `back_decaps` (boolean): decoupling caps may go to the bottom, under their IC pin
 - `detail` (boolean): list every moved part (default: the first 15)
-- `edge` (number, mm, >= 0): courtyard to board edge, mm (default 0.5)
+- `edge` (number, mm, >= 0, advanced: not in tools/list): courtyard to board edge, mm (default 0.5)
 - `escape_room` (number, mm, >= 0, advanced: not in tools/list): mm kept free past a fine-pitch IC's pads (QFN / QFP / BGA, 0.65 mm pitch or less) for its escape (default 2 pitches + a track; 0 none)
 - `fixed` (strings)
 - `force` (boolean): apply the result even when the current placement is better
@@ -766,7 +783,7 @@ Arguments:
 - `rules` (map): placement rules; refs may be patterns ("J*"). edge: {"J1": "left"} (left/right/top/bottom/any: the courtyard at that board edge); a connector (USB, RJ45, DC jack: its courtyard well past its pads on one side) is turned to open over that edge, the footprint's own "PCB Edge" line on the edge (else its front flush with it); {"J1": {"side": "left", "overhang": 1}} puts its front 1 mm past the edge, "inside": true keeps it inside like any part, "along": true its long side along the edge (a pin header's row parallel to it; inside the board); region: {"U1": [x0, y0, x1, y1]} (mm, the courtyard inside; "block:AFE" for every part of a block); rotation: {"J1": 90}; near: [{"refs": ["Y1", "U1"], "max": 5}] (mm between the centres of their pads), or to a pin: [{"refs": ["C5", "U1.17"], "max": 2}] (from the pin to C5's pad on its net, as audit's max_decap_mm; the nearest pad when several have that number). edge/region/rotation are hard, near is reported when it can't be met
 - `silk_room` (boolean): room for silkscreen (default true)
 - `spacing` (number, mm, >= 0): courtyard gap, mm (default 0.25)
-- `time_limit` (number, s, >= -1): seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way
+- `time_limit` (number, s, >= -1, advanced: not in tools/list): seconds for improving the wire length after every part has a legal spot (default 10, -1 no limit); the placement is legal either way
 - `track_room` (number, mm, >= 0, advanced: not in tools/list): mm a pad keeps from existing tracks / vias beyond clearance (default one track + clearance; 0 none)
 
 ## sch_move
@@ -823,6 +840,7 @@ Electrical Rules Check on the schematic as it is now (unsaved edits included): p
 
 Arguments:
 
+- `include_warnings` (boolean, advanced: not in tools/list): the same as warnings
 - `warnings` (boolean)
 
 ## audit
@@ -890,6 +908,8 @@ Arguments:
 - `description` (string)
 - `footprint` (string)
 - `lcsc` (string)
+- `manufacturer` (string)
+- `mfr_part` (string): its part number
 - `name` (string, required)
 - `pins` (array, required)
 - `reference` (string): prefix, default U

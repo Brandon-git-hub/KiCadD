@@ -73,6 +73,7 @@ set( KICADD_PCB_SRCS
     ${KICADD_DIR}/src/pcb/kicadd_thermals.cpp
     ${KICADD_DIR}/src/pcb/kicadd_impedance.cpp
     ${KICADD_DIR}/src/pcb/kicadd_mouth.cpp
+    ${KICADD_DIR}/src/pcb/kicadd_placement.cpp
     ${KICADD_DIR}/src/pcb/kicadd_pdn.cpp
     ${KICADD_DIR}/src/pcb/kicadd_topology.cpp
     ${KICADD_DIR}/src/common/kicadd_zcalc.cpp

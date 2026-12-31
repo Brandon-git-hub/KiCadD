@@ -118,7 +118,28 @@ def main():
         err, t = m.tool("silk_tidy", {"dry_run": True})
         g = re.search(r"nearer another part than their own: (\d+) -> (\d+)", t)
         check(not err and g and int(g.group(1)) > 0, "counted: " + (g.group(0) if g else t[:120]))
-        refs = re.findall(r"^  (\S+) reference: [\d.]+ mm from \S+, [\d.]+ mm from its own$", t, re.M)
+        check(not err and g and int(g.group(2)) <= int(g.group(1)) and "with a problem" in t, "placed again only where that is clearer")
+        err, t0 = m.tool("silk_tidy", {"dry_run": True, "unclear": False})
+        g = re.search(r"nearer another part than their own: (\d+) -> (\d+)", t0)
+        check(not err and "clearer there" not in t0, "unclear=false: only listed: " + (g.group(0) if g else t0[:120]))
+        # one reference carried 9 mm off its part: too far, brought back; far_heights says what is far
+        fp = re.search(r"^  (R\d+|C\d+) reference", t0, re.M).group(1)
+        w = ""
+        for at in ([0, -9], [9, 0], [-9, 0], [0, 9], [12, 0], [-12, 0], [0, 14], [0, -14]):     # a free spot that far off
+            m.tool("pcb_set_fields", {"parts": {fp: {"Reference": {"at": at}}}})
+            err, w = m.tool("silk_tidy", {"refs": [fp], "dry_run": True, "unclear": False})
+            if "a problem 0 -> 0" in w:
+                break
+            m.tool("undo", {})
+        check("too far from their part: 1 -> 1" in w, fp + " carried off: listed: " + w.replace("\n", " | ")[:260])
+        err, w = m.tool("silk_tidy", {"refs": [fp], "dry_run": True, "unclear": False, "far_heights": 40})
+        check(not err and "too far" not in w, "far_heights=40: not far")
+        err, w = m.tool("batch", {"steps": [{"tool": "silk_tidy", "args": {"refs": [fp], "dry_run": True, "unclear": False}}]})
+        check("unclear whose: 1 nearer another part, 1 far from their own" in w, "said in a batch as well: " + w.splitlines()[-1][:200])
+        err, w = m.tool("silk_tidy", {"refs": [fp], "dry_run": True})
+        check(re.search(r"would move 1 text.*", w) and "clearer there" in w, "brought back: " + w.replace("\n", " | ")[:260])
+        m.tool("undo", {})
+        refs = re.findall(r"^  (\S+) reference: [\d.]+ mm from \S+, [\d.]+ mm from its own$", t0, re.M)
         err, t = m.tool("silk_tidy", {"refs": refs, "all": True, "dry_run": True})
         g = re.search(r"nearer another part than their own: (\d+) -> (\d+)", t)
         check(not err and (g is None or int(g.group(2)) < int(g.group(1))),

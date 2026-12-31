@@ -323,7 +323,14 @@ wxString KicaddLcscSymbol( const wxString& aRequest )
             }
 
             std::transform( desc.begin(), desc.end(), desc.begin(), ::toupper );
-            const bool regulator = std::regex_search( desc, std::regex( R"(REGULATOR|LDO|DC-DC|BUCK|BOOST|CONVERTER|LOAD SWITCH|POWER SWITCH|DISTRIBUTION|POWER MANAGEMENT)" ) );
+
+            // the parts index's class, for the parts EasyEDA gives none (its "USB Converters" are hubs, and
+            // a D/A converter's VOUT is no supply: only what makes or switches a supply)
+            std::string cls = jstr( req, "class" );
+            std::transform( cls.begin(), cls.end(), cls.begin(), ::toupper );
+
+            const bool regulator = std::regex_search( cls, std::regex( "VOLTAGE REGULATOR|LDO|DC-DC|POWER DISTRIBUTION" ) )
+                                   || std::regex_search( desc, std::regex( R"(REGULATOR|LDO|DC-DC|BUCK|BOOST|CONVERTER|LOAD SWITCH|POWER SWITCH|DISTRIBUTION|POWER MANAGEMENT)" ) );
 
             // a connector by its reference ("J", "USBC") or its category ("USB Connectors")
             static const std::set<wxString> connectors = { wxS( "J" ), wxS( "CN" ), wxS( "P" ), wxS( "USB" ), wxS( "USBC" ),
@@ -643,6 +650,10 @@ wxString KicaddLcscSymbol( const wxString& aRequest )
         if( kept )
         {
             out["kept"] = true;
+
+            if( const SCH_FIELD* f = kept->GetField( wxS( "Source" ) ) )
+                out["source"] = f->GetText().ToStdString( wxConvUTF8 );
+
             return answer( out );
         }
 

@@ -163,7 +163,7 @@ std::string socketPath( const IPC_CLIENT& aIpc )
 bool transportError( const std::string& aErr )
 {
     return aErr.starts_with( "send to KiCad failed" ) || aErr.starts_with( "receive from KiCad failed" )
-           || aErr.starts_with( "IPC client not connected" );
+           || aErr.starts_with( "IPC client not connected" ) || aErr.starts_with( "no KiCad is running here" );
 }
 
 

@@ -36,8 +36,15 @@ inline constexpr const char* LIB_NICKNAME = "LCSC";
 inline constexpr const char* ATTRIBUTION =
         "Source: JLCEDA/EasyEDA Official Library (https://lceda.cn/, https://easyeda.com)";
 
+/// The same for a part drawn here (PART::local): nothing in it is EasyEDA's.
+inline constexpr const char* LOCAL_ATTRIBUTION =
+        "Source: drawn by KiCadD (not EasyEDA's), part data from the jlcparts index";
+
 struct PART
 {
+    /// easyeda.com refused (its rate limit): a chip resistor / capacitor / LED drawn here from the
+    /// parts index's fields instead
+    bool                       local = false;
     std::map<std::string, std::string> pinTypeSet;   ///< the agent's pin types for the symbol (number or name -> type)
     std::string                lcsc;          ///< "C8734"
     std::string                title;         ///< part name, e.g. "STM32F103C8T6"
@@ -80,6 +87,8 @@ std::string Normalize( const std::string& aLcsc );
  * Fetch (or read from the cache) and convert one part.
  *
  * Cache: KICADD_LCSC_CACHE or <KiCad user cache>/kicadd/lcsc/<C>.json, the raw API answer.
+ * After a refusal (HTTP 403 / 429) easyeda.com is not asked again for 2 minutes: the error says
+ * when, and a chip resistor, capacitor or LED the parts index has is drawn here (PART::local).
  * A cached part is used without asking the network unless @a aRefresh; when the network
  * fails a cached copy is used anyway (with a note). KICADD_LCSC_OFFLINE=1: cache only.
  * @a aModel: also its 3D model (EasyEDA's OBJ, cached as 3d-<uuid>.obj, one more request the
@@ -90,6 +99,15 @@ std::string Normalize( const std::string& aLcsc );
 /// (PART::silkTrimmed); only the converted footprint (what lcsc.pretty gets), never a placed one.
 bool FetchPart( const std::string& aLcsc, bool aRefresh, PART& aPart, std::string& aError, bool aModel = true,
                 bool aTrimSilk = true );
+
+/// easyeda.com answers about 17 part requests in a few minutes, however far apart (measured), then
+/// refuses for about 2 minutes: how many were made in the last 3 minutes ...
+int RequestsLately();
+/// ... and how many a lookup nobody asked for may bring that to.
+inline constexpr int SPARE_REQUESTS = 6;
+
+/// The part's answer is in the cache, from today.
+bool CachedToday( const std::string& aLcsc );
 
 /// Where the converted 3D models go, next to lcsc.pretty; the footprints point at
 /// ${KIPRJMOD}/lcsc.3dshapes/<package>.wrl
@@ -183,5 +201,7 @@ std::string IndexComparison( const PART& aPart );
  * request {"lcsc": "C8734", "project_dir": "...", "refresh": false}
  * answer  {"ok": true, "lcsc", "title", "summary", "footprint": "LCSC:...", "symbol": "LCSC:...",
  *          "note"}  or {"ok": false, "error": "..."}
+ * request {"classes": ["C8734", ...]}: the parts index's class of each ("MOSFETs"), as far as the
+ *          index is on disk and has it: {"ok": true, "classes": {"C8734": "..."}}
  */
 wxString KicaddLcscFetchService( const wxString& aRequest, KIWAY* aKiway );

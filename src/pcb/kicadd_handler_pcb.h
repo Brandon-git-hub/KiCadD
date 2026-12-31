@@ -28,6 +28,8 @@
 #include "pcb/kicadd_setup.h"
 #include <kicadd/render.pb.h>
 
+#include "pcb/kicadd_placement.h"
+
 #include "pcb/kicadd_autoplace.h"
 
 class BOARD;
@@ -104,6 +106,9 @@ private:
 
     HANDLER_RESULT<kicadd::board::BoardTransformResponse>
     handleBoardTransform( const HANDLER_CONTEXT<kicadd::board::BoardTransform>& aCtx );
+
+    HANDLER_RESULT<kicadd::board::PlacementResponse>
+    handlePlacement( const HANDLER_CONTEXT<kicadd::board::Placement>& aCtx );
 
     HANDLER_RESULT<kicadd::board::PcbTextResponse>
     handlePcbText( const HANDLER_CONTEXT<kicadd::board::PcbText>& aCtx );
@@ -497,6 +502,12 @@ private:
 
     std::vector<HISTORY_ENTRY> m_undo;
     std::vector<HISTORY_ENTRY> m_redo;
+
+    static constexpr size_t MAX_PLACEMENTS = 20;
+
+    /// Tool "placement", oldest first. The program's, not this handler's: a reload makes a new one.
+    /// By UUID: those of another board are told apart by its parts
+    static std::vector<kicadd::placement::SAVED> m_placements;
 
     std::shared_ptr<PCB_CONTEXT> m_context;
     std::unique_ptr<kicadd::RENDER_FEED> m_feed;

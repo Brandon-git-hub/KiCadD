@@ -275,6 +275,14 @@ const FOOTPRINT* nearerOther( const WORLD& aW, PCB_LAYER_ID aLayer, const FOOTPR
     return best;
 }
 
+/// The gap between a text's box and its part's body, 0 when they touch
+double gapBetween( const BOX2I& aText, const BOX2I& aBody )
+{
+    const double dx = std::max( { 0.0, double( aBody.GetLeft() ) - aText.GetRight(), double( aText.GetLeft() ) - aBody.GetRight() } );
+    const double dy = std::max( { 0.0, double( aBody.GetTop() ) - aText.GetBottom(), double( aText.GetTop() ) - aBody.GetBottom() } );
+    return std::hypot( dx, dy );
+}
+
 enum class SIDE { INSIDE, ABOVE, BELOW, LEFT, RIGHT };
 
 SIDE sideOf( const VECTOR2I& aC, const BOX2I& aBody )
@@ -466,6 +474,52 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
 
     plan.nearerBefore = countNearer( nullptr );
 
+    // texts too far from their part to be read as its: the gap in text heights
+    const double farHeights = aReq.far_heights() > 0 ? aReq.far_heights() : 2.0;
+
+    auto isFar = [&]( const TEXT& t, const BOX2I& aBox )
+    {
+        return gapBetween( aBox, bodyOf( w, t.layer, t.fp ) ) > farHeights * t.field->GetTextHeight();
+    };
+
+    auto countFar = [&]( std::vector<std::string>* aList )
+    {
+        int n = 0;
+
+        for( const TEXT& t : texts )
+        {
+            if( !t.movable || !isFar( t, t.box ) )
+                continue;
+
+            n++;
+
+            if( aList )
+                aList->push_back( t.what + ": " + mm( gapBetween( t.box, bodyOf( w, t.layer, t.fp ) ) / 1e6 ) + " mm from its part" );
+        }
+
+        return n;
+    };
+
+    plan.farBefore = countFar( nullptr );
+
+    // how unclear it is whose text this is, there: too far, nearer another part
+    auto unclear = [&]( const TEXT& t, const BOX2I& aBox )
+    {
+        return ( isFar( t, aBox ) ? 1 : 0 ) + ( nearerOther( w, t.layer, t.fp, aBox.Centre() ) ? 1 : 0 );
+    };
+
+    // on another part's courtyard or silkscreen lines: 0, 1 or 2
+    auto onOthers = [&]( const TEXT& t, const BOX2I& aBox )
+    {
+        auto over = [&]( const auto& aBoxes )
+        {
+            return std::any_of( aBoxes.begin(), aBoxes.end(),
+                                [&]( const auto& b ) { return b.first != t.fp && b.second.Intersects( aBox ); } );
+        };
+
+        return ( over( w.courtyards[t.layer] ) ? 1 : 0 ) + ( over( w.lines[t.layer] ) ? 1 : 0 );
+    };
+
     // a row: parts of the same kind and footprint, turned alike, centres in a line, close; their
     // texts go on the same side (the one most of the row's texts are on, as placed so far)
     auto rowOf = [&]( size_t aText )
@@ -500,8 +554,9 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
         return row;
     };
 
-    // what to place, in reference order
-    std::vector<size_t> todo;
+    // what to place, in reference order: the ones with a problem, then the ones whose part is
+    // unclear (these only where that gets better, and nothing else worse)
+    std::vector<size_t> todo, loose;
 
     for( size_t i = 0; i < texts.size(); i++ )
     {
@@ -512,27 +567,46 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
 
         if( aReq.all() || problemsNow( w, texts, i ).count() > 0 )
             todo.push_back( i );
+        else if( !aReq.keep_unclear() && unclear( texts[i], texts[i].box ) > 0 )
+            loose.push_back( i );
     }
 
-    std::sort( todo.begin(), todo.end(),
-               [&]( size_t a, size_t b )
-               {
-                   int c = StrNumCmp( texts[a].fp->GetReference(), texts[b].fp->GetReference(), CMP_T::IGNORE_CASE );
-                   return c != 0 ? c < 0 : texts[a].field->IsReference() > texts[b].field->IsReference();
-               } );
+    auto byReference = [&]( size_t a, size_t b )
+    {
+        int c = StrNumCmp( texts[a].fp->GetReference(), texts[b].fp->GetReference(), CMP_T::IGNORE_CASE );
+        return c != 0 ? c < 0 : texts[a].field->IsReference() > texts[b].field->IsReference();
+    };
+
+    std::sort( todo.begin(), todo.end(), byReference );
+    std::sort( loose.begin(), loose.end(), byReference );
+
+    // twice for these: a text that moved away may have left the spot another one needs
+    const size_t hard = todo.size();
+    todo.insert( todo.end(), loose.begin(), loose.end() );
+    todo.insert( todo.end(), loose.begin(), loose.end() );
+    std::set<size_t> movedNow;
+    size_t           turn = 0;
 
     // in turn; the ones waiting stay obstacles where they are, and one whose problem went away
     // (the text it was on has moved) stays
     for( size_t i : todo )
     {
+        const bool clearer = turn++ >= hard;   // only for a spot where its part is clearer
         TEXT&      t = texts[i];
+
+        if( clearer && ( movedNow.count( i ) || !t.movable ) )
+            continue;
+
+        const int  unclearWas = clearer ? unclear( t, t.box ) : 0;
+        const int  othersWas = clearer ? onOthers( t, t.box ) : 0;
+        const BOX2I boxWas = t.box;
         FOOTPRINT* fp = t.fp;
         const bool back = t.layer == B_SilkS;
 
         const PROBLEMS was = problemsNow( w, texts, i );
         const VECTOR2I fromHere = t.box.Centre();   // max_move: measured from here
 
-        if( !aReq.all() && was.count() == 0 )
+        if( clearer ? unclearWas == 0 : !aReq.all() && was.count() == 0 )
             continue;
 
         BOX2I body;
@@ -603,10 +677,7 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
                 // max_distance: the gap between the text and the part's body no more than that
                 if( aReq.max_distance() >= 0 )
                 {
-                    const double dx = std::max( { 0.0, (double) body.GetLeft() - box.GetRight(), (double) box.GetLeft() - body.GetRight() } );
-                    const double dy = std::max( { 0.0, (double) body.GetTop() - box.GetBottom(), (double) box.GetTop() - body.GetBottom() } );
-
-                    if( std::hypot( dx, dy ) > aReq.max_distance() * 1e6 )
+                    if( gapBetween( box, body ) > aReq.max_distance() * 1e6 )
                         return;
                 }
 
@@ -617,6 +688,17 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
 
                 if( problemsAt( w, texts, i, box, t.layer, w.padGap, w.gap ).count() > 0 )
                     return;
+
+                if( clearer )
+                {
+                    // as unclear as before, but nearer by a text height or more: better too
+                    const int  now = unclear( t, box );
+                    const bool nearerHome = now == unclearWas && isFar( t, boxWas )
+                                            && gapBetween( box, body ) + t.field->GetTextHeight() <= gapBetween( boxWas, body );
+
+                    if( ( now >= unclearWas && !nearerHome ) || onOthers( t, box ) > othersWas )
+                        return;
+                }
 
                 double score = aScore + ( aCentre - body.Centre() ).EuclideanNorm() / 1e6 + ( angle == first ? 0 : 0.6 );
 
@@ -692,6 +774,9 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
                 consider( body.Centre(), 4.0, "inside the part" );
         }
 
+        if( !best && clearer )
+            continue;   // listed with the others below
+
         if( !best )
         {
             const PROBLEMS now = problemsNow( w, texts, i );
@@ -727,16 +812,19 @@ SILK_PLAN PlanSilk( BOARD& aBoard, const SilkTidy& aReq )
         if( best->pos == t.field->GetPosition() && best->angle == t.field->GetTextAngle() )
             continue;
 
+        movedNow.insert( i );
         plan.moves.push_back( { fp, t.field, best->pos, best->angle,
                                 t.what + " " + at( t.field->GetPosition() ) + " -> " + at( best->pos ) + ", " + best->where
                                         + ( best->angle != t.field->GetTextAngle().Normalized()
                                                     ? std::string( best->angle == ANGLE_90 ? ", vertical" : ", horizontal" )
                                                     : "" )
-                                        + ( was.count() ? " (was " + describeProblems( was ) + ")" : "" ) } );
+                                        + ( was.count() ? " (was " + describeProblems( was ) + ")"
+                                            : clearer ? " (its part is clearer there)" : "" ) } );
     }
 
     plan.problemsAfter = countProblems();
     plan.nearerAfter = countNearer( &plan.nearer );
+    plan.farAfter = countFar( &plan.tooFar );
     return plan;
 }
 

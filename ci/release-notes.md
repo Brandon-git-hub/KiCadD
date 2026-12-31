@@ -3,7 +3,7 @@
      appended, and the SHA-256 table when the last platform publishes. -->
 KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修剪版（Windows x64、macOS Apple silicon、Linux x86_64），加上 Agent（MCP）協同設計。
 
-> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；66 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史、編輯、過孔、批次走線、去耦、散熱、平面缺口、三極體、類比開關、搜尋伺服器測試；macOS 與 Linux（AppImage）CI 跑 smoke test 與同一組 headless 測試，AppImage 另在乾淨的 Debian 13 上跑 smoke test；Windows 桌面版這一版另外在虛擬機裡重測了重新載入、DRC、ERC、重新鋪銅和視窗切換（沒有顯示卡，用軟體繪圖）；macOS 與 Linux AppImage 的桌面版只有人工試用，這一版沒有重測。
+> ⚠️ Beta（pre-release）。已能走完整個設計流程，功能仍會持續加入。由 GitHub Actions 自動建置；69 個端到端測試在 Linux 上全部通過（含桌面版），Windows CI 跑 smoke test 與 headless 的出廠、貼片、電路圖文件、模擬、PDN / 反射、新專案、讀電路圖 PDF、開關 KiCad、工具、設定、undo 歷史、編輯、過孔、批次走線、去耦、散熱、平面缺口、三極體、類比開關、搜尋伺服器、Agent 常犯錯誤、擺法存檔測試；macOS 與 Linux（AppImage）CI 跑 smoke test 與同一組 headless 測試，AppImage 另在乾淨的 Debian 13 上跑 smoke test；桌面版的自動測試只在 Linux 上跑，Windows、macOS 與 AppImage 的桌面版這一版沒有重測。
 
 ## 使用前須知
 完整的使用說明（安裝、接上 Agent、skill、存檔格式、做得到 / 做不到）：[docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md)（English: [docs/GUIDE.en.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.en.md)）。
@@ -14,16 +14,29 @@ KiCadD 試用版：以 KiCad nightly（upstream {{UPSTREAM}}）為基礎的修�
 - **一次一個專案：** 一個服務同時只開一個專案（板子加電路圖），換專案請用 `project {open}`，新專案用 `project {new}`。
 - **目前不支援：** 差分對與等長佈線、全板自動佈線（`route` 只代替重複的手動佈線）、電路圖自動排版、STEP 匯出與 STEP 模型（3D 只有 VRML）、ODB++ / IPC-2581 / DXF。
 
-## 這一版（beta.29）
-- **修正重新載入專案後 KiCad 可能當掉（重要，桌面版）：** 專案重新載入後（`project {reload}` 或 File > Revert），滑鼠再碰到電路圖上的接腳或導線時，KiCad 有機會整個關閉。
-  - 原因是電路圖編輯器還記著滑鼠先前碰過、已經釋放的物件。這是 KiCad 本身的問題，上游已在 2026-11-18 修正，這裡移植同一個修正（`7fbea471`），PCB 編輯器的同類問題也一併處理。
-- **Agent 跑 DRC、ERC 或重新鋪銅時不再搶視窗：** 以前進度視窗會把該編輯器帶到最前面，蓋住你正在看的畫面。現在只有該編輯器本來就在最前面時才顯示進度視窗。
-- **`simulate`、`pdn`、`reflection` 的圖表重畫：** 換成一般的無襯線字型，圖例移到圖上方，加上軸名稱和對數軸的次格線，目標值直接標在線上，`pdn` 標出最高的尖峰。
-  - 給 Agent 的圖寬度不變（960 px），不多花 token。要放進文件時設環境變數 `KICADD_PLOT_SCALE=2`（1 到 4）取得高解析度的圖。
-- **修正 `pdn` 低報尖銳的尖峰：** 以前每十倍頻只取 60 點，尖峰落在兩點之間時會報得太低（README 那塊板子是 584 mΩ，實際是 614 mΩ）。現在會找出每個峰和谷的正確位置。
-- **文件：** README 的電源阻抗圖改成和 ngspice 對照，用的是電容原廠的 SPICE 模型。`ci/pdn_spice.py` 可以重做；原廠模型要自己下載，不附在這裡。
-  首圖換成一次工作的實錄：左邊是 Agent 的 MCP 呼叫，右邊是 KiCad。
-- **文件：** 限制一節註明 EasyEDA 封裝的絲印線寬和畫法不一。
+## 這一版（beta.30）
+- **擺件改由 agent 主導，並新增 `placement` 工具：**
+  - skill 改成 agent 先自己擺連接器、主要 IC、電源和敏感電路，`auto_place` 用來補小零件或打草稿。
+  - `placement` 可以替目前的擺法取名保存、並排比較線長、交叉數和外框重疊，之後一步還原（可 `undo`）。會留下對不上的走線時先拒絕，並列出網路。
+  - 實測 3 塊板、新舊流程各 3 次（同一個 agent、同一個佈線工具）：走線平均短 7 % 到 18 %，背面走線少 30 % 到 50 %，接通率差 −0.8 到 +3.8 點；擺件時間多約四分之一。
+- **被 EasyEDA 限流時也能繼續畫電路圖：** easyeda.com 大約每抓 17 顆新零件就會拒絕連線，約 2 分鐘後恢復（實測，放慢速度也一樣）。
+  - 被拒後不再連打，回覆會說幾點幾分以後再試。
+  - 這段期間要用晶片電阻、陶瓷電容和單色 LED（0201 到 2512），由 KiCadD 依零件索引自己畫符號和封裝，值、廠牌、料號、LCSC 編號都填好。回覆和欄位都註明不是 EasyEDA 的資料，沒有 3D 模型。
+  - `lcsc_search` 自己附帶的即時查詢改用當天的快取，也不再吃掉抓零件的額度。
+- **`silk_tidy` 會處理認不出是誰的編號：** 離別的零件比離自己近，或離自己太遠（預設超過字高 2 倍）的編號，也會重擺。只在真的變清楚時才搬，沒有更好位置的列出來。`unclear=false` 只列不搬。
+- **修正重新鋪銅後的未連線數：** 以前不含被切斷的鋪銅孤島，要跑 DRC 才看得到。`stitch_vias` 也會列出太小、放不下過孔的孤島和位置。
+- **電源符號存進專案自己的庫：** 產生的 GND、+3V3 等符號改放在 `kicadd.kicad_sym`（`kicadd:GND`），用官方 KiCad 開啟時不再出現找不到符號庫的警告。你自己的 `power` 庫仍然優先，舊專案不會被改。
+- **還沒開 KiCad 就呼叫工具，會馬上說要先 `launch_kicad`：** 以前要等連線逾時。
+- **`audit` 認得更多 TVS：** SM712 這類名稱裡沒有「TVS」的保護元件，現在用零件索引的分類和系列名判斷，不再誤報沒有保護。
+- **參數寫法放寬：**
+  - 物件的鍵多包一層單引號或雙引號（部分模型會這樣送）時照樣讀，並提醒一次。
+  - `lcsc_search` 的 `tolerance` 可以寫 `"1%"`，`route_short` 可以用 `all`，`run_drc` 可以用 `warnings`。
+  - `zones` 可以在同一次改外框和設定，只占一步復原。
+- **小修正：**
+  - `auto_place` 把連接器貼齊板邊時，焊盤和板邊的距離會守住板子的規則，不再出現 `edge_clearance` 錯誤。
+  - EasyEDA 沒給類別的穩壓 IC，改用零件索引的分類判斷，`OUT` 會認成電源輸出，不必另外加 `PWR_FLAG`。
+  - `batch` 會保留警告後面的清單；`silk_tidy` 的第一行就說還有幾個編號看不出是誰的。
+  - `sch_part` 標出有極性電容的正極；`route` 走不過去時說明被什麼擋住；`lib_create_symbol` 可以填廠牌和料號。
 
 ## 安裝與接上 Agent
 詳細步驟見 [docs/GUIDE.md](https://github.com/Brandon-git-hub/KiCadD/blob/main/docs/GUIDE.md) 的第 1–3 節。
