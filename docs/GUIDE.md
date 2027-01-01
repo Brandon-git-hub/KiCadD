@@ -37,19 +37,19 @@ KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent �
 | 用法 | 怎麼開 | 適合 |
 |---|---|---|
 | **桌面協同** | 從專案管理器開專案，再開電路圖編輯器（Ctrl+E）和 PCB 編輯器（Ctrl+P）。`kicadd-mcp` 會自己找到編輯器的 API socket。 | 你和 Agent 一起改同一份設計，你可以看著它改，按 Ctrl+Z 撤回 |
+| **無介面（headless）** | `bin\kicad-cli.exe api-server --socket <名稱> <板子.kicad_pcb>`（macOS：`KiCadD.app/Contents/MacOS/kicad-cli`；Linux：`~/KiCadD/AppRun kicad-cli`），再用 `kicadd-mcp --socket <名稱> --stdio`。 | 讓 Agent 自己跑：審查、出廠檔、批次修改、CI |
 
 **Co-pilot 面板（桌面版）：** 兩個編輯器右側都有「Co-pilot」面板（View → Panels → Co-pilot 開關）。
 - **紀錄：** 列出 Agent 的每次編輯和被拒絕的請求，最新的在上面。
 - **狀態列：** 顯示請求次數，以及最後一次請求是多久以前。
 - **暫停：** 勾「Pause agent edits」或按 Ctrl+Alt+P（View → Pause Agent Edits）。暫停期間 Agent 的編輯會立刻被拒絕，並告訴它是你暫停的；它仍然可以讀取設計。同一個 KiCad 裡的兩個編輯器共用這個開關。
 - **焦點：** 點了面板之後，鍵盤焦點會回到畫布，所以 Ctrl+Z 等快捷鍵照常可用。
-| **無介面（headless）** | `bin\kicad-cli.exe api-server --socket <名稱> <板子.kicad_pcb>`（macOS：`KiCadD.app/Contents/MacOS/kicad-cli`；Linux：`~/KiCadD/AppRun kicad-cli`），再用 `kicadd-mcp --socket <名稱> --stdio`。 | 讓 Agent 自己跑：審查、出廠檔、批次修改、CI |
 
-Claude Desktop（`%APPDATA%\Claude\claude_desktop_config.json`）或 Cursor（`mcp.json`）：
+Claude Desktop（`%APPDATA%\Claude\claude_desktop_config.json`）：
 ```json
 { "mcpServers": { "kicadd": { "command": "C:\\KiCadD\\bin\\kicadd-mcp.exe", "args": ["--stdio"] } } }
 ```
-Claude Code：`claude mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio`（路徑換成你解壓的位置）。
+Claude Code：`claude mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio`（路徑換成你解壓的位置）。Antigravity CLI：`agy mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio`（macOS、Linux 換成下面的路徑）。
 
 macOS：Claude Desktop 的設定檔在 `~/Library/Application Support/Claude/claude_desktop_config.json`，`kicadd-mcp` 在 app 裡面：
 ```json
@@ -57,11 +57,11 @@ macOS：Claude Desktop 的設定檔在 `~/Library/Application Support/Claude/cla
 ```
 Claude Code：`claude mcp add kicadd -- /Applications/KiCadD.app/Contents/MacOS/kicadd-mcp --stdio`。
 
-Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`；Claude Desktop / Cursor 的設定是 `"command": "/home/<你>/KiCadD/AppRun", "args": ["mcp", "--stdio"]`（要寫完整路徑）。
+Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`；Claude Desktop 的設定是 `"command": "/home/<你>/KiCadD/AppRun", "args": ["mcp", "--stdio"]`（要寫完整路徑）。
 
 `kicadd-mcp --http 127.0.0.1:8765` 會改用 HTTP 提供 MCP，同一個埠也有瀏覽器的 2D 檢視（`/`）。對外開放時請加 `--token`。HTTP 模式下 `launch_kicad` / `close_kicad` 預設關閉（沒開 KiCad 時的 `lcsc_search` 也是），要加 `--allow-launch` 才能用。
 
-**MCP Resources / Prompts：** 沒安裝 skill 的客戶端（例如 Cursor）也能取得操作說明。
+**MCP Resources / Prompts：** 沒安裝 skill 的客戶端也能取得操作說明。
 - **Resources：** `kicadd://skill`（整份 skill），或單一章節 `kicadd://skill/{section}`；`kicadd://tool/{name}`（單一工具的完整說明）；`kicadd://board`、`kicadd://schematic`（目前設計的摘要）。
 - **Prompts：** `review_design`（審查設計）、`new_board`（依規格開新板）、`prepare_fab`（下單前的檢查與出檔）。
 - **Claude Code：** 可以在對話中用 `@` 引用 resource。
@@ -84,13 +84,14 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 
 - **Claude Code：** 把 `share\kicadd\skills\kicadd`（macOS 在 dmg 的 `skills/kicadd`，Linux 在 `~/KiCadD/usr/share/kicadd/skills/kicadd`）整個資料夾複製到 `%USERPROFILE%\.claude\skills\`（macOS、Linux：`~/.claude/skills/`；所有專案都能用）或專案的 `.claude\skills\`。
 - **Claude Desktop：** 在設定的 Skills 頁面上傳 release 附的 `kicadd-skill.zip`。
-- **其他 Agent（Cursor 等）：** 把 `SKILL.md` 的內容貼進它的規則檔或系統提示。
+- **Antigravity CLI：** 把同一個資料夾複製到 `~/.gemini/config/skills/`。
+- **其他 Agent：** 把 `SKILL.md` 的內容貼進它的規則檔或系統提示。
 
 工具清單裡每個工具的說明只有一兩句，以節省 Agent 每輪的 token。完整說明（參數細節、範例、公式、限制）在 skill 的 `TOOLS.md`，Agent 也可以呼叫 `tool_help {"name": "..."}` 取得單一工具的完整說明；工具第一次出錯時會提示這件事。
 
 ## 4. 存檔格式：10.99 的限制
 
-- KiCadD 存的 `.kicad_pcb`、`.kicad_sch` 是 **KiCad nightly（10.99）格式**，KiCad 9 / 10 正式版可能打不開。
+- KiCadD 存的 `.kicad_pcb`、`.kicad_sch` 是 **KiCad nightly（10.99）格式**，KiCad 9 / 10 打不開，官方 KiCad 11 可以（以 RC1 測試）。
 - **請在專案副本上試用。** 存檔前可以先用 `board_diff` 看這次改了什麼。
 - Agent 的修改在 `save_board` / `sch_save` 之前只在記憶體裡。`sch_export_pdf`、`board_render`、`sync_pcb` 用的也是記憶體裡的內容，所以不需要先存檔。
 - 一個服務同時只開一個專案（板子加電路圖），換專案請用 `open_board`。目前的板子有未存檔的修改時，`open_board` 會拒絕並列出 `board_diff` 的結果。如果只是 undo 回原狀，結果會寫「the same as the saved file」，這時加 `discard=true` 不會丟掉任何東西。桌面版沒有 `open_board`，請自己在 pcbnew 開檔。

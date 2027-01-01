@@ -13,7 +13,7 @@ D 類功放、加速度計，70 × 50 mm。從空資料夾做到 Gerber、BOM �
 
 三次的中位數，括號內是最低到最高。
 
-| | Claude＋KiCadD | Claude＋Konnect | Gemini＋KiCadD | Gemini＋Konnect |
+| | Opus 5.6＋KiCadD | Opus 5.6＋Konnect | Gemini 4 Neon＋KiCadD | Gemini 4 Neon＋Konnect |
 |---|---|---|---|---|
 | ERC / DRC 錯誤、未連線 | 0 | 0 | 0 | 0 |
 | 有規格項目不符的次數 | 3 次中 0 次 | 3 次中 0 次 | 3 次中 0 次 | 3 次中 3 次 |
@@ -26,10 +26,10 @@ D 類功放、加速度計，70 × 50 mm。從空資料夾做到 Gerber、BOM �
 | 電源腳到最近的電容（mm） | 1.0（0.9–1.6） | 0.9（0.6–1.0） | 1.7（1.4–1.8） | 2.9（2.5–4.6） |
 
 - **12 塊板都通過**官方 KiCad 的 ERC 和 DRC，沒有錯誤。
-- **用 Claude 時，兩邊的板子差不多：** 六塊都符合規格，KiCadD 花的時間大約一半。
-- **用 Gemini 時，Konnect 的三塊都有不符規格的地方：** 三塊的 3.3 V 供電都經過 0.2 mm 的線，規格要求 0.5 mm；
+- **用 Opus 5.6 時，兩邊的板子差不多：** 六塊都符合規格，KiCadD 花的時間大約一半。
+- **用 Gemini 4 Neon 時，Konnect 的三塊都有不符規格的地方：** 三塊的 3.3 V 供電都經過 0.2 mm 的線，規格要求 0.5 mm；
   其中一塊的兩個內層還鋪銅到天線下方。
-- **Konnect 的零件排得比較整齊**，兩個 Agent 都是如此；用 Claude 時，它的電容也稍微近一點。
+- **Konnect 的零件排得比較整齊**，兩個 Agent 都是如此；用 Opus 5.6 時，它的電容也稍微近一點。
 - **表格沒有涵蓋全部：** 有兩塊板（兩個工具各一塊）的 microSD 有兩條線沒接上拉電阻。
   Konnect 六次都用了自動佈線（Freerouting）；KiCadD 沒有自動佈線，由 Agent 逐條佈線。
 
@@ -38,7 +38,7 @@ D 類功放、加速度計，70 × 50 mm。從空資料夾做到 Gerber、BOM �
 - **日期：** 2027-01-01。同一台 Windows 11 虛擬機，一次只跑一個，每次都從空專案開始。
 - **KiCadD** v0.1.0-beta.30，用自己的 KiCad 10.99 基底。**Konnect** 0.26.0-rc.2，搭配 KiCad 11.0.0 RC1 和
   Freerouting 2.6.0。兩邊都用各自附的 skill（給 Agent 的說明）。
-- **Claude** Opus 5.6、medium effort、Claude Code 2.1.358，沒有網路搜尋。**Gemini** 4 Neon、medium effort、agy 1.6.7，
+- **Claude** Opus 5.6、medium effort、Claude Code 2.1.358，沒有網路搜尋。**Gemini** 4 Neon、medium effort、Antigravity CLI 1.6.7，
   有網路搜尋。請在同一個 Agent 內比較兩個工具，不要拿兩個 Agent 互比。
 - **檢查：** 12 塊板都用官方 KiCad 11.0.0 RC1 跑 ERC 和 DRC，沒有排除任何項目。規格的 13 個項目依開跑前寫好的規則評分。
   這 12 次沒有剔除或重跑任何一次。

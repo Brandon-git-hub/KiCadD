@@ -1,145 +1,202 @@
-# <img src="resources/icon/kicadd.svg" width="48" align="top" alt=""> KiCadD
+<p align="center">
+  <img src="resources/icon/kicadd.svg" width="84" alt="KiCadD logo" />
+</p>
 
-[English](README.md) | 繁體中文
+<h1 align="center">KiCadD</h1>
 
-**有 AI 協同設計的 KiCad。** KiCadD 是修剪過的 KiCad，加上 MCP server，讓 Agent（Claude、Cursor 或任何
-MCP 用戶端）能在你平常用的編輯器裡，和你一起畫電路圖、選零件、擺件、佈線、檢查，並準備製造檔。
+<p align="center">
+  <b>內建 AI 協同設計的 KiCad。</b><br/>
+  基於 KiCad 的精簡發行版，內建原生 MCP server — 讓 Claude、Antigravity 或任何 MCP client 直接在你熟悉的編輯器裡畫電路圖、選 LCSC 零件、擺件、佈線、檢查並輸出製造檔。<br/>
+  <b>MCP 直接呼叫 KiCad，不必安裝 Python 或外掛。</b>
+</p>
 
-- **桌面協作。** 用 KiCadD 的編輯器打開專案，Agent 的修改和你自己的一樣，按 Ctrl+Z 就能收回；改完若有重新鋪銅，
-  鋪銅另算一步。Co-pilot 面板列出 Agent 做了什麼，並有暫停開關。
-- **無畫面執行。** 可以在沒有螢幕的伺服器上跑，用來審查、輸出製造檔、批次修改和 CI。
-  瀏覽器可以即時看到板子和電路圖。
-- **69 個工具。** 涵蓋電路圖、LCSC / JLCPCB 零件、擺件、逐條佈線、檢查與模擬，以及製造輸出。
+<p align="center">
+  <a href="#快速開始"><b>快速開始</b></a> ·
+  <a href="#實際畫面"><b>實際畫面</b></a> ·
+  <a href="#功能一覽"><b>功能一覽</b></a> ·
+  <a href="#評測比較"><b>評測比較</b></a> ·
+  <a href="docs/GUIDE.md"><b>使用指南</b></a> ·
+  <a href="README.md">English</a>
+</p>
 
-![左邊是 Agent 的 MCP 呼叫，右邊是 KiCad：先在電路圖畫感測器，再到板子上擺件、佈線](docs/images/session.gif)
+<p align="center">
+  <img src="docs/images/session.gif" alt="左邊是 Agent 的 MCP 呼叫，右邊是 KiCad：從電路圖新增 SHT40 感測器，再到板子上擺件與佈線" />
+</p>
 
-*在 Windows 上實錄的一次工作：Claude Code 在開著的板子上加一顆 SHT40 感測器，從電路圖做到佈線完成，最後 ERC 和
-DRC 都是 0 錯誤。實際約 96 秒，以 3 倍速播放並縮短等待。左邊依工作紀錄重新排版：每個 MCP 呼叫，和回覆的第一行。*
+<p align="center">
+  <sub>Windows 實錄：Claude Code 在開著的 4 層板上新增 SHT40 感測器，從電路圖做到佈線完成，最後 ERC 與 DRC 皆為 0 錯誤（3 倍速播放，已縮短等待時間）。</sub>
+</p>
 
-> **使用前：** 檔案以 KiCad nightly（10.99）格式儲存。KiCad 9 / 10 可能打不開，官方 KiCad 11.0 RC1 可以讀。
-> **第一次請先用專案的副本。**
+## 使用前先知道三件事
+
+### 1. MCP 要搭配 KiCadD 內附的 KiCad
+
+Agent 的功能直接做在編輯器裡，所以 MCP server 只能連到我們修改過的 KiCad（以 `10.99` 開發版為基礎）。下載包已經包含它，不必另外安裝，也可以和官方 KiCad 9 / 10 並存。
+
+| 官方 KiCad | 打開 KiCadD 存的檔案 | 搭配 KiCadD 的 MCP |
+|---|---|---|
+| **KiCad 9 / 10** | 不能（檔案格式較新） | 不能 |
+| **KiCad 11**（以 RC1 測試） | 可以 | 不能 |
+
+**KiCadD 存檔後，KiCad 9 / 10 就打不開那份檔案了，第一次使用請先拿專案副本測試。**
+
+### 2. 沒有 Python，原本的 KiCad 外掛都不能用
+
+KiCadD 拿掉了 Python、外掛選單和外掛管理員。**靠 KiCad 外掛運作的工具都無法使用**，例如 InteractiveHtmlBom、Freerouting 外掛、Fabrication Toolkit。
+
+- **已經內建的：** JLCPCB 用的 Gerber、BOM、CPL 可以直接輸出，不需要外掛。
+- **一定要用外掛時：** 用官方 KiCad 11 打開同一份檔案，在那邊執行。
+
+### 3. 零件來自 LCSC，不是 KiCad 標準元件庫
+
+KiCadD 不附 KiCad 標準元件庫，零件改從 LCSC 找，選好就有真實料號，到 JLCPCB 下單時不必回頭補。
+
+| | 官方 KiCad | KiCadD |
+|---|---|---|
+| **選零件** | 從標準庫挑通用符號 | 依規格搜尋，或直接輸入 LCSC 料號 |
+| **符號、封裝、3D 模型** | 自己配對封裝 | 一次取得，符號已對應好封裝 |
+| **料號、庫存、價格** | 自己上網查、自己填 | 選料時就看得到，料號自動帶進 BOM |
+
+- **資料來源：** 規格、庫存和價格來自開源專案 [jlcparts](https://github.com/yaqwsx/jlcparts)，我們每天整理成搜尋索引；你搜尋零件時，超過 7 天的舊資料會自動更新。符號、封裝和 3D 模型來自 EasyEDA。這些都不是 KiCad 官方資料，下單前請對照 datasheet。
+- **原有的專案和元件庫：** 可以加入自己的元件庫；用了 KiCad 標準庫的舊專案照樣能開。
+
+## 快速開始
+
+### 1. 下載安裝
+
+| 平台 | 檔案與說明 |
+|---|---|
+| Windows x64 | 下載 `kicadd-windows-x64.zip`，解壓後執行 `bin\kicad.exe`（未簽章，SmartScreen 會提示一次） |
+| macOS（Apple silicon，15+） | `kicadd-macos-arm64.dmg`（未簽章，首次使用請執行 `xattr -dr com.apple.quarantine /Applications/KiCadD.app`） |
+| Linux x86_64 | `kicadd-linux-x86_64.AppImage`（glibc 2.39+）— GUI 直接執行即可；若要作為 MCP server，請先解開一次：`./kicadd-linux-x86_64.AppImage --appimage-extract && mv squashfs-root ~/KiCadD` |
+
+設定檔存在 KiCad nightly 的 `10.99` 資料夾內，不會影響電腦上已安裝的 KiCad 9 / 10。
+
+### 2. 接上 Agent
+
+**Claude Code**（路徑請換成你的安裝位置）：
+
+```sh
+claude mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio
+# macOS：/Applications/KiCadD.app/Contents/MacOS/kicadd-mcp
+# Linux：~/KiCadD/AppRun mcp --stdio
+```
+
+**Antigravity CLI**（各平台路徑同上）：
+
+```sh
+agy mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio
+```
+
+**Claude Desktop：**
+
+```json
+{
+  "mcpServers": {
+    "kicadd": {
+      "command": "C:\\KiCadD\\bin\\kicadd-mcp.exe",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+**安裝 skill** 讓 agent 熟悉 69 個工具怎麼搭配使用：將 `skills/kicadd` 複製到 `~/.claude/skills/`（Claude Code）或 `~/.gemini/config/skills/`（Antigravity CLI），或上傳 `kicadd-skill.zip`（Claude Desktop）；其他 client 可直接讀取 MCP resource `kicadd://skill`。
+
+### 3. 試試這兩句 Prompt
+
+```text
+在目前打開的電路圖裡新增一組帶 ESD 保護的 USB-C 接頭（限用 LCSC 零件），
+同步到 PCB 後擺在板子下方邊緣並完成佈線，最後用 ERC 和 DRC 驗證。
+```
+
+或是用來健檢現有專案：
+
+```text
+打開這塊板子，跑一次 audit，告訴我最值得先修的三個問題。
+```
+
+完整操作（headless 模式、CI、瀏覽器即時檢視、Co-pilot 面板）請見 **[docs/GUIDE.md](docs/GUIDE.md)**（[English](docs/GUIDE.en.md)）。
 
 ## 實際畫面
 
-以下畫面都來自 Windows 版。這塊 4 層 RP2040 板是 Agent 用 KiCadD，照一頁文字規格從頭設計的：
-零件來自 LCSC，擺件和佈線也由它完成，DRC 沒有錯誤。
+以下來自一塊由 agent 依單頁規格、用 KiCadD 從頭設計的 4 層 RP2040 板（LCSC 選件、擺件、佈線、DRC 0 錯誤）。
 
-**Agent 直接修改你開著的板子。** 這裡它重新擺了九顆電容，再加上一顆溫度感測器：畫電路圖子頁、同步到板子、
-擺件、佈線。Co-pilot 面板會記下每次修改，按 Ctrl+Z 就能收回。勾選 *Pause agent edits* 後，它就只能讀、不能改。
+| 結構清楚、附真實 LCSC 零件的電路圖 | 3D 檢視（模型隨 LCSC 零件自動取得） |
+|---|---|
+| ![Agent 在電路圖編輯器畫的感測器子頁](docs/images/schematic.png) | ![3D 檢視器中的板子](docs/images/board-3d.jpg) |
+| **瀏覽器即時檢視（板子、電路圖、Agent 紀錄）** | **PDN 電源阻抗對照 ngspice（Samsung 官方模型）** |
+| ![瀏覽器檢視中的板子](docs/images/browser.png) | ![3.3 V 電源阻抗對頻率曲線](docs/images/pdn.png) |
+
+<details>
+<summary>展開看更多：桌面即時協作 GIF 與 PDN 對照說明</summary>
+
+**桌面即時協作。** Agent 直接編輯你正在開啟的板子，每次修改都會記在 **Co-pilot 面板**，按 `Ctrl+Z` 就能像自己的操作一樣復原（重新鋪銅另算一步）；勾選 *Pause agent edits* 後，agent 就會切換成唯讀模式。
 
 ![Agent 的修改即時出現在板子和 Co-pilot 面板上](docs/images/agent-edits.gif)
 
-**畫出來的電路圖看得懂。** 這是 Agent 畫好的感測器子頁，用的是真實的 LCSC 零件，附註記和子頁接腳：
+**PDN 模型對照說明。** 上圖用板上的實際擺件與走線計算 MCU 端 3.3 V 電源阻抗（`pdn`），對照套用 Samsung 官方 SPICE 模型（3.3 V 偏壓）的 ngspice 模擬結果。兩條曲線共用同一組由板子算出的安裝電感與假設穩壓器（2 mΩ + 20 nH）；峰值差異（613 mΩ vs. 806 mΩ）主要來自 10 µF 電容在直流偏壓下的容值衰減比 `pdn` 估計得多。這張圖僅供模型比較，尚未經實板量測。重現腳本見 [`ci/pdn_spice.py`](ci/pdn_spice.py)。
 
-![Agent 在電路圖編輯器畫的感測器子頁](docs/images/schematic.png)
+</details>
 
-| 3D 檢視，模型隨 LCSC 零件一起取得 | 瀏覽器檢視：板子、電路圖、Agent 記錄，即時更新 |
-|---|---|
-| ![3D 檢視器中的板子](docs/images/board-3d.jpg) | ![瀏覽器檢視中的板子](docs/images/browser.png) |
-
-**會量測實際的佈局。** 這是 MCU 端 3.3 V 電源的阻抗，依電容實際的擺放和走線計算（`pdn`），
-並和 ngspice 的結果對照；後者用的是 Samsung 為同一批電容提供的 SPICE 模型（3.3 V 偏壓）：
-
-![3.3 V 電源阻抗對頻率的曲線：pdn 與使用 Samsung 模型的 ngspice](docs/images/pdn.png)
-
-第一個尖峰 `pdn` 算出 613 mΩ，Samsung 模型是 806 mΩ，主要是因為 10 µF 電容在偏壓下掉的容量比 `pdn`
-估計的多。兩條線用的是同一組由板子算出的安裝電感，以及同一個假設的穩壓器（2 mΩ + 20 nH），這個尖峰會受它影響。
-這是模型之間的比較，板子沒有實際量測過。用 [`ci/pdn_spice.py`](ci/pdn_spice.py) 可以重做這張圖。
-
-**做不到時，會說明原因和可以怎麼試。** 這是這塊板子上的真實回覆（節錄）：
+**可執行的錯誤提示。** 佈線走不過去時，會直接回報擋路的物件與建議調整方向，而不是只回失敗：
 
 ```text
 U1.22 -> via +3V3: not routed: blocked on the way to via +3V3; the way out of U1.22 is tight at
 width 0.4: try a narrower width ...; in the way: track +1V1 (F.Cu) (at 128.75,116.9)
 ```
 
-## 功能
+## 功能一覽
 
-| 範圍 | 工具（部分） |
+共 69 個 MCP 工具，涵蓋完整 KiCad 設計流程。完整清單見 **[skills/kicadd/TOOLS.md](skills/kicadd/TOOLS.md)**。
+
+| 場景 | 能力 |
 |---|---|
-| 電路圖 | 用 LCSC 編號或自己的元件庫加零件、連接與畫線、階層式子頁、ERC、編號、輸出 PDF |
-| 零件 | 取得 LCSC 零件（封裝、符號、3D 模型、庫存、價格）；依規格搜尋；替 BOM 配對 LCSC 編號 |
-| 板子 | 從電路圖同步、自動擺件（去耦電容靠近所屬 IC、板邊接頭朝外）、net class 與 JLCPCB 規則、疊構、控制阻抗線寬、鋪銅與禁區 |
-| 佈線 | `route` 和 `route_short` 用 KiCad 自己的佈線器（推擠、繞行）逐條佈線；fanout、縫合過孔、淚滴 |
-| 檢查 | `audit`：去耦、ESD、電流與線寬、電壓與間距、回流路徑與平面切割、差分對 skew / 間距、等長、直流壓降、串音篩查、沿線阻抗、絲印。另有 DRC，以及和已存檔案的比較 |
-| 模擬 | `simulate`（ngspice，模型來自零件資料）、`pdn`（用實際安裝電感算電源阻抗）、`reflection`（實際走線上的訊號邊緣） |
-| 製造 | Gerber、鑽孔、BOM、JLCPCB 用的 CPL；組裝圖 PDF；手焊清單；3D 圖 |
-| 電路圖 PDF | 沒有設計檔時，直接讀其他工具輸出的電路圖 PDF：`pdf_find`（文字與位置）、`pdf_render`（把某一區畫成圖）、`pdf_nets`（從圖重建零件、腳位和網路，並列出要核對的地方）。不需要開專案 |
+| **電路圖與階層** | 用 LCSC 或自建元件庫放件、拉線與階層式子頁、編號、ERC、輸出 PDF |
+| **LCSC / JLCPCB 選件** | 依規格搜尋、替 BOM 配對 LCSC 料號、自動抓符號 / 封裝 / 3D 模型 / 庫存與價格 |
+| **板子設定與擺件** | 電路圖同步、自動擺件（去耦靠近 IC、邊緣接頭朝外）、JLCPCB 規則、疊構、控制阻抗線寬、鋪銅與禁區 |
+| **逐條互動佈線** | 透過 KiCad 原生推擠 / 繞行佈線器逐條佈線（`route`、`route_short`），另支援 fanout、縫合過孔與淚滴 |
+| **設計審查與稽核** | `audit` 檢查去耦、ESD、載流與線寬、間距、回流路徑、平面切割、差分對 skew、等長、壓降、串音、阻抗與絲印，搭配 DRC 與存檔 diff |
+| **模擬與訊號/電源完整性** | `simulate`（ngspice）、`pdn`（依實際幾何算電源阻抗）、`reflection`（實際走線上的訊號邊緣） |
+| **製造與交付** | JLCPCB 用 Gerber、鑽孔、BOM、CPL、組裝圖 PDF、手焊清單與 3D 渲染圖 |
+| **讀懂外部電路圖 PDF** | 沒有原始設計檔也能分析：`pdf_find`、`pdf_render`、`pdf_nets` 從向量圖重建零件、腳位與網路供核對 |
 
-**刻意不做全板自動佈線。** Agent 一次佈一條線，或把外部佈線器的結果當成一批寫入，經過檢查，也能復原
-（`add_tracks`）。差分對和等長只檢查、不代畫：請在桌面編輯器用 KiCad 自己的工具調整。
+## 架構與設計取捨
 
-Agent 拿到的是數字，不是結論。檢查會回傳量測值和總覽，只有在 Agent 給了上限時才判斷合不合格
-（例如 `skew {"*USB*": 0.15}`）。回覆都盡量簡短，節省 token。
+![架構圖：AI Agent 透過 MCP 連到 kicadd-mcp，由它操作桌面版或無畫面的 KiCad](docs/images/architecture.zh-TW.svg)
 
-## 和另一個工具比較
+- **MCP 直接呼叫 KiCad，中間沒有 Python。** `kicadd-mcp` 是原生程式，Agent 用標準的 stdio 啟動它，就能直接使用 KiCad 自己的佈線、鋪銅和 DRC，修改也會馬上出現在你的畫面上。
+- **刻意不做全板自動佈線。** Agent 每次只佈一條線，或把外部佈線器的結果以一批「可檢查、可復原」的動作寫入（`add_tracks`）。差分對與等長只做自動檢查，實際調整留給你用 KiCad 原生工具處理。
+- **回傳量測數據，不替你下武斷結論。** 檢查工具只輸出數值與總覽；只有在 agent 明確指定門檻時（例如 `skew {"*USB*": 0.15}`）才判斷合格與否，回覆也盡量精簡以節省 token。
 
-兩個 Agent 依同一頁規格設計同一塊 4 層 ESP32-S3 板，各用 KiCadD 和 [Konnect](https://github.com/mixelpixx/Konnect) 做 3 次。
-12 塊板都通過官方 KiCad 的 ERC 和 DRC，沒有錯誤。
+## 評測比較
 
-| 三次的中位數 | Claude＋KiCadD | Claude＋Konnect | Gemini＋KiCadD | Gemini＋Konnect |
+讓 Claude Opus 5.6（Claude Code）和 Gemini 4 Neon（Antigravity CLI）依同一頁規格，各用 KiCadD 與 [Konnect](https://github.com/mixelpixx/Konnect) 設計同一塊 4 層 ESP32-S3 板（每組 3 次，共 12 塊）。12 塊板全數通過官方 KiCad 的 ERC 與 DRC（0 錯誤）。
+
+| 3 次中位數 | Opus 5.6＋KiCadD | Opus 5.6＋Konnect | Gemini 4 Neon＋KiCadD | Gemini 4 Neon＋Konnect |
 |---|---|---|---|---|
 | 時間（分） | 10.0 | 20.2 | 8.9 | 21.4 |
 | 輸出 token（千） | 68 | 102 | 52 | 112 |
-| 有規格項目不符的次數 | 3 次中 0 次 | 3 次中 0 次 | 3 次中 0 次 | 3 次中 3 次 |
-| 和鄰近零件對齊 | 54 % | 59 % | 58 % | 79 % |
+| 有規格項目未達成的次數 | 0 / 3 | 0 / 3 | 0 / 3 | 3 / 3 |
+| 和鄰近零件對齊比例 | 54 % | 59 % | 58 % | 79 % |
 
-KiCadD 比較快，Konnect 排得比較整齊。規格和評分都由我們自己做，每組只有 3 次，也沒有實際製板。比較的是 KiCadD beta.30
-和 Konnect 0.26.0-rc.2（2027-01-01），這個版本沒有重測。模型、方法、全部數字和限制：**[docs/BENCHMARK.zh-TW.md](docs/BENCHMARK.zh-TW.md)**。
+KiCadD 速度較快、消耗 token 較少；Konnect 的擺件排得較整齊。*測試版本為 KiCadD `beta.30` 對照 Konnect `0.26.0-rc.2`（2027-01-01，規格與評分皆由我們自行制定與執行；未在正式版重測；樣本數小且未實際製板）。* 完整數據、方法與限制見 **[docs/BENCHMARK.zh-TW.md](docs/BENCHMARK.zh-TW.md)**。
 
-## 安裝
+## 已知限制
 
-| 平台 | |
-|---|---|
-| Windows x64 | 從 releases 下載 `kicadd-windows-x64.zip`，解壓後執行 `bin\kicad.exe`。程式未簽章，SmartScreen 會警告一次。 |
-| macOS（Apple silicon，15 以上） | `kicadd-macos-arm64.dmg`。未簽章，請先執行一次 `xattr -dr com.apple.quarantine /Applications/KiCadD.app`。 |
-| Linux x86_64 | `kicadd-linux-x86_64.AppImage`（glibc 2.39 以上：Ubuntu 24.04、Debian 13、Fedora 40 或更新版本）。`chmod +x` 後執行就是 KiCad。要當 MCP server 用，請先解開一次：`./kicadd-linux-x86_64.AppImage --appimage-extract && mv squashfs-root ~/KiCadD`（見使用指南）。 |
-
-設定存在 KiCad nightly 的資料夾（`10.99`），不會動到已安裝的 KiCad 9 / 10。
-
-## 接上 Agent
-
-Claude Code（路徑換成你放的位置）：
-
-```sh
-claude mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio
-# macOS：/Applications/KiCadD.app/Contents/MacOS/kicadd-mcp
-# Linux（AppImage 解到 ~/KiCadD）：claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio
-```
-
-Claude Desktop / Cursor：
-
-```json
-{ "mcpServers": { "kicadd": { "command": "C:\\KiCadD\\bin\\kicadd-mcp.exe", "args": ["--stdio"] } } }
-```
-
-接著安裝 skill，讓 Agent 知道這些工具怎麼搭配。把 `skills/kicadd` 複製到 `~/.claude/skills/`（Claude Code），
-或上傳 `kicadd-skill.zip`（Claude Desktop）。不支援 skill 的用戶端，可以讀 MCP 資源 `kicadd://skill`。
-
-可以這樣試：*「打開板子，跑一次 audit，告訴我最嚴重的三個問題」*，或
-*「在電路圖加一個有 ESD 保護的 USB-C 接頭，只用 LCSC 零件」*。
-
-更多說明（無畫面執行、瀏覽器檢視、Co-pilot 面板）：**[docs/GUIDE.md](docs/GUIDE.md)**
-（[English](docs/GUIDE.en.md)）。
-
-## 限制
-
-- 10.99 檔案格式（見上）。一個 server 同時只能開一個專案。
-- 不附 KiCad 標準元件庫：請用 LCSC 零件、自己的元件庫，或用 `lib_create_symbol` /
-  `lib_create_footprint` 自建。
-- EasyEDA 每幾分鐘大約只給 17 顆新零件，之後會拒絕連線約 2 分鐘。KiCadD 會說什麼時候再試；這段期間晶片電阻、
-  電容和 LED 由 KiCadD 自己畫，沒有 3D 模型。
-- LCSC 零件的封裝來自 EasyEDA，絲印線寬和畫法各家不一，同一塊板子上看起來可能不整齊，有些線條比
-  製程規則的最小線寬細（`audit` 會列出數量，KiCad 11 的 DRC 會警告）。不影響銅箔與焊接；在意外觀請改用自己的封裝。
-- 不能輸出 STEP / GLB / STL：沒有 OpenCASCADE，3D 模型只支援 VRML。也沒有 ODB++ / IPC-2581。
-- BOM 只有 LCSC 編號，沒有廠商料號（料號在電路圖的欄位裡）。
-- 這個版本移除了 Python 外掛、外掛與內容管理員，以及模擬器視窗。
-- 電路圖 PDF：`pdf_nets` 從圖重建 netlist，需要你對照圖片核對，不能當成原始設計。沒有 OCR：掃描的 PDF
-  只能畫成圖。字型的 Unicode 對照表有問題時（常見於中日韓文字），文字會顯示成 `�`。
+- **10.99 檔案格式與單一專案：** 一個 MCP server 同時只能開一個專案，存檔格式為 KiCad nightly（見上方提醒）。
+- **不內附 KiCad 標準元件庫**（[原因](#3-零件來自-lcsc不是-kicad-標準元件庫)）**：** LCSC 沒有的零件，請自備元件庫，或用 `lib_create_symbol` / `lib_create_footprint` 建立。
+- **EasyEDA 速率限制：** 每幾分鐘大約只能拉取 17 顆新零件，超過後會暫停約 2 分鐘。等待期間，晶片電阻、電容與 LED 會改由本地產生（無 3D 模型）。
+- **EasyEDA 封裝與絲印：** 各家封裝的絲印線寬不一，官方 KiCad 11 的 DRC 可能對過細的線條提出警告，KiCadD 則由 `audit` 列出數量（不影響銅箔與焊接）；若在意外觀，請換成自己的封裝。
+- **精簡建置與匯出限制：** 移除 OpenCASCADE（3D 僅支援 VRML，無 STEP / GLB / STL）、無 ODB++ / IPC-2581，也移除了模擬器視窗。BOM 輸出的是 LCSC 料號（原廠料號保留在電路圖欄位內）。
+- **電路圖 PDF：** `pdf_nets` 是從向量圖重建的 netlist，僅供人工核對，不等同原始設計檔；不支援 OCR，字型 Unicode 對照表損壞時（常見於中日韓文字）會顯示為 `�`。
 
 ## 從原始碼建置
 
-KiCadD 是 KiCad master 加上一個 patch 和額外的原始碼：
+<details>
+<summary>展開查看 CMake 建置與測試指令</summary>
+
+KiCadD 是在 KiCad master 上套用一個 patch 並加入額外原始碼建置而成：
 
 ```sh
 git clone https://gitlab.com/kicad/code/kicad.git
@@ -149,13 +206,12 @@ cmake -S kicad -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DKICADD_DIR=$PWD/KiCadD
 ninja -C build kicad-cli pcbnew_kiface eeschema_kiface kicadd-mcp
 
-# 無畫面：板子在記憶體裡，MCP server 接到它的 socket
+# headless 模式：板子載入記憶體，MCP server 接上 socket
 KICAD_RUN_FROM_BUILD_DIR=1 build/kicad/kicad-cli api-server --socket /tmp/kd.sock board.kicad_pcb
 build/kicadd-mcp --socket /tmp/kd.sock --stdio
 ```
 
-測試：`python3 -I client/run_all.py`（端到端，含無畫面和桌面版）。其中幾項會用到 Python client，
-需要自己的 venv 和產生的 proto：
+端到端測試（含 headless 與桌面版）執行 `python3 -I client/run_all.py`。部分測試會用到 Python client，需另外建立 venv 並產生 proto：
 
 ```sh
 python3 -m venv KiCadD/.venv
@@ -165,14 +221,9 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=kicad/api/proto
 protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto kicadd/board.proto
 ```
 
+</details>
+
 ## 資料來源與授權
 
-- **零件資料。** 封裝、符號和 3D 模型來自 JLCEDA / EasyEDA 元件庫，用 KiCad 內建的 EasyEDA 匯入器轉換。
-  搜尋用的零件索引由 [jlcparts](https://github.com/yaqwsx/jlcparts)（MIT）產生。KiCadD 與 LCSC、JLCPCB、
-  EasyEDA 沒有任何關係。下單前請對照 datasheet 確認封裝。
-- **授權。** GPL-3.0-or-later，和 KiCad 相同。PDF 工具使用
-  [PDFium](https://pdfium.googlesource.com/pdfium/)（BSD-3-Clause，部分為 Apache-2.0 等寬鬆授權），由
-  [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) 建置；授權檔在
-  `share/licenses/pdfium`（Windows）、`Contents/SharedSupport/licenses/pdfium`（macOS）和
-  `usr/share/doc/kicadd/licenses/pdfium`（Linux AppImage）。圖表的字型取自 Liberation Sans
-  （SIL Open Font License 1.1，[授權檔](resources/licenses/plot-font-OFL.txt)，也放在 `licenses` 資料夾）。
+- **零件資料：** 封裝、符號與 3D 模型來自 JLCEDA / EasyEDA 元件庫，經由 KiCad 內建匯入器轉換；搜尋索引由 [jlcparts](https://github.com/yaqwsx/jlcparts)（MIT）產生。KiCadD 與 LCSC、JLCPCB 或 EasyEDA 無任何關聯，下單前請務必對照 datasheet 確認封裝。
+- **授權：** GPL-3.0-or-later（與 KiCad 相同）。PDF 工具使用 [PDFium](https://pdfium.googlesource.com/pdfium/)（BSD-3-Clause / Apache-2.0，由 [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) 建置），圖表字型取自 Liberation Sans（[SIL OFL 1.1](resources/licenses/plot-font-OFL.txt)）。完整第三方授權檔皆隨各平台發行包放在 `licenses/` 目錄下。

@@ -31,7 +31,7 @@ Settings live in KiCad nightly's `10.99` folder, so an installed KiCad 9 / 10 is
 Register `kicadd-mcp --stdio` with your client. Claude Code:
 `claude mcp add kicadd -- <path>/kicadd-mcp --stdio`. On macOS the binary is
 `KiCadD.app/Contents/MacOS/kicadd-mcp`; on Linux, with the AppImage unpacked to `~/KiCadD`,
-`claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`.
+`claude mcp add kicadd -- ~/KiCadD/AppRun mcp --stdio`. Antigravity CLI: the same with `agy mcp add`.
 
 - **Co-pilot panel** (both editors, View → Panels): a log of agent edits and refused requests, and
   a **pause** switch (Ctrl+Alt+P). While paused, agent edits are refused; the agent can still read.
@@ -44,13 +44,13 @@ Register `kicadd-mcp --stdio` with your client. Claude Code:
 
 `skills/kicadd` teaches the agent how the 69 tools fit together: read before editing, set up a
 new board, review, place, route, find parts, prepare fabrication, undo. Copy the folder to
-`~/.claude/skills/` (Claude Code), or upload `kicadd-skill.zip` (Claude Desktop). For other
+`~/.claude/skills/` (Claude Code) or `~/.gemini/config/skills/` (Antigravity CLI), or upload `kicadd-skill.zip` (Claude Desktop). For other
 agents, paste `SKILL.md` into their rules. The tool list keeps descriptions short. The agent
 calls `tool_help {"name": "..."}` for the full description of one tool.
 
 ## 4. The 10.99 file format
 
-- Files are saved in the **KiCad nightly (10.99) format**, which KiCad 9 / 10 may not open.
+- Files are saved in the **KiCad nightly (10.99) format**, which KiCad 9 / 10 cannot open. Official KiCad 11 can (tested with RC1).
   **Use a copy of your project.**
 - Agent edits stay in memory until `save_board` / `sch_save`. `board_diff` shows what changed since the last save.
 - One project per server; `open_board` switches (headless). It refuses while there are unsaved changes.
