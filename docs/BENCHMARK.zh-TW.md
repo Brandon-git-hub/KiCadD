@@ -11,6 +11,11 @@ D 類功放、加速度計，70 × 50 mm。從空資料夾做到 Gerber、BOM �
 
 ## 結果
 
+![KiCadD 對照 Konnect 完整評測圖：八個項目的中位數與範圍](images/benchmark-full.zh-TW.svg)
+
+<details>
+<summary>展開數字表格</summary>
+
 三次的中位數，括號內是最低到最高。
 
 | | Opus 5.6＋KiCadD | Opus 5.6＋Konnect | Gemini 4 Neon＋KiCadD | Gemini 4 Neon＋Konnect |
@@ -25,12 +30,14 @@ D 類功放、加速度計，70 × 50 mm。從空資料夾做到 Gerber、BOM �
 | 和鄰近零件對齊 | 54 %（46–56） | 59 %（54–67） | 58 %（35–77） | 79 %（77–85） |
 | 電源腳到最近的電容（mm） | 1.0（0.9–1.6） | 0.9（0.6–1.0） | 1.7（1.4–1.8） | 2.9（2.5–4.6） |
 
+</details>
+
 - **12 塊板都通過**官方 KiCad 的 ERC 和 DRC，沒有錯誤。
 - **用 Opus 5.6 時，兩邊的板子差不多：** 六塊都符合規格，KiCadD 花的時間大約一半。
 - **用 Gemini 4 Neon 時，Konnect 的三塊都有不符規格的地方：** 三塊的 3.3 V 供電都經過 0.2 mm 的線，規格要求 0.5 mm；
   其中一塊的兩個內層還鋪銅到天線下方。
 - **Konnect 的零件排得比較整齊**，兩個 Agent 都是如此；用 Opus 5.6 時，它的電容也稍微近一點。
-- **表格沒有涵蓋全部：** 有兩塊板（兩個工具各一塊）的 microSD 有兩條線沒接上拉電阻。
+- **圖表沒有涵蓋全部：** 有兩塊板（兩個工具各一塊）的 microSD 有兩條線沒接上拉電阻。
   Konnect 六次都用了自動佈線（Freerouting）；KiCadD 沒有自動佈線，由 Agent 逐條佈線。
 
 ## 測試方式

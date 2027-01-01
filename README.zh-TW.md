@@ -151,7 +151,7 @@ agy mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio
 
 讓 Claude Opus 5.6（Claude Code）和 Gemini 4 Neon（Antigravity CLI）依同一頁規格，各用 KiCadD 與 [Konnect](https://github.com/mixelpixx/Konnect) 設計同一塊 4 層 ESP32-S3 板（每組 3 次，共 12 塊）。12 塊板全數通過官方 KiCad 的 ERC 與 DRC（0 錯誤）。
 
-![KiCadD 對照 Konnect 評測圖：耗時、輸出 token、失敗的工具呼叫與零件對齊比例](docs/images/benchmark.zh-TW.svg)
+![KiCadD 對照 Konnect 評測圖：耗時與輸出 token](docs/images/benchmark.zh-TW.svg)
 
 KiCadD 速度較快、消耗 token 較少；Konnect 的擺件排得較整齊。*測試版本為 KiCadD `beta.30` 對照 Konnect `0.26.0-rc.2`（2027-01-01，規格與評分皆由我們自行制定與執行；未在正式版重測；樣本數小且未實際製板）。* 完整數據、方法與限制見 **[docs/BENCHMARK.zh-TW.md](docs/BENCHMARK.zh-TW.md)**。
 
@@ -226,7 +226,8 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto ki
 
 </details>
 
-## 資料來源與授權
+## 致謝、資料來源與授權
 
+- **致謝：** 基於 [KiCad](https://www.kicad.org/) 建置；零件搜尋索引採用 [jlcparts](https://github.com/yaqwsx/jlcparts)（MIT）；感謝 [Konnect](https://github.com/mixelpixx/Konnect) 提供設計靈感並作為評測對照工具。
 - **零件資料：** 封裝、符號與 3D 模型來自 JLCEDA / EasyEDA 元件庫，經由 KiCad 內建匯入器轉換；搜尋索引由 [jlcparts](https://github.com/yaqwsx/jlcparts)（MIT）產生。KiCadD 與 LCSC、JLCPCB 或 EasyEDA 無任何關聯，下單前請務必對照 datasheet 確認封裝。
 - **授權：** GPL-3.0-or-later（與 KiCad 相同）。PDF 工具使用 [PDFium](https://pdfium.googlesource.com/pdfium/)（BSD-3-Clause / Apache-2.0，由 [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) 建置），圖表字型取自 Liberation Sans（[SIL OFL 1.1](resources/licenses/plot-font-OFL.txt)）。完整第三方授權檔皆隨各平台發行包放在 `licenses/` 目錄下。

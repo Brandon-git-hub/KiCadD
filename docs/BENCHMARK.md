@@ -12,6 +12,11 @@ Gerbers, BOM and placement file, with nobody answering questions.
 
 ## Results
 
+![KiCadD vs. Konnect, full benchmark: median and range of eight measures](images/benchmark-full.svg)
+
+<details>
+<summary>The numbers as a table</summary>
+
 Median of three runs, with the lowest and highest in brackets.
 
 | | Opus 5.6 + KiCadD | Opus 5.6 + Konnect | Gemini 4 Neon + KiCadD | Gemini 4 Neon + Konnect |
@@ -26,12 +31,14 @@ Median of three runs, with the lowest and highest in brackets.
 | Parts in line with a neighbour | 54 % (46–56) | 59 % (54–67) | 58 % (35–77) | 79 % (77–85) |
 | Supply pin to its nearest capacitor, mm | 1.0 (0.9–1.6) | 0.9 (0.6–1.0) | 1.7 (1.4–1.8) | 2.9 (2.5–4.6) |
 
+</details>
+
 - **Every board passed** the official KiCad's ERC and DRC with no error.
 - **With Opus 5.6 the boards were about equal:** all six met the spec. KiCadD took about half the time.
 - **With Gemini 4 Neon, the three Konnect boards missed the spec:** the 3.3 V path ran through 0.2 mm tracks where the
   spec asks for 0.5 mm (all three), and one had copper pours under the antenna on both inner layers.
 - **Konnect's boards were tidier** with both agents, and with Opus 5.6 its capacitors sat slightly closer.
-- **Not everything is in the table.** Two boards, one from each tool, left two microSD lines without pull-ups.
+- **Not everything is in the chart or the table.** Two boards, one from each tool, left two microSD lines without pull-ups.
   All six Konnect runs used its autorouter (Freerouting); KiCadD has none, so its agents laid each connection.
 
 ## How it was run

@@ -151,7 +151,7 @@ See **[docs/GUIDE.en.md](docs/GUIDE.en.md)** ([中文](docs/GUIDE.md)) for headl
 
 Claude Opus 5.6 (Claude Code) and Gemini 4 Neon (Antigravity CLI) each designed the same 4-layer ESP32-S3 board from a one-page spec, using KiCadD and [Konnect](https://github.com/mixelpixx/Konnect) (3 runs each, 12 boards total). All 12 passed official KiCad ERC and DRC with 0 errors.
 
-![KiCadD vs. Konnect benchmark: time, output tokens, failed tool calls, and parts aligned](docs/images/benchmark.svg)
+![KiCadD vs. Konnect benchmark: time and output tokens](docs/images/benchmark.svg)
 
 KiCadD finished faster with fewer tokens; Konnect produced tidier placement. *Tested with KiCadD `beta.30` vs. Konnect `0.26.0-rc.2` on 2027-01-01 (we wrote the spec and judged the boards ourselves; not re-run on this release; small sample, no boards fabricated).* Full data, method, and caveats: **[docs/BENCHMARK.md](docs/BENCHMARK.md)**.
 
@@ -226,7 +226,8 @@ protoc --python_out=KiCadD/client/kicadd_client/_pb --proto_path=KiCadD/proto ki
 
 </details>
 
-## Data and license
+## Credits, data and license
 
+- **Acknowledgements:** built on [KiCad](https://www.kicad.org/); part search powered by [jlcparts](https://github.com/yaqwsx/jlcparts) (MIT); thanks to [Konnect](https://github.com/mixelpixx/Konnect) for design inspiration and serving as a reference in our benchmark.
 - **Part data:** footprints, symbols, and 3D models come from the JLCEDA / EasyEDA library via KiCad's EasyEDA importer, and the search index is built from [jlcparts](https://github.com/yaqwsx/jlcparts) (MIT). KiCadD is not affiliated with LCSC, JLCPCB, or EasyEDA. Always double-check footprints against datasheets before ordering.
 - **License:** GPL-3.0-or-later, matching KiCad. PDF tools bundle [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD-3-Clause / Apache-2.0 via [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)), and chart lettering is derived from Liberation Sans ([SIL OFL 1.1](resources/licenses/plot-font-OFL.txt)). Full third-party license files ship inside each release package under `licenses/`.

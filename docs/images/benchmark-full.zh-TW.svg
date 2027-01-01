@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 670" width="900" height="670" role="img" aria-label="KiCadD 對照 Konnect — 4 層 ESP32-S3 評測（3 次中位數，細線為最小–最大範圍）" font-family="-apple-system,'Segoe UI','PingFang TC','Microsoft JhengHei','Noto Sans TC','Noto Sans CJK TC',sans-serif">
+<title>KiCadD 對照 Konnect — 4 層 ESP32-S3 評測（3 次中位數，細線為最小–最大範圍）</title>
+<rect width="900" height="670" rx="12" fill="#f6f8fa"/>
+<text x="28" y="34" text-anchor="start" font-size="16" font-weight="600" fill="#1f2328">KiCadD 對照 Konnect — 4 層 ESP32-S3 評測（3 次中位數，細線為最小–最大範圍）</text>
+<rect x="28" y="48" width="12" height="12" rx="2" fill="#0969da"/>
+<text x="46" y="59" text-anchor="start" font-size="13" font-weight="400" fill="#57606a">KiCadD (v0.1.0-beta.30)</text>
+<rect x="220" y="48" width="12" height="12" rx="2" fill="#9ea7b0"/>
+<text x="238" y="59" text-anchor="start" font-size="13" font-weight="400" fill="#57606a">Konnect (0.26.0-rc.2)</text>
+<rect x="28" y="76" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="42" y="100" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">耗時（分鐘）</text>
+<text x="426" y="100" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">越低越好</text>
+<text x="42" y="135" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="146" y="116" width="96.8" height="13" rx="2" fill="#0969da"/>
+<path d="M234.1 122.5H250.5M234.1 119.5v6M250.5 119.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="256.5" y="127" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">10.0</text>
+<rect x="146" y="133" width="195.5" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M318.3 139.5H351.2M318.3 136.5v6M351.2 136.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="357.2" y="144" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">20.2</text>
+<text x="42" y="177" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="146" y="158" width="86.2" height="13" rx="2" fill="#0969da"/>
+<path d="M231.2 164.5H242.8M231.2 161.5v6M242.8 161.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="248.8" y="169" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">8.9</text>
+<rect x="146" y="175" width="207.2" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M335.7 181.5H370.6M335.7 178.5v6M370.6 178.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="376.6" y="186" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">21.4</text>
+<rect x="460" y="76" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="474" y="100" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">輸出 token（千）</text>
+<text x="858" y="100" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">越低越好</text>
+<text x="474" y="135" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="578" y="116" width="131.6" height="13" rx="2" fill="#0969da"/>
+<path d="M700.0 122.5H723.2M700.0 119.5v6M723.2 119.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="729.2" y="127" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">68</text>
+<rect x="578" y="133" width="197.5" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M763.9 139.5H785.2M763.9 136.5v6M785.2 136.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="791.2" y="144" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">102</text>
+<text x="474" y="177" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="578" y="158" width="100.7" height="13" rx="2" fill="#0969da"/>
+<path d="M670.9 164.5H696.1M670.9 161.5v6M696.1 161.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="702.1" y="169" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">52</text>
+<rect x="578" y="175" width="216.8" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M781.3 181.5H800.6M781.3 178.5v6M800.6 178.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="806.6" y="186" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">112</text>
+<rect x="28" y="216" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="42" y="240" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">規格全部達成的次數（共 3 次）</text>
+<text x="426" y="240" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">越高越好</text>
+<text x="42" y="275" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="146" y="256" width="213.5" height="13" rx="2" fill="#0969da"/>
+<text x="365.5" y="267" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">3</text>
+<rect x="146" y="273" width="213.5" height="13" rx="2" fill="#9ea7b0"/>
+<text x="365.5" y="284" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">3</text>
+<text x="42" y="317" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="146" y="298" width="213.5" height="13" rx="2" fill="#0969da"/>
+<text x="365.5" y="309" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">3</text>
+<text x="152" y="326" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">0</text>
+<rect x="460" y="216" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="474" y="240" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">失敗的工具呼叫</text>
+<text x="858" y="240" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">越低越好</text>
+<text x="474" y="275" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="578" y="256" width="6.4" height="13" rx="2" fill="#0969da"/>
+<path d="M584.4 262.5H603.5M584.4 259.5v6M603.5 259.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="609.5" y="267" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">1</text>
+<rect x="578" y="273" width="63.7" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M635.3 279.5H648.1M635.3 276.5v6M648.1 276.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="654.1" y="284" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">10</text>
+<text x="474" y="317" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="578" y="298" width="25.5" height="13" rx="2" fill="#0969da"/>
+<path d="M590.7 304.5H711.7M590.7 301.5v6M711.7 301.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="717.7" y="309" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">4</text>
+<rect x="578" y="315" width="152.8" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M699.0 321.5H800.9M699.0 318.5v6M800.9 318.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="806.9" y="326" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">24</text>
+<rect x="28" y="356" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="42" y="380" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">零件對齊比例（%）</text>
+<text x="426" y="380" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">越高越好</text>
+<text x="42" y="415" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="146" y="396" width="130.7" height="13" rx="2" fill="#0969da"/>
+<path d="M257.3 402.5H281.5M257.3 399.5v6M281.5 399.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="287.5" y="407" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">54%</text>
+<rect x="146" y="413" width="142.8" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M276.7 419.5H308.1M276.7 416.5v6M308.1 416.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="314.1" y="424" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">59%</text>
+<text x="42" y="457" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="146" y="438" width="140.4" height="13" rx="2" fill="#0969da"/>
+<path d="M230.7 444.5H332.3M230.7 441.5v6M332.3 441.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="338.3" y="449" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">58%</text>
+<rect x="146" y="455" width="191.2" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M332.3 461.5H351.7M332.3 458.5v6M351.7 458.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="357.7" y="466" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">79%</text>
+<rect x="460" y="356" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="474" y="380" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">電源腳到最近的電容（mm）</text>
+<text x="858" y="380" text-anchor="end" font-size="11.5" font-weight="400" fill="#57606a">越低越好</text>
+<text x="474" y="415" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="578" y="396" width="48.4" height="13" rx="2" fill="#0969da"/>
+<path d="M621.6 402.5H655.4M621.6 399.5v6M655.4 399.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="661.4" y="407" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">1.0</text>
+<rect x="578" y="413" width="43.6" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M607.0 419.5H626.4M607.0 416.5v6M626.4 416.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="632.4" y="424" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">0.9</text>
+<text x="474" y="457" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="578" y="438" width="82.3" height="13" rx="2" fill="#0969da"/>
+<path d="M645.8 444.5H665.1M645.8 441.5v6M665.1 441.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="671.1" y="449" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">1.7</text>
+<rect x="578" y="455" width="140.4" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M699.0 461.5H800.6M699.0 458.5v6M800.6 458.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="806.6" y="466" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">2.9</text>
+<rect x="28" y="496" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="42" y="520" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">走線總長（mm）</text>
+<text x="42" y="555" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="146" y="536" width="116.0" height="13" rx="2" fill="#0969da"/>
+<path d="M239.8 542.5H279.7M239.8 539.5v6M279.7 539.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="285.7" y="547" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">537</text>
+<rect x="146" y="553" width="156.0" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M291.2 559.5H303.3M291.2 556.5v6M303.3 556.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="309.3" y="564" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">722</text>
+<text x="42" y="597" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="146" y="578" width="168.3" height="13" rx="2" fill="#0969da"/>
+<path d="M308.7 584.5H336.8M308.7 581.5v6M336.8 581.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="342.8" y="589" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">779</text>
+<rect x="146" y="595" width="202.2" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M340.7 601.5H367.5M340.7 598.5v6M367.5 598.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="373.5" y="606" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">936</text>
+<rect x="460" y="496" width="412" height="126" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="474" y="520" text-anchor="start" font-size="14" font-weight="600" fill="#1f2328">過孔數</text>
+<text x="474" y="555" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Opus 5.6</text>
+<rect x="578" y="536" width="96.8" height="13" rx="2" fill="#0969da"/>
+<path d="M672.4 542.5H678.0M672.4 539.5v6M678.0 539.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="684" y="547" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">120</text>
+<rect x="578" y="553" width="175.0" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M737.7 559.5H800.6M737.7 556.5v6M800.6 556.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="806.6" y="564" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">217</text>
+<text x="474" y="597" text-anchor="start" font-size="12" font-weight="500" fill="#1f2328">Gemini 4 Neon</text>
+<rect x="578" y="578" width="88.7" height="13" rx="2" fill="#0969da"/>
+<path d="M662.7 584.5H690.9M662.7 581.5v6M690.9 581.5v6" stroke="#053a7a" stroke-width="1.5" fill="none"/>
+<text x="696.9" y="589" text-anchor="start" font-size="11.5" font-weight="600" fill="#0969da">110</text>
+<rect x="578" y="595" width="87.1" height="13" rx="2" fill="#9ea7b0"/>
+<path d="M657.1 601.5H668.3M657.1 598.5v6M668.3 598.5v6" stroke="#424a53" stroke-width="1.5" fill="none"/>
+<text x="674.3" y="606" text-anchor="start" font-size="11.5" font-weight="500" fill="#57606a">108</text>
+<text x="450" y="650" text-anchor="middle" font-size="12.5" font-weight="500" fill="#1f2328">12 塊板 ERC/DRC 皆 0 錯誤，也都沒有未連線</text>
+</svg>
