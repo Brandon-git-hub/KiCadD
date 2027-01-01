@@ -1,7 +1,7 @@
-# KiCadD 使用說明（Beta）
+# KiCadD 使用說明
 
 KiCadD 是以 KiCad nightly（10.99）為基礎的精簡版，加上讓 Agent 透過 MCP 一起設計電路圖和 PCB 的服務。
-這份文件是 beta 的固定說明（[English](GUIDE.en.md)）；每一版的改動寫在 release notes。
+這份文件說明怎麼使用（[English](GUIDE.en.md)）；每一版的改動寫在 release notes。
 
 ## 1. 安裝
 
@@ -117,7 +117,7 @@ Linux（AppImage 解開到 `~/KiCadD`）：Claude Code 用 `claude mcp add kicad
 | 佈線（逐條） | `route`（一條線，可以指定經過點和換層位置）、`route_short`、`fanout`、`stitch_vias`、`teardrops`；`refill_zones` 加 `fix_thermals` 會替散熱連接不足的焊盤補短線或過孔，補不了的列出原因（不會把鋪銅改成實心連接）；`add_tracks` 寫入外部佈線器（或腳本）算好的走線和過孔：整批檢查，有違規就不寫入並列出全部，一次復原 |
 | 審查與出廠 | `audit`（去耦、電源、ESD、電流對線寬、電壓對間距、絲印、測試點、參考平面：跨分割、平面缺口、成排通孔造成的缺口、回流地孔；差分對 skew / 耦合間距 / 未耦合長度與等長群組（只檢查，不繞線）；電源軌 DC 壓降（鋪銅、走線、過孔的電阻網路，最差負載、損耗分佈、最忙過孔）；平行走線串擾初篩（同層間距小於 3H 的耦合長度）；沿線阻抗剖面（每段依線寬、層與上下實際的銅算 Z0 / 差分對 Zdiff，與目標阻抗比對）；不給門檻時只回總覽，門檻由 agent 依網路萬用字元指定 mm）、`run_drc`、`board_diff`、`silk_tidy`（重擺壓到焊盤或文字的編號，以及太遠、離別的零件更近的編號）、`board_render`（`marks` 標示熱點）、`export_fab`（先跑 DRC，再輸出 Gerber、鑽孔、BOM、CPL） |
 | 讀電路圖 PDF | 沒有設計檔也能讀別人的電路圖 PDF（任何 EDA 匯出的；不必開專案）：`pdf_open`（頁面、文字層、顏色各畫什麼）、`pdf_find`（找文字和它的位置）、`pdf_render`（把一塊區域畫成圖給 Agent 看）、`pdf_nets`（從圖面重建零件、腳位、網路，並列出要人工確認的地方）。這是依圖面重建，不是原始設計：有疑問先 `pdf_find` 找座標、再 `pdf_render` 放大看。掃描檔沒有文字層，只能看圖（沒有 OCR）；字型對應表壞掉的文字（常見於中文字型）會顯示成 `�` 並標註 |
-| 協同 | Agent 的每次修改都是編輯器的一筆提交，可以按 Ctrl+Z 撤回；Agent 也有自己的 `undo` / `redo` / `sch_undo` / `sch_redo`。你正在用互動工具（走線、畫線、對話框）時，Agent 的修改會被擋下。`batch` 一次跑多個工具。 |
+| 協同 | Agent 的每次修改都是編輯器的一筆提交，可以按 Ctrl+Z 撤回（改完有重新鋪銅的要按兩次：先收回鋪銅，再收回修改）；Agent 也有自己的 `undo` / `redo` / `sch_undo` / `sch_redo`。你正在用互動工具（走線、畫線、對話框）時，Agent 的修改會被擋下。`batch` 一次跑多個工具。 |
 
 **做不到（刻意不做或還沒做）**
 

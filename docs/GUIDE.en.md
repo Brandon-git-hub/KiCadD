@@ -1,4 +1,4 @@
-# KiCadD guide (beta)
+# KiCadD guide
 
 KiCadD is a trimmed build of KiCad nightly (10.99) with an MCP server, so an agent can design the
 schematic and the board with you. This page covers the basics; the full tool reference is
@@ -25,7 +25,7 @@ Settings live in KiCad nightly's `10.99` folder, so an installed KiCad 9 / 10 is
 
 | Mode | How | For |
 |---|---|---|
-| **Desktop** | Open the project, then the Schematic Editor and the PCB Editor. `kicadd-mcp` finds them on its own. | Working together: you watch, and Ctrl+Z undoes any agent edit |
+| **Desktop** | Open the project, then the Schematic Editor and the PCB Editor. `kicadd-mcp` finds them on its own. | Working together: you watch, and Ctrl+Z undoes any agent edit (one that refilled the zones takes two: the fill, then the edit) |
 | **Headless** | `kicad-cli api-server --socket <name> <board.kicad_pcb>`, then `kicadd-mcp --socket <name> --stdio` | Reviews, fabrication outputs, batch edits, CI |
 
 Register `kicadd-mcp --stdio` with your client. Claude Code:

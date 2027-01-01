@@ -495,7 +495,7 @@ jobs:
         with:
           name: kicadd-windows-x64-pdb
           path: pdb
-          retention-days: 14
+          retention-days: 90   # not in the release: kept here to read crash reports with
 
   release:
     needs: build
@@ -510,10 +510,6 @@ jobs:
         with:
           name: kicadd-windows-x64
           path: kicadd-windows-x64
-      - uses: actions/download-artifact@v4
-        with:
-          name: kicadd-windows-x64-pdb
-          path: kicadd-windows-x64-pdb
       - name: Zip and add to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -525,13 +521,5 @@ jobs:
           mkdir -p kicadd-windows-x64/share/kicadd/skills
           cp -r skills/kicadd kicadd-windows-x64/share/kicadd/skills/
           zip -qr -9 kicadd-windows-x64.zip kicadd-windows-x64
-          # debug symbols for crash reports, as a separate asset (release assets max out at 2 GiB)
-          zip -qr -9 kicadd-windows-x64-pdb.zip kicadd-windows-x64-pdb
-          assets=(kicadd-windows-x64.zip)
-          if [ "$(stat -c %s kicadd-windows-x64-pdb.zip)" -lt 2000000000 ]; then
-            assets+=(kicadd-windows-x64-pdb.zip)
-          else
-            echo "::warning::PDB zip is over 2 GB, not attached (it stays a workflow artifact for 14 days)"
-          fi
           # release.yml made the draft; the last platform up publishes it (beta.24)
-          ci/release_publish.sh windows "${assets[@]}"
+          ci/release_publish.sh windows kicadd-windows-x64.zip

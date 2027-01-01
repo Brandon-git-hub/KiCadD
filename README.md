@@ -6,8 +6,9 @@ English | [繁體中文](README.zh-TW.md)
 agent (Claude, Cursor, any MCP client) can draw the schematic, pick parts, place the board, route,
 check it and prepare fabrication files with you, in the same editors you use.
 
-- **Desktop co-editing.** Open your project in the KiCadD editors. Each agent edit is one ordinary
-  undo step (Ctrl+Z). A Co-pilot panel lists what the agent did and has a pause switch.
+- **Desktop co-editing.** Open your project in the KiCadD editors. Ctrl+Z takes an agent edit
+  back like your own; refilling the copper after it is a second step. A Co-pilot panel lists what the
+  agent did and has a pause switch.
 - **Headless.** Run it on a server with no display for reviews, fabrication outputs, batch edits
   and CI. A browser view shows the board and schematic live.
 - **69 tools.** They cover the schematic, LCSC / JLCPCB parts, placement, routing one connection
@@ -19,8 +20,8 @@ check it and prepare fabrication files with you, in the same editors you use.
 routed tracks, and finishes with ERC and DRC at 0 errors. About 96 seconds, played at 3x with the waits
 cut short. The left side is typeset from the session log: each MCP call and the first line of its reply.*
 
-> **Status: beta.** Files are saved in the KiCad nightly (10.99) format, which KiCad 9 / 10
-> releases may not open. **Try it on a copy of your project.**
+> **Before you start:** files are saved in the KiCad nightly (10.99) format. KiCad 9 and 10 may not
+> open them; the official KiCad 11.0 RC1 does. **Try it on a copy of your project first.**
 
 ## See it work
 
@@ -67,7 +68,7 @@ width 0.4: try a narrower width ...; in the way: track +1V1 (F.Cu) (at 128.75,11
 |---|---|
 | Schematic | Add parts by LCSC number or from your libraries, connect and wire, hierarchical sheets, ERC, annotate, PDF export |
 | Parts | Fetch an LCSC part (footprint, symbol, 3D model, stock, price); search by specification; match a BOM to LCSC numbers |
-| Board | Sync from the schematic, automatic placement (decoupling next to its IC, edge connectors facing out), net classes and JLCPCB rules, stackups, controlled impedance widths, zones |
+| Board | Sync from the schematic, automatic placement (decoupling next to its IC, edge connectors facing out), net classes and JLCPCB rules, stackups, controlled impedance widths, pours and keepouts |
 | Routing | `route` and `route_short` lay one connection at a time with KiCad's own router (shove, walkaround); fanout, via stitching, teardrops |
 | Checks | `audit`: decoupling, ESD, current against track width, voltage against clearance, return paths and plane splits, diff pair skew / gap, length matching, DC IR drop, crosstalk screen, impedance along the track, silkscreen. Plus DRC and a diff against the saved file |
 | Simulation | `simulate` (ngspice, models from part data), `pdn` (rail impedance with real mounting inductance), `reflection` (signal edges on the routed tracks) |
@@ -81,6 +82,22 @@ tuning are checked, not drawn: you tune them in the desktop editor with KiCad's 
 The agent gets numbers, not verdicts. A check returns measurements and an overview. It judges
 pass or fail only against limits the agent passes (e.g. `skew {"*USB*": 0.15}`). Replies are kept
 short to save tokens.
+
+## Compared with another tool
+
+Two agents designed the same 4-layer ESP32-S3 board from a one-page spec, with KiCadD and with
+[Konnect](https://github.com/mixelpixx/Konnect), three runs each. All twelve boards pass the official KiCad's ERC and DRC with no errors.
+
+| Median of 3 | Claude, KiCadD | Claude, Konnect | Gemini, KiCadD | Gemini, Konnect |
+|---|---|---|---|---|
+| Time, minutes | 10.0 | 20.2 | 8.9 | 21.4 |
+| Output tokens, thousands | 68 | 102 | 52 | 112 |
+| Runs with a spec item not met | 0 of 3 | 0 of 3 | 0 of 3 | 3 of 3 |
+| Parts in line with a neighbour | 54 % | 59 % | 58 % | 79 % |
+
+KiCadD was faster; Konnect's boards were tidier. We wrote the spec and judged the boards ourselves, three
+runs is a small sample, and no board was built. It was KiCadD beta.30 against Konnect 0.26.0-rc.2 on
+2027-01-01; this release was not tested again. Models, method, all numbers and limits: **[docs/BENCHMARK.md](docs/BENCHMARK.md)**.
 
 ## Install
 
@@ -126,9 +143,10 @@ More (headless use, the browser view, the Co-pilot panel): **[docs/GUIDE.en.md](
 - EasyEDA answers about 17 new parts in a few minutes, then refuses for about 2 minutes. KiCadD says when it
   asks again. Meanwhile it draws chip resistors, capacitors and LEDs itself, without a 3D model.
 - Footprints of LCSC parts come from EasyEDA. Their silkscreen line widths and style vary, so a board can
-  look uneven, and some lines fall below the DRC minimum silkscreen width (a warning). Copper and soldering
+  look uneven, and some lines are thinner than the fab rules' minimum (`audit` counts them; KiCad 11's DRC warns). Copper and soldering
   are not affected; use your own footprints where the look matters.
 - No STEP / GLB / STL export: there is no OpenCASCADE, and 3D models are VRML only. No ODB++ / IPC-2581.
+- The BOM has LCSC part numbers, not the manufacturer's (those are in the schematic's fields).
 - Removed from this build: the Python plugins, the Plugin and Content Manager, the simulator window.
 - Schematic PDFs: `pdf_nets` rebuilds a netlist from the drawing, and you check it against the
   picture; it is not the design. There is no OCR: a scanned PDF can only be rendered. Text whose

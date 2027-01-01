@@ -261,9 +261,11 @@ if( NOT KICADD_VERSION )
         execute_process( COMMAND git -C "${KICADD_DIR}" rev-parse --short=7 HEAD
                          OUTPUT_VARIABLE _kd_sha OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _kd_git )
         set( KICADD_VERSION "0.0.0-dev" )
-        file( STRINGS "${KICADD_DIR}/CHANGELOG.md" _kd_next REGEX "^## (alpha|beta|rc)\\.[0-9]+" LIMIT_COUNT 1 ENCODING UTF-8 )
+        file( STRINGS "${KICADD_DIR}/CHANGELOG.md" _kd_next REGEX "^## (v[0-9]+\\.|alpha\\.|beta\\.|rc\\.)[0-9]+" LIMIT_COUNT 1 ENCODING UTF-8 )
 
-        if( _kd_next MATCHES "^## ([a-z]+\\.[0-9]+)" )
+        if( _kd_next MATCHES "^## v([0-9]+\\.[0-9]+\\.[0-9]+)" )
+            set( KICADD_VERSION "${CMAKE_MATCH_1}-dev" )
+        elseif( _kd_next MATCHES "^## ([a-z]+\\.[0-9]+)" )
             set( KICADD_VERSION "0.1.0-${CMAKE_MATCH_1}-dev" )
         endif()
 
