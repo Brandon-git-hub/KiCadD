@@ -151,12 +151,7 @@ See **[docs/GUIDE.en.md](docs/GUIDE.en.md)** ([中文](docs/GUIDE.md)) for headl
 
 Claude Opus 5.6 (Claude Code) and Gemini 4 Neon (Antigravity CLI) each designed the same 4-layer ESP32-S3 board from a one-page spec, using KiCadD and [Konnect](https://github.com/mixelpixx/Konnect) (3 runs each, 12 boards total). All 12 passed official KiCad ERC and DRC with 0 errors.
 
-| Median of 3 | Opus 5.6 + KiCadD | Opus 5.6 + Konnect | Gemini 4 Neon + KiCadD | Gemini 4 Neon + Konnect |
-|---|---|---|---|---|
-| Time (min) | 10.0 | 20.2 | 8.9 | 21.4 |
-| Output tokens (k) | 68 | 102 | 52 | 112 |
-| Runs missing a spec item | 0 / 3 | 0 / 3 | 0 / 3 | 3 / 3 |
-| Parts aligned with a neighbor | 54 % | 59 % | 58 % | 79 % |
+![KiCadD vs. Konnect benchmark: time, output tokens, failed tool calls, and parts aligned](docs/images/benchmark.svg)
 
 KiCadD finished faster with fewer tokens; Konnect produced tidier placement. *Tested with KiCadD `beta.30` vs. Konnect `0.26.0-rc.2` on 2027-01-01 (we wrote the spec and judged the boards ourselves; not re-run on this release; small sample, no boards fabricated).* Full data, method, and caveats: **[docs/BENCHMARK.md](docs/BENCHMARK.md)**.
 

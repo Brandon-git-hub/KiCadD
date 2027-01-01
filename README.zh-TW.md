@@ -151,12 +151,7 @@ agy mcp add kicadd -- C:\KiCadD\bin\kicadd-mcp.exe --stdio
 
 讓 Claude Opus 5.6（Claude Code）和 Gemini 4 Neon（Antigravity CLI）依同一頁規格，各用 KiCadD 與 [Konnect](https://github.com/mixelpixx/Konnect) 設計同一塊 4 層 ESP32-S3 板（每組 3 次，共 12 塊）。12 塊板全數通過官方 KiCad 的 ERC 與 DRC（0 錯誤）。
 
-| 3 次中位數 | Opus 5.6＋KiCadD | Opus 5.6＋Konnect | Gemini 4 Neon＋KiCadD | Gemini 4 Neon＋Konnect |
-|---|---|---|---|---|
-| 時間（分） | 10.0 | 20.2 | 8.9 | 21.4 |
-| 輸出 token（千） | 68 | 102 | 52 | 112 |
-| 有規格項目未達成的次數 | 0 / 3 | 0 / 3 | 0 / 3 | 3 / 3 |
-| 和鄰近零件對齊比例 | 54 % | 59 % | 58 % | 79 % |
+![KiCadD 對照 Konnect 評測圖：耗時、輸出 token、失敗的工具呼叫與零件對齊比例](docs/images/benchmark.zh-TW.svg)
 
 KiCadD 速度較快、消耗 token 較少；Konnect 的擺件排得較整齊。*測試版本為 KiCadD `beta.30` 對照 Konnect `0.26.0-rc.2`（2027-01-01，規格與評分皆由我們自行制定與執行；未在正式版重測；樣本數小且未實際製板）。* 完整數據、方法與限制見 **[docs/BENCHMARK.zh-TW.md](docs/BENCHMARK.zh-TW.md)**。
 
