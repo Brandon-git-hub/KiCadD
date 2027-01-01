@@ -55,7 +55,7 @@ def small_board(path):
                 + f'(gr_rect (start 100 100) (end 140 130) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "{uuid.uuid4()}")))')
 
 
-def silk(a, env, kicadd_mcp, work):
+def silk(a, env, cli, kicadd_mcp, work):
     build = os.path.abspath(a.build)
     os.makedirs(os.path.join(work, "b"))
     pcb = os.path.join(work, "b", "b.kicad_pcb")
@@ -85,8 +85,8 @@ def silk(a, env, kicadd_mcp, work):
         g = re.search(r"over another part's outline: (\d+) \(DRC: silk_overlap\)", t)
         m.tool("save_board")
         out = os.path.join(work, "b", "drc.json")
-        subprocess.run([os.path.join(build, "kicad", "kicad-cli"), "pcb", "drc", "--severity-all", "--format", "json", "-o", out, pcb],
-                       env=dict(os.environ, KICAD_RUN_FROM_BUILD_DIR="1"), capture_output=True, check=False)
+        subprocess.run([cli, "pcb", "drc", "--severity-all", "--format", "json", "-o", out, pcb],
+                       env=env, capture_output=True, check=False)
         with open(out, encoding="utf-8") as f:
             rows = [[i["description"] for i in v["items"]] for v in json.load(f)["violations"] if v["type"] == "silk_overlap"]
         texts = {d for r in rows for d in r if "Reference" in d and sum("Reference" in x for x in r) == 1}
@@ -118,7 +118,7 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(os.path.join(a.kicad, "demos", "pic_programmer"), os.path.join(work, "p"))
     pcb = os.path.join(work, "p", "pic_programmer.kicad_pcb")
-    _, kicadd_mcp, env = binaries(os.path.abspath(a.build))
+    cli, kicadd_mcp, env = binaries(os.path.abspath(a.build))
     sock = os.path.join(work, "s.sock")
     server = Server(os.path.abspath(a.build), sock, pcb, env, os.path.join(work, "server.log"))
     check(server.start(), "api-server up")
@@ -207,7 +207,7 @@ def main():
         m.close()
         server.stop()
 
-    silk(a, env, kicadd_mcp, work)
+    silk(a, env, cli, kicadd_mcp, work)
     print("RESULT:", "PASS" if not FAILS else f"FAIL ({len(FAILS)})")
     return 1 if FAILS else 0
 
