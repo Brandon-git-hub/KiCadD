@@ -8,6 +8,7 @@
 #include "common/kicadd_events.h"
 
 #include <board_design_settings.h>
+#include <drc/drc_engine.h>
 #include <footprint.h>
 #include <pad.h>
 #include <pcb_track.h>
@@ -532,7 +533,40 @@ void RENDER_FEED::compactRemovals()
 
 void RENDER_FEED::OnBoardItemAdded( BOARD&, BOARD_ITEM* aItem ) { touch( aItem ); }
 void RENDER_FEED::OnBoardItemChanged( BOARD&, BOARD_ITEM* aItem ) { touch( aItem ); }
-void RENDER_FEED::OnBoardItemRemoved( BOARD&, BOARD_ITEM* aItem ) { remove( aItem ); }
+void RENDER_FEED::OnBoardItemRemoved( BOARD&, BOARD_ITEM* aItem )
+{
+    remove( aItem );
+    keepoutsGone( { aItem } );
+}
+
+
+void RENDER_FEED::keepoutsGone( const std::vector<BOARD_ITEM*>& aRemoved )
+{
+    const auto keepout = []( const BOARD_ITEM* aItem )
+    {
+        if( aItem->Type() == PCB_ZONE_T )
+            return static_cast<const ZONE*>( aItem )->GetIsRuleArea();
+
+        if( aItem->Type() != PCB_FOOTPRINT_T )
+            return false;
+
+        const ZONES& own = static_cast<const FOOTPRINT*>( aItem )->Zones();
+        return std::any_of( own.begin(), own.end(), []( const ZONE* z ) { return z->GetIsRuleArea(); } );
+    };
+
+    if( !m_board->GetDesignSettings().m_DRCEngine || std::none_of( aRemoved.begin(), aRemoved.end(), keepout ) )
+        return;
+
+    try
+    {
+        m_board->GetDesignSettings().m_DRCEngine->InitEngine( wxFileName( m_board->GetDesignRulesPath() ) );
+    }
+    catch( ... )
+    {
+        // a .kicad_dru that does not parse: run_drc reports it
+    }
+}
+
 
 void RENDER_FEED::OnBoardItemsAdded( BOARD&, std::vector<BOARD_ITEM*>& aItems )
 {
@@ -550,6 +584,8 @@ void RENDER_FEED::OnBoardItemsRemoved( BOARD&, std::vector<BOARD_ITEM*>& aItems 
 {
     for( BOARD_ITEM* item : aItems )
         remove( item );
+
+    keepoutsGone( aItems );
 }
 
 void RENDER_FEED::OnBoardCompositeUpdate( BOARD&, std::vector<BOARD_ITEM*>& aAdded,
@@ -564,6 +600,8 @@ void RENDER_FEED::OnBoardCompositeUpdate( BOARD&, std::vector<BOARD_ITEM*>& aAdd
 
     for( BOARD_ITEM* item : aChanged )
         touch( item );
+
+    keepoutsGone( aRemoved );
 }
 
 

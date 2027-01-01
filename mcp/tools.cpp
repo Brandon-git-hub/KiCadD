@@ -2405,7 +2405,9 @@ TOOL_RESULT setRules( IPC_CLIENT& aIpc, const json& aArgs )
             else if( key == "min_silk_text_height" )    c->set_min_silk_text_height( d );
             else if( key == "min_silk_text_thickness" ) c->set_min_silk_text_thickness( d );
             else
-                return error( "unknown constraint " + key );
+                return error( "unknown constraint " + key + "; the names: min_clearance, min_track_width, min_via_diameter, "
+                              "min_through_drill, min_annular_width, hole_clearance, hole_to_hole, copper_edge_clearance, "
+                              "min_silk_text_height, min_silk_text_thickness (mm)" );
         }
     }
 
@@ -2603,6 +2605,58 @@ TOOL_RESULT zonesTool( IPC_CLIENT& aIpc, const json& aArgs )
         z->set_name( c.value( "name", std::string() ) );
     }
 
+    if( aArgs.contains( "keepout" ) )
+    {
+        const json& k = aArgs["keepout"];
+        const char* form = "keepout: {rect: [x0, y0, x1, y1] | outline: [[x, y], ...], layers?, forbid?, name?} in mm";
+
+        if( !k.is_object() || k.contains( "rect" ) == k.contains( "outline" ) )
+            return error( form );
+
+        const auto number = []( const json& v ) { return v.is_number(); };
+        const json& at = k.contains( "rect" ) ? k["rect"] : k["outline"];
+        std::vector<std::pair<double, double>> pts;
+
+        if( !at.is_array() )
+            return error( form );
+
+        if( k.contains( "rect" ) )
+        {
+            if( at.size() != 4 || !std::all_of( at.begin(), at.end(), number ) )
+                return error( form );
+
+            const double x0 = at[0].get<double>(), y0 = at[1].get<double>(), x1 = at[2].get<double>(), y1 = at[3].get<double>();
+            pts = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+        }
+        else
+        {
+            for( const json& p : at )
+            {
+                if( !p.is_array() || p.size() != 2 || !std::all_of( p.begin(), p.end(), number ) )
+                    return error( form );
+
+                pts.emplace_back( p[0].get<double>(), p[1].get<double>() );
+            }
+        }
+
+        kb::ZoneKeepout* z = req.mutable_keepout();
+
+        for( auto [x, y] : pts )
+        {
+            kb::Point* pt = z->add_outline();
+            pt->set_x( toNm( x ) );
+            pt->set_y( toNm( y ) );
+        }
+
+        for( const std::string& l : getStrings( k, "layers" ) )
+            z->add_layers( l );
+
+        for( const std::string& f : getStrings( k, "forbid" ) )
+            z->add_forbid( f );
+
+        z->set_name( k.value( "name", std::string() ) );
+    }
+
     kb::ZonesResponse r;
     std::string       err;
 
@@ -2649,6 +2703,23 @@ TOOL_RESULT zonesTool( IPC_CLIENT& aIpc, const json& aArgs )
     }
 
     if( req.remove() )
+        return { t };
+
+    for( const kb::ZoneInfo& z : r.keepouts() )
+    {
+        std::string layers, forbids;
+
+        for( const std::string& l : z.layers() )
+            layers += ( layers.empty() ? "" : "," ) + l;
+
+        for( const std::string& f : z.forbids() )
+            forbids += ( forbids.empty() ? "no " : ", " ) + f;
+
+        t += "keepout " + z.id() + " " + layers + ( z.name().empty() ? "" : " \"" + z.name() + "\"" ) + ": "
+             + ( forbids.empty() ? "nothing forbidden (a rule area)" : forbids ) + "\n";
+    }
+
+    if( r.zones().empty() && r.keepouts_size() && aArgs.size() )
         return { t };
 
     t += std::to_string( r.zones_size() ) + " copper zone(s):";
@@ -5759,7 +5830,11 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                        "thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] "
                        "or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline \"board\": the zones "
                        "chosen (ids, nets, layers, all) take the board outline as it is now; an outline and settings may go in one call "
-                       "(board_outline / pcb_shapes do it for the zones that were the old outline). Each is one "
+                       "(board_outline / pcb_shapes do it for the zones that were the old outline). "
+                       "keepout {rect | outline, layers, forbid, name}: an area with no tracks, vias or pour (forbid: "
+                       "only some of them) on every copper layer or those given, e.g. under an antenna; pads and parts may be "
+                       "there. Routing, add_tracks, stitch_vias, the fill and DRC keep it. Listed with the "
+                       "zones; remove / outline take its id. Each is one "
                        "undoable edit, refilled afterwards unless refill=false.", json::object(),
                        [&aIpc]( const json& a ) { return zonesTool( aIpc, a ); }, "", std::vector<params::PARAM>{
                              params::Boolean( "all" ),
@@ -5777,13 +5852,21 @@ std::vector<TOOL> MakeTools( IPC_CLIENT& aIpc, bool aAllowLaunch )
                                  params::Array( "rect", params::Number( "" ), "[x0, y0, x1, y1] mm" ) },
                                  "{net, layers?, rect? | outline?, name?, priority?, clearance?, min_width?, connection?}" )
                                  .Doc( "a new zone (not together with nets / layers / ids / all)" ).Flat(),
-                             params::Strings( "ids", "from the list" ),
-                             params::Strings( "layers", "e.g. [\"F.Cu\", \"In1.Cu\"]" ),
+                             params::Strings( "ids" ).Doc( "from the list" ),
+                             params::Object( "keepout",
+                                 { params::Strings( "forbid", "default tracks, vias, pour" ),
+                                 params::Strings( "layers", "default all copper" ),
+                                 params::String( "name" ),
+                                 params::Array( "outline", params::Any( "", {} ), "[[x, y], ...] mm" ),
+                                 params::Array( "rect", params::Number( "" ), "[x0, y0, x1, y1] mm" ) },
+                                 "{rect | outline, layers?, forbid?, name?}" )
+                                 .Doc( "a new keepout" ).Flat(),
+                             params::Strings( "layers" ).Doc( "e.g. [\"F.Cu\", \"In1.Cu\"]" ),
                              params::Number( "min_width" ).Unit( "mm" ).Positive(),
                              params::Strings( "nets" ).Doc( "net names, e.g. [\"GND\", \"/USB_D+\"]" ),
                              params::Any( "outline", { "array", "string" }, "[[x, y], ...] mm, or \"board\"" ),
                              params::Integer( "priority" ).Range( 0 ),
-                             params::Array( "rect", params::Number( "" ), "its new outline, [x0, y0, x1, y1] mm" ),
+                             params::Array( "rect", params::Number( "" ), "new outline [x0, y0, x1, y1] mm" ),
                              params::Boolean( "refill" ),
                              params::Boolean( "remove", "delete the zones chosen" ),
                              params::Number( "thermal_gap" ).Unit( "mm" ).Range( 0 ),

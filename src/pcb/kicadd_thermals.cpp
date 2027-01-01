@@ -25,6 +25,8 @@
 #include <pcb_shape.h>
 #include <pcb_track.h>
 #include <zone.h>
+#include <convert_basic_shapes_to_polygon.h>
+#include <geometry/seg.h>
 #include <geometry/shape_line_chain.h>
 #include <geometry/shape_poly_set.h>
 
@@ -212,6 +214,71 @@ std::vector<STARVED> Find( BOARD* aBoard )
 }
 
 
+std::string OtherPourInWay( BOARD* aBoard, const PCB_TRACK* aTrack )
+{
+    const std::shared_ptr<DRC_ENGINE> engine = aBoard->GetDesignSettings().m_DRCEngine;
+    const bool                        via = aTrack->Type() == PCB_VIA_T;
+    const SEG                         seg( aTrack->GetStart(), aTrack->GetEnd() );
+    const int                         half = ( via ? static_cast<const PCB_VIA*>( aTrack )->GetWidth( F_Cu ) : aTrack->GetWidth() ) / 2;
+
+    for( ZONE* zone : aBoard->Zones() )
+    {
+        if( zone->GetIsRuleArea() || zone->IsTeardropArea() || zone->GetNetCode() == aTrack->GetNetCode() )
+            continue;
+
+        for( PCB_LAYER_ID layer : LSET( zone->GetLayerSet() & aTrack->GetLayerSet() & LSET::AllCuMask() ).Seq() )
+        {
+            if( !zone->HasFilledPolysForLayer( layer ) )
+                continue;
+
+            int clearance = zone->GetLocalClearance().value_or( 0 );
+
+            if( engine )
+                clearance = std::max( clearance, engine->EvalRules( CLEARANCE_CONSTRAINT, aTrack, zone, layer ).m_Value.Min() );
+
+            const std::shared_ptr<SHAPE_POLY_SET>& fill = zone->GetFilledPolysList( layer );
+            const int reach = half + std::max( clearance - 5000, 0 );   // 5 um: the fill's own rounding
+            bool      bad = false;
+
+            if( !fill->BBox( reach ).Intersects( BOX2I( seg.A, seg.B - seg.A ).Normalize().Inflate( 1 ) ) )
+                continue;
+
+            if( !via )
+            {
+                bad = fill->Collide( seg, reach );
+            }
+            else if( fill->Collide( seg.A, reach ) )
+            {
+                // a hole in a plane is what every via makes; a pour it parts, or leaves too thin, is not
+                SHAPE_POLY_SET hole;
+                TransformCircleToPolygon( hole, seg.A, reach + zone->GetMinThickness(), ARC_LOW_DEF, ERROR_OUTSIDE );
+                const double crumb = (double) zone->GetMinThickness() * zone->GetMinThickness();
+
+                for( int i = 0; i < fill->OutlineCount() && !bad; ++i )
+                {
+                    if( !fill->Outline( i ).BBox().Intersects( hole.BBox() ) )
+                        continue;
+
+                    SHAPE_POLY_SET rest( fill->Outline( i ) );
+                    rest.BooleanSubtract( hole );
+                    int pieces = 0;
+
+                    for( int k = 0; k < rest.OutlineCount(); ++k )
+                        pieces += std::abs( rest.Outline( k ).Area() ) > crumb;
+
+                    bad = pieces != 1;
+                }
+            }
+
+            if( bad )
+                return "the " + ( zone->GetNetCode() > 0 ? zone->GetNetname().ToStdString( wxConvUTF8 ) : std::string( "no-net" ) ) + " pour";
+        }
+    }
+
+    return std::string();
+}
+
+
 PLAN PlanTracks( BOARD* aBoard, const std::vector<STARVED>& aPads )
 {
     PLAN plan;
@@ -369,6 +436,20 @@ PLAN PlanTracks( BOARD* aBoard, const std::vector<STARVED>& aPads )
         }
     }
 
+    std::map<int, std::string> pours;   // by pad: what a track that breaks no rule would cut
+
+    for( OPTION& c : all )
+    {
+        if( c.bad )
+            continue;
+
+        c.by = OtherPourInWay( aBoard, c.track.get() );
+        c.bad = !c.by.empty();
+
+        if( c.bad )
+            pours.emplace( c.pad, c.by );
+    }
+
     std::set<int> taken;
 
     for( int n = 0; n < (int) aPads.size(); ++n )
@@ -422,6 +503,10 @@ PLAN PlanTracks( BOARD* aBoard, const std::vector<STARVED>& aPads )
             plan.why[n] = most == by.end() ? "room for " + std::to_string( chosen.size() ) + " of the " + std::to_string( lacking )
                                                      + " tracks it lacks"
                                            : "no room for a track to the pour: " + most->first + " in the way";
+
+            if( auto cut = pours.find( n ); cut != pours.end() && ( most == by.end() || most->first != cut->second ) )
+                plan.why[n] += ", and one would cut " + cut->second;
+
             continue;
         }
 

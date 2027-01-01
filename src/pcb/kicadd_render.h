@@ -52,6 +52,10 @@ private:
     /// The item a view tracks for aItem (pad -> footprint), or null if not rendered.
     static const BOARD_ITEM* trackedItem( const BOARD_ITEM* aItem );
 
+    /// The DRC engine's rules again when a keepout (or a part with one) left the board: it holds on
+    /// to each, and the editor's undo does not tell it
+    void keepoutsGone( const std::vector<BOARD_ITEM*>& aRemoved );
+
     void touch( const BOARD_ITEM* aItem );
     void remove( const BOARD_ITEM* aItem );
     void compactRemovals();

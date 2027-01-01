@@ -414,10 +414,30 @@ RESULT SESSION::PlaceVia( const VECTOR2I& aPos, int aNetCode, int aDiameter, int
     m.iface.added.push_back( std::move( v ) );
     m.measure( { raw }, out );
 
-    if( !out.drc.empty() )
+    // a keepout (the board's or a part's own): no clearance to measure, so looked at here
+    std::string keepout;
+    const auto  look = [&]( const ZONE* aZone )
+    {
+        if( keepout.empty() && aZone->GetIsRuleArea() && aZone->GetDoNotAllowVias()
+            && ( aZone->GetLayerSet() & raw->GetLayerSet() & LSET::AllCuMask() ).any()
+            && aZone->GetBoardOutline().Collide( aPos, aDiameter / 2 ) )
+            keepout = handle( aZone );
+    };
+
+    for( const ZONE* zone : m.board->Zones() )
+        look( zone );
+
+    for( const FOOTPRINT* fp : m.board->Footprints() )
+    {
+        for( const ZONE* zone : fp->Zones() )
+            look( zone );
+    }
+
+    if( !out.drc.empty() || !keepout.empty() )
     {
         std::erase_if( m.iface.added, [&]( const std::unique_ptr<PCB_TRACK>& a ) { return a.get() == raw; } );
-        out.error = "the via would break " + std::to_string( out.drc.size() ) + " rule(s)";
+        out.error = !keepout.empty() ? "the via would be in a " + keepout
+                                     : "the via would break " + std::to_string( out.drc.size() ) + " rule(s)";
         out.viaAt = aPos;
         out.viaDiameter = aDiameter;
         out.viaDrill = aDrill;
@@ -1166,9 +1186,13 @@ RESULT SESSION::Route( const REQUEST& aReq )
     // A rule the router does not keep (hole to hole, copper on a cut-out), or a strict route
     // that strays: take the route out of the session again, so it is neither drawn nor in the
     // way of the next ones
-    const bool strayed = aReq.strict && out.stray > 0;
+    const bool  strayed = aReq.strict && out.stray > 0;
+    std::string refused;
 
-    if( !out.drc.empty() || strayed )
+    for( size_t i = 0; i < mine.size() && refused.empty() && aReq.refuse; ++i )
+        refused = aReq.refuse( mine[i] );
+
+    if( !out.drc.empty() || strayed || !refused.empty() )
     {
         for( PCB_TRACK* t : mine )
         {
@@ -1183,6 +1207,8 @@ RESULT SESSION::Route( const REQUEST& aReq )
         if( !out.drc.empty() )
             out.error = "the route would break " + std::to_string( out.drc.size() ) + " rule(s) the router does not keep "
                         "(e.g. hole to hole); not kept";
+        else if( !refused.empty() )
+            out.error = refused;
         else
             out.error = "strict: the route leaves the way through the waypoints by " + mm( out.stray ) + " mm at "
                         + mm( out.strayAt->x ) + "," + mm( out.strayAt->y )

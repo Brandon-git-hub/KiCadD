@@ -234,7 +234,8 @@ jobs.
   never labels or wires). A block's box with its title: `{"add": [{"kind": "rect", "points":
   [[20, 20], [80, 60]]}, {"text": "POWER", "at": [22, 24], "size": 2}]}`; move them together
   with `area` + `move_by` (an area is on `sheet`, default the root). No file edit needed.
-- Hierarchy: `sch_add_sheet` with `ports`; on the parent connect `SheetName.PORT`.
+- Hierarchy: `sch_add_sheet` makes the sheet; `sch_connect` with `ports: ["VOUT"]` makes those
+  nets ports of the sheet their pins are on; on the parent connect `SheetName.VOUT`.
 - Repeated blocks (channels, phases, identical outputs): build the block once on its own sheet,
   then `sch_add_sheet {name: "CH2", file: "<that sheet's file>"}` for each copy. Every instance
   shares the parts, values, footprints and wiring; only references (numbered per instance) and
@@ -522,6 +523,9 @@ From a blank project, before placing parts:
    other keeps clear. A new zone inside a bigger one gets the higher priority by itself; an
    overlap at the same priority comes with a warning and the `zones ids=[...] priority=1`
    call that settles it.
+   Where no copper may be (under an antenna, a module's datasheet clearance): `zones
+   {"keepout": {"rect": [x0, y0, x1, y1]}}` before pouring and routing, every copper layer by
+   default. Pour over the whole board then: the fill, the router and DRC keep out of it.
 5. All of them are one `undo` each.
 6. After routing: `stitch_vias` (GND by default, 5 mm grid, also one via in each island of
    the pour that has none; `at: [[x, y], ...]` with `net`: vias just there, e.g. one a
@@ -732,7 +736,7 @@ length matching, dense escapes).
    with a starved thermal (DRC `starved_thermal`, too few spokes reach copper):
    `refill_zones {"fix_thermals": true}` puts a short track across the relief gap where the pour
    has no spoke, else a track to a via within 3 mm in the net's pour on another layer, for every
-   such pad, in one undo; nothing that breaks a rule. What it could not fix is listed with what is
+   such pad, in one undo; nothing that breaks a rule or cuts into another net's pour. What it could not fix is listed with what is
    in the way: move that, or ask the user before making the pour solid (`zones` connection solid
    is every pad of that pour, harder to solder by hand). By hand: `waypoints: [[x, y, "B.Cu"]]`
    through a via to the pour on that layer, or a short track from the pad into its own pour.

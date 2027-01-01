@@ -47,8 +47,14 @@ struct PLAN
 };
 
 /// Straight tracks, as wide as the pour's spokes, from each pad to its pour past the gap, where
-/// the pour has no spoke; none that breaks a rule.
+/// the pour has no spoke; none that breaks a rule or runs over another net's pour.
 PLAN PlanTracks( BOARD* aBoard, const std::vector<STARVED>& aPads );
+
+/// What aTrack (not on the board) would do to the pours of other nets, by the fills as they are:
+/// "the +3V3 pour" when a track runs over one, or a via cuts one in two or leaves less than its
+/// minimum width; empty when none. DRC has nothing to say about it: the refill goes round the
+/// track, and both halves may still be joined elsewhere (a thin way for the current).
+std::string OtherPourInWay( BOARD* aBoard, const PCB_TRACK* aTrack );
 
 /// How far past the pad's edge a track may go
 constexpr int REACH = 2000000;

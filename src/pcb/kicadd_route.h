@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -50,6 +51,9 @@ struct REQUEST
     int                   width = 0;                 ///< 0: the net class's / rules' width
     PCB_LAYER_ID          endViaTo = UNDEFINED_LAYER;   ///< end in a via down to this layer (fanout)
     bool                  strict = false;   ///< refuse a route that strays off the box between its points
+    /// the caller's own say over the finished route, one call per new track / via: what is wrong
+    /// with it, or empty. Anything said and the route is not kept.
+    std::function<std::string( const PCB_TRACK* )> refuse;
 };
 
 

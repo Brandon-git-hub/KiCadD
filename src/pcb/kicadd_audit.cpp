@@ -755,6 +755,36 @@ void checkSilk( BOARD& aBoard, BoardAuditResponse& aOut )
         finding( aOut, "silk", "info", "silkscreen lines over exposed pads (clipped by the fab): " + list, lineRefs );
     }
 
+    // lines thinner than the board's minimum stroke: KiCad 11's DRC lists each as line_width; this
+    // one has no such check. Told once, no fault of the layout (most are the library's 0.12 mm)
+    const int             least = aBoard.GetDesignSettings().m_MinSilkTextThickness;
+    int                   thin = 0, thinnest = least;
+    std::set<std::string> thinOf;
+
+    for( const SILK& s : silk )
+    {
+        if( s.text || s.item->Type() != PCB_SHAPE_T )
+            continue;
+
+        const int width = static_cast<PCB_SHAPE*>( s.item )->GetWidth();
+
+        if( width <= 0 || width >= least )
+            continue;
+
+        ++thin;
+        thinnest = std::min( thinnest, width );
+        thinOf.insert( s.owner.empty() ? std::string( "board" ) : s.owner );
+    }
+
+    if( thin )
+    {
+        char width[96];
+        std::snprintf( width, sizeof( width ), "%.3g mm (the thinnest %.3g mm)", least / 1e6, thinnest / 1e6 );
+        finding( aOut, "silk", "info", std::to_string( thin ) + " silkscreen line(s) of " + std::to_string( thinOf.size() )
+                 + " part(s) thinner than the board's minimum stroke " + width
+                 + ": they may print faint; KiCad 11's DRC lists each (line_width), this DRC does not" );
+    }
+
     // references over each other
     int overlaps = 0;
 

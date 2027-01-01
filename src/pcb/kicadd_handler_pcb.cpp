@@ -1279,6 +1279,28 @@ NETINFO_ITEM* KICADD_HANDLER_PCB::netFor( const wxString& aName, BOARD_COMMIT& a
 }
 
 
+void KICADD_HANDLER_PCB::keepoutsChanged()
+{
+    BOARD* b = board();
+
+    // The DRC engine makes a rule of every keepout when it starts and holds on to the zone: one
+    // made since is not checked, one removed since is a pointer to nothing
+    if( !b || !b->GetDesignSettings().m_DRCEngine )
+        return;
+
+    feed();   // it listens for one the editor's own undo takes out
+
+    try
+    {
+        b->GetDesignSettings().m_DRCEngine->InitEngine( wxFileName( b->GetDesignRulesPath() ) );
+    }
+    catch( ... )
+    {
+        // a .kicad_dru that does not parse: run_drc reports it
+    }
+}
+
+
 void KICADD_HANDLER_PCB::settleNewNets()
 {
     BOARD* b = board();
@@ -5498,7 +5520,8 @@ HANDLER_RESULT<FixThermalsResponse> KICADD_HANDLER_PCB::handleFixThermals( const
                 const VECTOR2I  at = s.pad->ShapePos( s.layer );
 
                 auto wanted = [&]( const VECTOR2I& aPos ) { return pourAt( s, aPos ) != UNDEFINED_LAYER; };
-                bool any = false;
+                bool        any = false;
+                std::string cut;   // the other net's pour a track or via there would part
 
                 for( const VIA_SPOTS::SPOT& spot : findViaSpots( b, session, at, RADIUS, s.pad, dia, drill, 8, 6000, wanted ).spots )
                 {
@@ -5511,6 +5534,15 @@ HANDLER_RESULT<FixThermalsResponse> KICADD_HANDLER_PCB::handleFixThermals( const
                     r.layer = s.layer;
                     r.endViaTo = pourAt( s, spot.pos );
                     r.strict = true;
+                    r.refuse = [&]( const PCB_TRACK* aTrack )
+                    {
+                        const std::string pour = kicadd::thermals::OtherPourInWay( b, aTrack );
+
+                        if( !pour.empty() )
+                            cut = pour;
+
+                        return pour;
+                    };
                     applyNecks( b, r, false );
                     const kicadd::route::RESULT res = session.Route( r );
 
@@ -5526,8 +5558,9 @@ HANDLER_RESULT<FixThermalsResponse> KICADD_HANDLER_PCB::handleFixThermals( const
                 }
 
                 if( !p->via() )
-                    p->set_why( p->why() + ( any ? "; no way for a track to a via within 3 mm"
-                                                 : "; no free spot for a via into the net's pour on another layer within 3 mm" ) );
+                    p->set_why( p->why() + ( !cut.empty() ? "; a via within 3 mm would cut " + cut
+                                             : any ? std::string( "; no way for a track to a via within 3 mm" )
+                                                   : std::string( "; no free spot for a via into the net's pour on another layer within 3 mm" ) ) );
             }
 
             if( vias )
@@ -7200,6 +7233,24 @@ bool KICADD_HANDLER_PCB::applyHistory( const HISTORY_ENTRY& aEntry, bool aUndo, 
 
     aOut.set_changed( aOut.changed() + (int) swapping.size() );
 
+    // a keepout put back, taken out or reshaped (a part's own too): looked at before the deletes below
+    const auto keepout = []( const BOARD_ITEM* aItem )
+    { return aItem->Type() == PCB_ZONE_T && static_cast<const ZONE*>( aItem )->GetIsRuleArea(); };
+    const auto ownKeepout = [&]( const FOOTPRINT* aFp )
+    { return std::any_of( aFp->Zones().begin(), aFp->Zones().end(), keepout ); };
+
+    bool keepouts = std::any_of( itemRemove.begin(), itemRemove.end(), keepout )
+                    || std::any_of( removing.begin(), removing.end(), ownKeepout );
+
+    for( const HISTORY_ENTRY::ITEM_SNAPSHOT* snap : itemAdd )
+        keepouts = keepouts || keepout( snap->item.get() );
+
+    for( const auto& [item, snap] : itemSwap )
+        keepouts = keepouts || keepout( item );
+
+    for( const auto& [fp, snap] : swapping )
+        keepouts = keepouts || ownKeepout( fp );
+
     // The snapshots stay in the history (undo/redo can repeat). Headless, the board copies we
     // just removed are referenced by nothing and ours to delete. In the desktop editor its undo
     // list owns them (Ctrl+Z puts that very object back): deleting them there would leave the
@@ -7218,6 +7269,9 @@ bool KICADD_HANDLER_PCB::applyHistory( const HISTORY_ENTRY& aEntry, bool aUndo, 
         for( BOARD_ITEM* item : itemRemove )
             delete item;
     }
+
+    if( keepouts )
+        keepoutsChanged();
 
     aOut.set_tracks_removed( (int) trackRemove.size() );
     return true;
@@ -10329,6 +10383,9 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
 
     auto bad = [&]( const std::string& aMsg ) { return tl::unexpected( makeError( ApiStatusCode::AS_BAD_REQUEST, aMsg ) ); };
 
+    if( req.has_keepout() && ( change || chosen || req.has_create() || req.remove() || req.outline_size() || req.outline_board() ) )
+        return bad( "keepout makes a new keepout: nothing else in the same call" );
+
     if( change && !chosen )
         return bad( "which zones: nets, layers, ids or all=true" );
 
@@ -10342,11 +10399,21 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
         return bad( "connection is solid, thermal, none or thermal_tht" );
 
     std::vector<ZONE*> zones;
+    std::vector<ZONE*> keepouts;   // only by their ids: nets, layers and all mean pours
 
     for( ZONE* zone : b->Zones() )
     {
-        if( zone->GetIsRuleArea() || zone->IsTeardropArea() )
+        if( zone->IsTeardropArea() )
             continue;
+
+        if( zone->GetIsRuleArea() )
+        {
+            if( !chosen || std::any_of( req.ids().begin(), req.ids().end(), [&]( const std::string& id )
+                                        { return !id.empty() && zone->m_Uuid.AsStdString().rfind( id, 0 ) == 0; } ) )
+                keepouts.push_back( zone );
+
+            continue;
+        }
 
         bool take = req.all() || !chosen;
 
@@ -10363,8 +10430,17 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
             zones.push_back( zone );
     }
 
+    if( chosen && !keepouts.empty() && ( change || req.outline_board() ) )
+        return bad( keepouts.front()->m_Uuid.AsStdString().substr( 0, 8 ) + " is a keepout: it can get a new outline or be removed, no settings" );
+
     if( change && zones.empty() )
         return bad( "no copper zone matches" );
+
+    // remove and outline take a keepout like any other zone
+    const bool keepoutEdit = chosen && !keepouts.empty() && ( req.remove() || req.outline_size() > 0 );
+
+    if( keepoutEdit )
+        zones.insert( zones.end(), keepouts.begin(), keepouts.end() );
 
     ZonesResponse out;
 
@@ -10373,8 +10449,29 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
     {
         auto mmOf = []( int aNm ) { return aNm / 1e6; };
 
+        for( ZONE* zone : keepouts )
+        {
+            ZoneInfo* z = out.add_keepouts();
+            z->set_id( zone->m_Uuid.AsStdString() );
+            z->set_name( zone->GetZoneName().ToStdString( wxConvUTF8 ) );
+
+            for( PCB_LAYER_ID layer : LSET( zone->GetLayerSet() & LSET::AllCuMask() ).Seq() )
+                z->add_layers( LSET::Name( layer ).ToStdString() );
+
+            for( auto [no, what] : { std::pair{ zone->GetDoNotAllowTracks(), "tracks" }, std::pair{ zone->GetDoNotAllowVias(), "vias" },
+                                     std::pair{ zone->GetDoNotAllowZoneFills(), "pour" }, std::pair{ zone->GetDoNotAllowPads(), "pads" },
+                                     std::pair{ zone->GetDoNotAllowFootprints(), "footprints" } } )
+            {
+                if( no )
+                    z->add_forbids( what );
+            }
+        }
+
         for( ZONE* zone : zones )
         {
+            if( zone->GetIsRuleArea() )
+                continue;
+
             ZoneInfo* z = out.add_zones();
             z->set_id( zone->m_Uuid.AsStdString() );   // older files have ids that differ only at the end
             z->set_name( zone->GetZoneName().ToStdString() );
@@ -10448,7 +10545,7 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
         MoveResponse  ignored;
         auto          what = [&]( const ZONE* z )
         {
-            return z->GetNetname().ToStdString() + " on "
+            return ( z->GetIsRuleArea() ? std::string( "keepout" ) : z->GetNetname().ToStdString() ) + " on "
                    + ( z->GetLayerSet().count() == 1 ? LSET::Name( z->GetLayerSet().Seq().front() ).ToStdString()
                                                      : std::to_string( z->GetLayerSet().count() ) + " layers" );
         };
@@ -10469,6 +10566,9 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
                         return std::vector<KIID>();
                     },
                     wxString::FromUTF8( "Agent: " + entry.label ), ignored );
+
+            if( keepoutEdit )
+                keepoutsChanged();
 
             out.set_history_label( entry.label );
             out.set_changed( (int) zones.size() );
@@ -10555,13 +10655,36 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
                 },
                 wxString::FromUTF8( "Agent: " + entry.label ), ignored );
 
+        if( keepoutEdit )
+            keepoutsChanged();
+
         entry.itemsChanged.emplace_back( std::move( before ), snapshotItem( zone ) );
         out.set_history_label( entry.label );
         out.set_changed( 1 );
         record( std::move( entry ) );
     }
 
-    if( req.has_create() )
+    if( req.has_keepout() )
+    {
+        if( std::optional<ApiResponseStatus> wait = busy() )
+            return tl::unexpected( *wait );
+
+        std::string              err, label;
+        std::vector<std::string> notes;
+        ZONE*                    zone = createKeepout( req.keepout(), err, label, notes );
+
+        if( !zone )
+            return bad( err );
+
+        for( const std::string& n : notes )
+            out.add_notes( n );
+
+        zones.clear();
+        keepouts = { zone };
+        out.set_history_label( label );
+        out.set_changed( 1 );
+    }
+    else if( req.has_create() )
     {
         if( change || chosen )
             return bad( "create makes a new zone: give its settings inside create, not the zones to change" );
@@ -10580,6 +10703,7 @@ HANDLER_RESULT<ZonesResponse> KICADD_HANDLER_PCB::handleZones( const HANDLER_CON
             out.add_notes( n );
 
         zones = { zone };
+        keepouts.clear();
         out.set_history_label( label );
         out.set_changed( 1 );
     }
@@ -10862,6 +10986,135 @@ ZONE* KICADD_HANDLER_PCB::createZone( const ZoneCreate& aReq, std::string& aErro
                 return std::vector<KIID>();
             },
             wxString::FromUTF8( "Agent: " + aLabel ), ignored );
+
+    HISTORY_ENTRY entry;
+    entry.label = aLabel;
+    entry.itemsAdded.push_back( snapshotItem( zone ) );
+    record( std::move( entry ) );
+    return zone;
+}
+
+
+ZONE* KICADD_HANDLER_PCB::createKeepout( const ZoneKeepout& aReq, std::string& aError, std::string& aLabel,
+                                         std::vector<std::string>& aNotes )
+{
+    BOARD*     b = board();
+    const LSET copper = b->GetEnabledLayers() & LSET::AllCuMask();
+    LSET       layers;
+
+    for( const std::string& l : aReq.layers() )
+    {
+        const int id = l == "all" ? -1 : (int) b->GetLayerID( wxString::FromUTF8( l ) );
+
+        if( l == "all" )
+        {
+            layers |= copper;
+        }
+        else if( id < 0 || !copper.Contains( ToLAYER_ID( id ) ) )
+        {
+            aError = "no copper layer " + l + " on this board";
+            return nullptr;
+        }
+        else
+        {
+            layers.set( ToLAYER_ID( id ) );
+        }
+    }
+
+    if( aReq.layers().empty() )
+        layers = copper;
+
+    bool tracks = aReq.forbid().empty(), vias = tracks, pour = tracks;
+
+    for( const std::string& f : aReq.forbid() )
+    {
+        if( f == "tracks" )     tracks = true;
+        else if( f == "vias" )  vias = true;
+        else if( f == "pour" )  pour = true;
+        else
+        {
+            aError = "keepout.forbid: tracks, vias, pour (default all three)";
+            return nullptr;
+        }
+    }
+
+    SHAPE_LINE_CHAIN chain;
+
+    for( const Point& p : aReq.outline() )
+        chain.Append( VECTOR2I( p.x(), p.y() ) );
+
+    chain.SetClosed( true );
+
+    if( chain.PointCount() >= 4 && chain.SelfIntersecting() )
+    {
+        aError = "keepout.outline crosses itself";
+        return nullptr;
+    }
+
+    if( chain.PointCount() < 3 || std::abs( chain.Area() ) < 1e10 )   // 0.01 mm^2
+    {
+        aError = "keepout: rect [x0, y0, x1, y1] or outline [[x, y], ...] (3 points or more) in mm";
+        return nullptr;
+    }
+
+    ZONE* zone = new ZONE( b );
+    zone->SetIsRuleArea( true );
+    zone->SetDoNotAllowTracks( tracks );
+    zone->SetDoNotAllowVias( vias );
+    zone->SetDoNotAllowZoneFills( pour );
+    zone->SetDoNotAllowPads( false );
+    zone->SetDoNotAllowFootprints( false );
+    zone->SetLayerSet( layers );
+    zone->Outline()->RemoveAllContours();
+    zone->Outline()->AddOutline( chain );
+    zone->SetHatchStyle( ZONE_BORDER_DISPLAY_STYLE::DIAGONAL_EDGE );
+
+    if( !aReq.name().empty() )
+        zone->SetZoneName( wxString::FromUTF8( aReq.name() ) );
+
+    std::string layerNames;
+
+    for( PCB_LAYER_ID l : layers.Seq() )
+        layerNames += ( layerNames.empty() ? "" : "+" ) + LSET::Name( l ).ToStdString();
+
+    aLabel = "new keepout" + ( aReq.name().empty() ? std::string() : " " + aReq.name() ) + " on " + layerNames;
+
+    // what is in it already: kept, DRC lists it
+    SHAPE_POLY_SET area( chain );
+    int            nTracks = 0, nVias = 0;
+
+    for( PCB_TRACK* t : b->Tracks() )
+    {
+        const bool via = t->Type() == PCB_VIA_T;
+
+        if( !( via ? vias : tracks ) )
+            continue;
+
+        for( PCB_LAYER_ID l : LSET( t->GetLayerSet() & layers ).Seq() )
+        {
+            if( area.Collide( t->GetEffectiveShape( l ).get(), 0 ) )
+            {
+                ( via ? nVias : nTracks )++;
+                break;
+            }
+        }
+    }
+
+    if( nTracks + nVias > 0 )
+    {
+        aNotes.push_back( "warning: " + std::to_string( nTracks ) + " track(s) and " + std::to_string( nVias )
+                          + " via(s) are in it already: left there, run_drc lists them (allowed_items)" );
+    }
+
+    MoveResponse ignored;
+    runCommit(
+            [&]( BOARD_COMMIT& aCommit )
+            {
+                aCommit.Add( zone );
+                return std::vector<KIID>();
+            },
+            wxString::FromUTF8( "Agent: " + aLabel ), ignored );
+    keepoutsChanged();
 
     HISTORY_ENTRY entry;
     entry.label = aLabel;

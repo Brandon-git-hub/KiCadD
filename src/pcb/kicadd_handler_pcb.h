@@ -98,6 +98,12 @@ private:
     handleZones( const HANDLER_CONTEXT<kicadd::board::Zones>& aCtx );
 
     /// zones create: the new zone, on the board (one undoable edit); null: aError
+    /// The DRC engine's keepout rules made again: after a keepout was added, removed or changed
+    void keepoutsChanged();
+
+    ZONE* createKeepout( const kicadd::board::ZoneKeepout& aReq, std::string& aError, std::string& aLabel,
+                         std::vector<std::string>& aNotes );
+
     ZONE* createZone( const kicadd::board::ZoneCreate& aReq, std::string& aError, std::string& aLabel,
                       std::vector<std::string>& aNotes );
 

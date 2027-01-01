@@ -1019,6 +1019,7 @@ message ZoneInfo
   double thermal_gap   = 9;
   double thermal_spoke = 10;
   bool   filled        = 11;
+  repeated string forbids = 12;   // a keepout's: tracks, vias, pour, pads, footprints
 }
 
 message Zones
@@ -1037,6 +1038,17 @@ message Zones
   bool            remove        = 12;   // delete the zones chosen (one undoable edit)
   repeated Point  outline       = 13;   // nm: the one zone chosen gets this outline (one undoable edit)
   bool            outline_board = 14;   // beta.23: the zones chosen get the board outline (its biggest piece), settings kept
+  ZoneKeepout     keepout       = 15;   // a new keepout (rule area) instead, one undoable edit
+}
+
+// Zones.keepout: where no track, via or pour may go (an antenna's clearance, say). Pads and parts
+// may. KiCad's own rule area: the router, the checks of new tracks and vias, DRC and the fill keep it.
+message ZoneKeepout
+{
+  repeated string layers  = 1;   // empty or "all": every copper layer
+  repeated Point  outline = 2;   // nm
+  repeated string forbid  = 3;   // tracks, vias, pour; empty: all three
+  string          name    = 4;
 }
 
 // Zones.create: a new copper zone (a pour), filled afterwards by kicadd-mcp. outline: the board
@@ -1060,6 +1072,7 @@ message ZonesResponse
   int32  changed           = 3;
   repeated string notes    = 4;   // create: the priority chosen; zones of other nets it overlaps at
                                   // the same priority
+  repeated ZoneInfo keepouts = 5;   // listed when nothing was chosen, or by ids; not among zones
 }
 
 // Controlled impedance from the board's stackup (nothing changes; set_rules impedance /

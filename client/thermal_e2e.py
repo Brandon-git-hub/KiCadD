@@ -8,6 +8,10 @@ A tiny board, GND poured on F.Cu and on part of B.Cu, pads with one spoke of the
   U3  the corners taken too, GND below       a via beside it
   U4  as U3, no GND below                    nothing; the reason and what is in the way
   U6  VCC, its other layer's pour is not under its own: a via, but DRC still lists the pad (said)
+Two more on a board of their own, a strip of a VCC pour beside the GND pad (B2, 2027-01-01: the short track
+cut the 3.3 V pour in two and DRC had nothing to say):
+  U1  the strip 0.4 mm wide, GND past it: no track over it, a via on the pad's other side; VCC stays one piece
+  U2  the same without GND below: nothing added, the VCC pour named
 One undo for all of it, no new DRC, nothing added by a second run, the pour's connection kept.
 Then demo boards, more spokes asked by a rule: as many starved thermals found as KiCad's DRC
 reports, fewer after, no other violation more.
@@ -135,6 +139,39 @@ def main():
         mcp.tool("zones", {"nets": ["GND", "VCC"], "connection": "solid"})
         err, t = mcp.tool("refill_zones", {"fix_thermals": True})
         check(not err and head(t).endswith("; no starved thermals"), "a solid pour: none: " + head(t))
+    finally:
+        mcp.close()
+        server.stop()
+
+    print("[another net's pour in the way]")
+    pcb2 = os.path.join(work, "strip.kicad_pcb")
+    walls = dots(SIDES[:2] + CORNERS[:2] + [(0.8, -0.9), (0.8, 0.9)])
+    tiny_board.write(pcb2, [
+        ("U1", (100, 90), "F", [GND] + walls + [("20", (1.4, -5), (0.4, 0.4), "VCC"), ("21", (1.4, 5), (0.4, 0.4), "VCC")]),
+        ("U2", (100, 110), "F", [GND] + walls + [("20", (1.4, -5), (0.4, 0.4), "VCC"), ("21", (1.4, 5), (0.4, 0.4), "VCC")]),
+    ])
+    server, mcp = session(pcb2, "strip")
+
+    def vcc():
+        """pieces of the VCC pour's copper on F.Cu"""
+        mcp.tool("save_board")
+        s = open(pcb2, encoding="utf-8").read()
+        return [len(re.findall(r"\(filled_polygon", z)) for z in re.findall(r"\n\t\(zone\n(.*?)\n\t\)", s, re.S) if '"VCC"' in z]
+
+    try:
+        for y, below in ((90, True), (110, False)):
+            mcp.tool("zones", {"create": {"net": "GND", "layers": ["F.Cu"], "rect": [92, y - 8, 108, y + 8]}})
+            mcp.tool("zones", {"create": {"net": "VCC", "layers": ["F.Cu"], "rect": [101.2, y - 6, 101.6, y + 6], "priority": 5, "connection": "solid",
+                                          "clearance": 0.2}})
+            if below:
+                mcp.tool("zones", {"create": {"net": "GND", "layers": ["B.Cu"], "rect": [92, y - 8, 108, y + 8]}})
+        err, t = mcp.tool("run_drc")
+        check(vcc() == [1, 1] and drc_kinds(t).get("starved_thermal") == 2, f"two starved pads, each strip one piece: {vcc()} {drc_kinds(t)}")
+        err, t = mcp.tool("refill_zones", {"fix_thermals": True})
+        print("       " + "\n       ".join(t.splitlines()))
+        check(vcc() == [1, 1], f"each strip still one piece: {vcc()}")
+        check(any("via to B.Cu" in r for r in rows(t, "U1")), "U1: a via instead")
+        check(any("VCC pour" in r for r in rows(t, "U2")), "U2: left, the VCC pour named")
     finally:
         mcp.close()
         server.stop()

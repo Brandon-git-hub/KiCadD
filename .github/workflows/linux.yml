@@ -48,6 +48,7 @@ on:
       - 'client/via_e2e.py'
       - 'client/tracks_e2e.py'
       - 'client/decap_e2e.py'
+      - 'client/keepout_e2e.py'
       - 'client/thermal_e2e.py'
       - 'client/slot_e2e.py'
       - 'client/bjt_e2e.py'
@@ -274,13 +275,13 @@ jobs:
           python3 -I kicadd/client/pdf_e2e.py --build $bin --demos kicad/demos --work "$RUNNER_TEMP/pdf" || fail=1
           python3 -I kicadd/client/unicode_e2e.py --build $bin --kicad kicad --work "$RUNNER_TEMP/unicode" || fail=1
           exit $fail
-      - name: End-to-end (tools, setup, undo history, edits, tracks, vias, decoupling, thermals, plane slots, transistors, search server, what agents got wrong through run_all)
+      - name: End-to-end (tools, setup, undo history, edits, tracks, vias, decoupling, thermals, keepouts, plane slots, transistors, search server, what agents got wrong through run_all)
         run: |
           export APPDIR="$GITHUB_WORKSPACE/squashfs-root" KICAD_STOCK_DATA_HOME="$GITHUB_WORKSPACE/squashfs-root/usr/share/kicad"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet websockets
           python3 -I kicadd/client/run_all.py --build squashfs-root/usr/bin --kicad kicad --work "$RUNNER_TEMP/all" \
-            --venv "$RUNNER_TEMP/venv/bin/python" --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal,slot,bjt,switch,searchsrv,agent,placement || {
+            --venv "$RUNNER_TEMP/venv/bin/python" --no-desktop --only tools,setup,history,edit,via,tracks,decap,thermal,keepout,slot,bjt,switch,searchsrv,agent,placement || {
             code=$?
             for f in "$RUNNER_TEMP"/all/*.log; do echo "==== $f"; tail -40 "$f"; done
             exit $code

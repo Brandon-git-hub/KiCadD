@@ -273,13 +273,14 @@ Arguments:
 
 ## zones
 
-List, create, change, reshape or remove copper pours.
+Copper pours and keepouts: list, create, change, remove.
 
-Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline "board": the zones chosen (ids, nets, layers, all) take the board outline as it is now; an outline and settings may go in one call (board_outline / pcb_shapes do it for the zones that were the old outline). Each is one undoable edit, refilled afterwards unless refill=false.
+Copper zones (pours): list, create, or change them. No arguments: the list (id, net, layers, priority, clearance, minimum width, pad connection). create: a new zone, e.g. {"create": {"net": "GND"}} pours GND on F.Cu and B.Cu over the whole board; {"create": {"net": "GND", "layers": ["In1.Cu"]}} makes an inner plane; rect [x0, y0, x1, y1] or outline [[x, y], ...] (mm) for a part of the board. Where zones of different nets overlap, the higher priority is filled and the other keeps clear: a new zone inside a bigger one is put above it, and an overlap at the same priority is warned about. Change settings: choose with nets, layers, ids (from the list) or all=true, and give clearance, min_width (mm), priority, connection (solid / thermal / none / thermal_tht), thermal_gap, thermal_spoke (mm). remove=true deletes the zones chosen; outline [[x, y], ...] or rect [x0, y0, x1, y1] (mm) gives the one zone chosen (ids) a new outline; outline "board": the zones chosen (ids, nets, layers, all) take the board outline as it is now; an outline and settings may go in one call (board_outline / pcb_shapes do it for the zones that were the old outline). keepout {rect | outline, layers, forbid, name}: an area with no tracks, vias or pour (forbid: only some of them) on every copper layer or those given, e.g. under an antenna; pads and parts may be there. Routing, add_tracks, stitch_vias, the fill and DRC keep it. Listed with the zones; remove / outline take its id. Each is one undoable edit, refilled afterwards unless refill=false.
 
 Parameter notes:
 
 - create: {net, layers?, rect? | outline?, name?, priority?, clearance?, min_width?, connection?}
+- keepout: {rect | outline, layers?, forbid?, name?}
 
 Arguments:
 
@@ -297,12 +298,18 @@ Arguments:
   - `create.priority` (integer, >= 0): default 0, or above the bigger zones it lies in
   - `create.rect` (array): [x0, y0, x1, y1] mm
 - `ids` (strings): from the list
+- `keepout` (object): {rect | outline, layers?, forbid?, name?}; a new keepout
+  - `keepout.forbid` (strings): default tracks, vias, pour
+  - `keepout.layers` (strings): default all copper
+  - `keepout.name` (string)
+  - `keepout.outline` (array): [[x, y], ...] mm
+  - `keepout.rect` (array): [x0, y0, x1, y1] mm
 - `layers` (strings): e.g. ["F.Cu", "In1.Cu"]
 - `min_width` (number, mm, > 0)
 - `nets` (strings): net names, e.g. ["GND", "/USB_D+"]
 - `outline` (array): [[x, y], ...] mm, or "board"
 - `priority` (integer, >= 0)
-- `rect` (array): its new outline, [x0, y0, x1, y1] mm
+- `rect` (array): new outline [x0, y0, x1, y1] mm
 - `refill` (boolean)
 - `remove` (boolean): delete the zones chosen
 - `thermal_gap` (number, mm, >= 0)

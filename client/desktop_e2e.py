@@ -15,7 +15,7 @@ The agent and the user share one board, one undo stack and one canvas:
   5. agent delete -> user Ctrl+Z restores it, Ctrl+Y removes it again (one owner: the undo list)
      (5b, with KICADD_LCSC_CACHE: an LCSC part placed and taken back, its symbol saved;
       5c: the user's Place > Add LCSC Part... with the part on the cursor, placed, undone)
-     (5f: board_transform and pcb_text, Ctrl+Z; 5g: project reload of a file edited on disk)
+     (5f: board_transform and pcb_text, Ctrl+Z; 5g: project reload of a file edited on disk; 5h: a keepout, Ctrl+Z / Ctrl+Y, more edits)
   6. the editor closes cleanly (no double free of the deleted footprint)
 Screenshots go to WORK/shot-*.png.
 """
@@ -425,6 +425,23 @@ def main():
                 time.sleep(1)
                 check(count() == before and not on_board(ref), "user Ctrl+Z took the LCSC part back")
 
+        # last: after a refill or DRC the keys no longer reach the canvas here (no window manager)
+        print("[5h] a keepout in the editor, user Ctrl+Z / Ctrl+Y, more edits, refill and DRC")
+        err, text = mcp.tool("zones", {"keepout": {"rect": [2, 2, 6, 6], "name": "KO"}, "refill": False})
+        check(not err and "new keepout KO" in text, "agent made a keepout: " + text.splitlines()[0])
+        for keys, there in (("ctrl+z", False), ("ctrl+y", True), ("ctrl+z", False)):
+            d.keys(main_win, keys)
+            time.sleep(1)
+            err, text = mcp.tool("zones")
+            check(not err and ('"KO"' in text) == there, f"user {keys}: the keepout is {'back' if there else 'gone'}")
+        # an edit empties the redo list: the keepout is freed, the rules must not use it
+        for dx in (3, -3):
+            err, text = mcp.tool("move_footprints", {"refs": ["U3"], "dx": dx, "dy": 0})
+            check(not err, "an edit after it")
+            err, text = mcp.tool("refill_zones")
+            check(not err, "refill: " + text.splitlines()[0][:60])
+            err, text = mcp.tool("run_drc")
+            check(not err and "full DRC" in text, "DRC: the editor runs")
     except SkipRest:
         pass
     except Exception as e:

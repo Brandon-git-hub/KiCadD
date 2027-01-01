@@ -48,7 +48,7 @@ const std::map<std::string, std::string> BRIEFS = {
     { "board_transform", "Move the whole board (dx / dy, or centred on the page), everything on it, as one undoable edit." },
     { "impedance", "Track width for a Z0 / pair for a Zdiff (or the impedance of a width) per layer, from the stackup." },
     { "set_rules", "No arguments: the net classes, patterns and minimums. Else change classes (width, clearance, via, diff pair, current, impedance), assignments or fab presets, undoable." },
-    { "zones", "List, create, change, reshape or remove copper pours." },
+    { "zones", "Copper pours and keepouts: list, create, change, remove." },
     { "refill_zones", "Refill all pours (before judging connectivity, DRC or fabrication)." },
     // placement and routing
     { "auto_place", "Place parts inside the outline near what they connect to, with optional rules (edges, regions, groups), undoable." },
@@ -124,6 +124,7 @@ const std::map<std::string, std::string> PARAM_BRIEFS = {
     { "add_footprint.ref", "e.g. C301, or C? for the next free" },
     { "route.from", "\"U1.5\" or [x, y]" },
     { "zones.create", "{net, layers, rect | outline, priority, name, clearance ...}" },
+    { "zones.keepout", "{rect | outline, layers, forbid, name}" },
     { "impedance.layers", "default all" },
     { "run_drc.types", "only these violation types" },
     { "lcsc_search.category", "resistor, capacitor, inductor, LDO, MOSFET ..." },
